@@ -178,7 +178,8 @@ docker run --rm --pull=never --network none --user "$(id -u):$(id -g)" \
 ~~~bash
 set -euo pipefail
 s="$KIT/.skills/deploy-autoeval/scripts"
-platform=(--base-url "$GATEWAY" --ca-file "$CA_FILE" --user "$GW_USER" --target-id "$TARGET_ID")
+# SESSION_FILE 为当前目标平台已登录会话的 Netscape Cookie 文件，仅当前用户可读，包含 ae_session。
+platform=(--base-url "$GATEWAY" --ca-file "$CA_FILE" --cookie-file "$SESSION_FILE" --target-id "$TARGET_ID")
 python "$s/compile_evaluation_input.py" "${platform[@]}" --file "$KIT/startup-inputs.json" \
   --dataset GPQA --tool-root /benchmark --datasets-dir /benchmark/ais_bench/datasets
 ~~~
@@ -195,7 +196,7 @@ MMMU-Pro 使用同一 datasets-dir 并选择 `--dataset MMMU-Pro`。DeepSWE 和 
 ~~~bash
 set -euo pipefail
 umask 077
-args=(--base-url "$GATEWAY" --ca-file "$CA_FILE" --user "$GW_USER"
+args=(--base-url "$GATEWAY" --ca-file "$CA_FILE" --cookie-file "$SESSION_FILE"
       --dataset GPQA --scope lite --target-id "$TARGET_ID" --resource-id "$SSH_ID"
       --compilation-id "$COMPILATION_ID" --manifest-id "$LITE_MANIFEST_ID")
 python3 "$REPO/.skills/deploy-autoeval/scripts/check_evaluation_readiness.py" "${args[@]}"

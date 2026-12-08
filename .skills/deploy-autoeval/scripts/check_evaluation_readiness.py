@@ -1,17 +1,15 @@
 """从目标平台读取任务规划选项，核对指定测评组合。仅使用 Python 标准库。"""
 
 import argparse
-import base64
-import getpass
 import json
-import os
 import ssl
 import sys
 from functools import partial
 from http.client import HTTPException
+from http.cookiejar import MozillaCookieJar
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 from uuid import UUID
 
 
@@ -218,7 +216,7 @@ def selection_arguments(parser, require_ids=False):
     )
     parser.add_argument("--ca-file", help="内网网关的受信 CA 证书文件（PEM）")
     parser.add_argument(
-        "--user", help="网关 Basic 用户名，密码由交互输入或 AUTOEVAL_GATEWAY_PASSWORD 提供"
+        "--cookie-file", help="受保护的 Netscape 格式平台登录会话文件"
     )
 
 
@@ -238,17 +236,19 @@ def platform_api(args):
         raise CheckError("远程网关请使用 HTTPS，本机开发可使用回环 HTTP 地址。")
     context = ssl.create_default_context(cafile=args.ca_file)
     headers = {"Accept": "application/json"}
-    if args.user:
-        password = os.environ.get("AUTOEVAL_GATEWAY_PASSWORD")
-        if password is None:
-            if not sys.stdin.isatty():
-                raise CheckError(
-                    "非交互运行请通过受保护环境变量 AUTOEVAL_GATEWAY_PASSWORD 提供网关密码。"
-                )
-            password = getpass.getpass("网关密码：")
-        token = base64.b64encode(f"{args.user}:{password}".encode()).decode("ascii")
-        headers["Authorization"] = f"Basic {token}"
-    opener = build_opener(NoRedirect(), HTTPSHandler(context=context))
+    handlers = [NoRedirect(), HTTPSHandler(context=context)]
+    if args.cookie_file:
+        if parsed.scheme != "https":
+            raise CheckError("携带平台会话时请使用 HTTPS。")
+        jar = MozillaCookieJar(args.cookie_file)
+        jar.load(ignore_discard=True)
+        for cookie in list(jar):
+            if cookie.name != "ae_session" or cookie.domain.lstrip(".") != parsed.hostname:
+                jar.clear(cookie.domain, cookie.path, cookie.name)
+        if not list(jar):
+            raise CheckError("会话文件缺少该主机有效的 ae_session，请重新登录平台。")
+        handlers.append(HTTPCookieProcessor(jar))
+    opener = build_opener(*handlers)
     return partial(request_json, opener, base, headers)
 
 

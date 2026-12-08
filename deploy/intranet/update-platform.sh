@@ -49,9 +49,18 @@ check|apply)
   exec 9>"$wd/.platform-update.lock"
   flock -n 9 || die "Another platform update is active"
   old=(docker compose --project-directory "$wd" -p "$project")
+  envfiles=$(label project.environment_file)
+  if [[ -n $envfiles && $envfiles != "<no value>" ]]; then
+    IFS=, read -ra envpaths <<< "$envfiles"
+    for f in "${envpaths[@]}"; do
+      [[ $f = /* ]] || f="$wd/$f"
+      test -r "$f" || die "Compose environment file unavailable: $f"
+      old+=(--env-file "$f")
+    done
+  fi
   IFS=, read -ra paths <<< "$files"
   override="$REL/platform.override.json"
-  for f in "${paths[@]}"; do test -r "$f"; if [[ $f != "$override" ]]; then old+=(-f "$f"); fi; done
+  for f in "${paths[@]}"; do test -r "$f"; old+=(-f "$f"); done
   oldimage=$(docker inspect -f '{{.Image}}' "$API_CONTAINER")
   apps=(api dispatcher workflow planning planning-execution monitored result reconciler)
   # Include active optional roles that run the same backend image.
@@ -63,21 +72,40 @@ check|apply)
   services=$("${old[@]}" config --services)
   for s in "${apps[@]}" gateway postgres; do grep -Fxq "$s" <<< "$services" || die "Missing service $s"; done
   assets=$(mktemp -d "$REL/web.XXXXXXXX")
+  # Keep the previous override available to Compose and to rollback on a repeat apply.
+  if [[ -e $override ]]; then override="$assets/platform.override.json"; fi
   tar xzf frontend-dist.tar.gz -C "$assets"
   test -s "$assets/dist/index.html"
   chmod -R a+rX "$assets/dist"
+  gateway_id=$("${old[@]}" ps -q gateway)
+  test -n "$gateway_id" || die "Running gateway required to preserve its TLS and routing"
+  docker cp -L "$gateway_id:/etc/nginx/conf.d/default.conf" "$assets/nginx.conf"
   python3 - "$override.next" "$image" "$assets/dist" "${apps[@]}" <<'PY'
-import json, sys
+import json, re, sys
 from pathlib import Path
 out, image, dist, *apps = sys.argv[1:]
 services = {s: {"image": image} for s in apps}
-services["gateway"] = {"volumes": [f"{dist}:/usr/share/nginx/html:ro"]}
+# Copy the site's TLS and routing; migrate only the shipped trial Basic realm.
+conf = Path(dist).parent / "nginx.conf"
+source = conf.read_text()
+updated = re.sub(r'(?m)^([ \t]*)auth_basic[ \t]+"AutoEval internal trial"[ \t]*;', r'\1auth_basic off;', source)
+if updated != source:
+    updated = re.sub(r'(?m)^[ \t]*auth_basic_user_file[ \t]+/etc/nginx/htpasswd;[ \t]*$', '', updated)
+    conf.write_text(updated)
+services["gateway"] = {"volumes": [
+    f"{dist}:/usr/share/nginx/html:ro",
+    f"{conf}:/etc/nginx/conf.d/default.conf:ro",
+]}
 Path(out).write_text(json.dumps({"services": services}))
 PY
   new=("${old[@]}" -f "$override.next")
   "${new[@]}" config --quiet
-  "${new[@]}" run --rm --no-deps gateway nginx -t
+  # Inspect included nginx files too. A custom realm needs site-specific review.
+  "${new[@]}" run --rm -T --no-deps gateway nginx -T | awk '
+    /^[[:space:]]*auth_basic[[:space:]]+/ && !/^[[:space:]]*auth_basic[[:space:]]+off[[:space:]]*;/ { basic = 1 }
+    END { if (basic) { print "Review custom Basic authentication in gateway config" > "/dev/stderr"; exit 1 } }'
   run=("${new[@]}" run --rm -T --no-deps api)
+  "${run[@]}" python -c 'from autoeval.infrastructure.config import get_settings; import sys; sys.exit(0 if get_settings().auth_mode == "oauth" else "Configure platform login (AE_AUTH_MODE=oauth) before upgrading")'
   head=$("${run[@]}" alembic heads)
   [[ $head =~ ^([[:alnum:]_]+)' (head)'$ ]] || die "Expected exactly one migration head: $head"
   target=${BASH_REMATCH[1]}
@@ -102,6 +130,13 @@ PY
     ids=$("${new[@]}" ps -q "$s"); test -n "$ids"
     for id in $ids; do test "$(docker inspect -f '{{.Image}}' "$id")" = "$image"; done
   done
+  "${new[@]}" exec -T api python - <<'PY'
+import httpx
+with httpx.Client(base_url="http://127.0.0.1:8000/api/autoeval/v1/", trust_env=False) as client:
+    for route, expected in (("auth/providers", 200), ("auth/me", 401), ("admin/config", 401)):
+        if client.get(route).status_code != expected:
+            raise SystemExit(f"Unexpected anonymous access to {route}; gateway remains stopped")
+PY
   "${new[@]}" up -d --wait --no-deps --pull never --force-recreate gateway
   echo "Service management override: $override"
   ;;
