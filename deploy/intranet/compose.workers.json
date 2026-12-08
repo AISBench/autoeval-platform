@@ -1,0 +1,188 @@
+{
+  "version": "3.7",
+  "services": {
+    "dispatcher": {
+      "image": "sha256:14eafb5379c53f2523a08809229a9c914b0a13a35adb201b682d3801618f187b",
+      "restart": "unless-stopped",
+      "env_file": [
+        "./shared/backend.env"
+      ],
+      "volumes": [
+        "./shared/secrets:/app/.secrets:ro"
+      ],
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "mem_limit": "2g",
+      "cpus": 2,
+      "command": [
+        "python",
+        "-m",
+        "autoeval.entrypoints.dispatcher"
+      ],
+      "user": "1008:1008",
+      "network_mode": "service:network-anchor",
+      "depends_on": [
+        "network-anchor",
+        "postgres"
+      ]
+    },
+    "workflow": {
+      "image": "sha256:14eafb5379c53f2523a08809229a9c914b0a13a35adb201b682d3801618f187b",
+      "restart": "unless-stopped",
+      "env_file": [
+        "./shared/backend.env"
+      ],
+      "volumes": [
+        "./shared/secrets:/app/.secrets:ro"
+      ],
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "mem_limit": "2g",
+      "cpus": 2,
+      "command": [
+        "python",
+        "-m",
+        "autoeval.entrypoints.worker",
+        "workflow"
+      ],
+      "user": "1008:1008",
+      "network_mode": "service:network-anchor",
+      "depends_on": [
+        "network-anchor",
+        "postgres"
+      ]
+    },
+    "monitored": {
+      "image": "sha256:14eafb5379c53f2523a08809229a9c914b0a13a35adb201b682d3801618f187b",
+      "restart": "unless-stopped",
+      "env_file": [
+        "./shared/backend.env"
+      ],
+      "volumes": [
+        "./shared/secrets:/app/.secrets:ro"
+      ],
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "mem_limit": "2g",
+      "cpus": 2,
+      "command": [
+        "python",
+        "-m",
+        "autoeval.entrypoints.worker",
+        "monitored"
+      ],
+      "user": "1008:1008",
+      "network_mode": "service:network-anchor",
+      "depends_on": [
+        "network-anchor",
+        "postgres"
+      ]
+    },
+    "planning": {
+      "image": "sha256:14eafb5379c53f2523a08809229a9c914b0a13a35adb201b682d3801618f187b",
+      "restart": "unless-stopped",
+      "env_file": [
+        "./shared/backend.env"
+      ],
+      "volumes": [
+        "./shared/secrets:/app/.secrets:ro"
+      ],
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "mem_limit": "2g",
+      "cpus": 2,
+      "command": [
+        "python",
+        "-m",
+        "autoeval.planning.planning_worker"
+      ],
+      "user": "1008:1008",
+      "network_mode": "service:network-anchor",
+      "depends_on": [
+        "network-anchor",
+        "postgres"
+      ]
+    },
+    "planning-execution": {
+      "image": "sha256:14eafb5379c53f2523a08809229a9c914b0a13a35adb201b682d3801618f187b",
+      "restart": "unless-stopped",
+      "env_file": [
+        "./shared/backend.env"
+      ],
+      "volumes": [
+        "./shared/secrets:/app/.secrets:ro"
+      ],
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "mem_limit": "2g",
+      "cpus": 2,
+      "command": [
+        "python",
+        "-m",
+        "autoeval.entrypoints.worker",
+        "planning-execution"
+      ],
+      "user": "1008:1008",
+      "network_mode": "service:network-anchor",
+      "depends_on": [
+        "network-anchor",
+        "postgres"
+      ]
+    },
+    "reconciler": {
+      "image": "sha256:14eafb5379c53f2523a08809229a9c914b0a13a35adb201b682d3801618f187b",
+      "restart": "unless-stopped",
+      "env_file": [
+        "./shared/backend.env"
+      ],
+      "volumes": [
+        "./shared/secrets:/app/.secrets:ro"
+      ],
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "mem_limit": "2g",
+      "cpus": 2,
+      "command": [
+        "python",
+        "-m",
+        "autoeval.entrypoints.reconciler"
+      ],
+      "user": "1008:1008",
+      "network_mode": "service:network-anchor",
+      "depends_on": [
+        "network-anchor",
+        "postgres"
+      ]
+    }
+  }
+}

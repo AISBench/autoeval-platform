@@ -1,0 +1,28 @@
+{
+  "tool": "ais_bench",
+  "subcommand": "harbor_agent",
+  "params": {
+    "agent_name": "mini-swe-agent",
+    "agent_kwargs": {
+      "runtime_constraints": "deepseek-v4.1-flash+deepswe"
+    },
+    "llm_kwargs": {
+      "max_tokens": 384000
+    },
+    "model_info": {
+      "max_input_tokens": 1048576,
+      "max_output_tokens": 384000,
+      "input_cost_per_token": 0.0,
+      "output_cost_per_token": 0.0
+    },
+    "path": "/data/deep-swe/tasks",
+    "dataset_abbr": "harbor_deepswe-v1.1",
+    "n_attempts": 1,
+    "environment_type": "docker",
+    "extra_cli_args": [
+      "--ak",
+      "config={\"agent\":{\"step_limit\":500},\"model\":{\"model_class\":\"litellm\",\"model_kwargs\":{\"temperature\":1.0,\"top_p\":1.0,\"extra_body\":{\"reasoning_effort\":\"max\",\"thinking\":{\"type\":\"enabled\"}}}}}"
+    ],
+    "override_timeout_sec": 21600
+  }
+}

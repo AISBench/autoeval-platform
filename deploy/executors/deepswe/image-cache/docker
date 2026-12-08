@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Harbor Docker CLI for a runner with a read-only DeepSWE cache."""
+
+import fcntl
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+CACHE = Path("/opt/autoeval-cache/deepswe")
+DOCKER = "/usr/local/bin/docker"
+BASE_WRAPPER = "/opt/autoeval-cache/docker-base"
+REPO = "public.ecr.aws/d3j8x8q7/swe-bench-202605:"
+PRIVATE_SOCKET = "unix:///tmp/autoeval-docker.sock"
+
+
+def stream_image(bundle, index, row, sink):
+    # Docker load consumes a normal single-image save archive on stdin.
+    manifest = row["manifest"]
+    data = json.dumps([manifest]).encode()
+    with tarfile.open(
+        fileobj=sink, mode="w|", bufsize=1024 * 1024, copybufsize=1024 * 1024
+    ) as output:
+        header = tarfile.TarInfo("manifest.json")
+        header.size = len(data)
+        output.addfile(header, io.BytesIO(data))
+        for name in dict.fromkeys([manifest["Config"], *manifest["Layers"]]):
+            offset, size = index["members"][name]
+            bundle.seek(offset)
+            header = tarfile.TarInfo(name)
+            header.size = size
+            output.addfile(header, bundle)
+
+
+def installed(tag, expected):
+    check = subprocess.run(
+        [DOCKER, "image", "inspect", "--format", "{{.Id}}", tag],
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    return check.returncode == 0 and check.stdout.strip() == expected
+
+
+def ensure(tag):
+    if os.environ.get("DOCKER_HOST") != PRIVATE_SOCKET or os.environ.get(
+        "DOCKER_CONTEXT"
+    ):
+        raise ValueError("DeepSWE requires the private task Docker socket")
+    index = json.loads((CACHE / "index.json").read_bytes())
+    row = index["images"].get(tag)
+    if row is None:
+        raise ValueError(f"Missing DeepSWE cache entry for {tag}")
+    if installed(tag, row["id"]):
+        return
+    # One runner per job; serialize potentially large imports in that runner.
+    with Path("/tmp/autoeval-deepswe-image-load.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if installed(tag, row["id"]):
+            return
+        print(f"Loading offline case image {tag}", file=sys.stderr)
+        with (CACHE / "images.tar").open("rb") as bundle:
+            with (
+                subprocess.Popen(
+                    [DOCKER, "image", "load"], stdin=subprocess.PIPE, stdout=sys.stderr
+                ) as proc,
+                proc.stdin as sink,
+            ):
+                stream_image(bundle, index, row, sink)
+            if proc.returncode:
+                raise RuntimeError(f"docker load failed for {tag} ({proc.returncode})")
+        if not installed(tag, row["id"]):
+            raise ValueError(f"Unexpected image ID after loading {tag}")
+
+
+def dispatch(args):
+    if (
+        len(args) == 4
+        and args[:3] == ["inspect", "--format", "{{.Os}}"]
+        and args[3].startswith(REPO)
+    ):
+        ensure(args[3])
+        return DOCKER, args
+    if args[:1] == ["compose"] and "--project-directory" in args and "up" in args:
+        directory = Path(args[args.index("--project-directory") + 1])
+        tag = os.environ.get("PREBUILT_IMAGE_NAME", "")
+        if tag.startswith(REPO) or directory.is_relative_to("/data/deep-swe/tasks"):
+            # Harbor may tolerate a failed OS probe. Enforce readiness at compose up.
+            if tag:
+                ensure(tag)
+            pos = args.index("up") + 1
+            return DOCKER, [*args[:pos], "--pull", "never", *args[pos:]]
+    return BASE_WRAPPER, args
+
+
+if __name__ == "__main__":
+    cli, arguments = dispatch(sys.argv[1:])
+    os.execv(cli, [cli, *arguments])
