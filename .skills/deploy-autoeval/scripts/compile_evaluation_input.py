@@ -158,7 +158,7 @@ def main():
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--ca-file")
     parser.add_argument(
-        "--user", help="网关用户名。密码通过交互或 AUTOEVAL_GATEWAY_PASSWORD 获取"
+        "--cookie-file", help="受保护的 Netscape 格式平台登录会话文件"
     )
     parser.add_argument("--target-id", type=uuid_string, required=True)
     parser.add_argument(
