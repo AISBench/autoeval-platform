@@ -1,0 +1,51 @@
+{
+  "sources": {
+    "aisbench": {
+      "repository": "https://github.com/SJTUyh/benchmark",
+      "revision": "eb8e0522b50c33e4d6a7bb6e5482f0de7e2f562c",
+      "root": "/benchmark",
+      "sha256": "e3be96a389d010b91d798320d010ba5768aca272af1eaf55862c929c1659a06b"
+    },
+    "harbor": {
+      "repository": "https://github.com/AISBench/harbor",
+      "revision": "093778bffdb8feff2a41ea5f9e4bad5e9df6ec14",
+      "root": "/opt/autoeval-harbor-093778bf",
+      "sha256": "51e71ed25c7066a81103d9e53000c2df73c80d34e6f2857b1153a722d7f3b06a",
+      "version": "0.21.0"
+    },
+    "adaptor": {
+      "repository": "https://github.com/SJTUyh/AutoEval-Benchmark-Adaptor",
+      "revision": "db6bf10c61d28d37da32b1b122ba2c216bc8c3b7",
+      "root": "/opt/autoeval-adaptor",
+      "sha256": "40b2d58b2d3eda0e6bb8a227d2330e538a09b3767f7b2def477c749a72409932"
+    }
+  },
+  "base_image": {
+    "reference": "ghcr.io/aisbench/agent-runtime@sha256:efafec48caeedd91324fbc1773766c657a79cefe3712e082f0a15f683bca33ab",
+    "tag": "v3.1-20261013-master-ubuntu24.04-py312-x86_64",
+    "image_id": "sha256:15c3e2be36e5599e55057767ca91a44626a8d4cc44696146fafce07c2059405d"
+  },
+  "platform_files": {
+    "deploy/executors/harbor/harbor_model_network.py": "8814c29b75ffdefb1fd8d3b4b0da9a0eed8eefb7892c0ff01ae5067f58c80b53",
+    "deploy/executors/harbor/install-model-host-mapping.sh": "290dc2774328361ef9b139e4c2b48064ab77b4114d68096b45d3a7114baee4df",
+    "deploy/executors/harbor/egress/patch_harbor.py": "93de47f1054560db9a5e9ba118eb4574495bd1e3a7b733f18fe520ff9670ab4e",
+    "deploy/executors/harbor/egress/diagnostics.py": "c43eb726937b5d0969420d917f8dc43ff8b98e91031155fb70738feb3e592f28",
+    "deploy/executors/harbor/egress/release.json": "54bf5b8a2f3ad47c45549322afe612b90f40d8ce85bb4aede781621f43648f80",
+    "deploy/executors/deepswe/host-socket/docker": "cacdf6b79d01181d69da7e4c354f5dccedc670dc5440e4c5979a43459fc50d82",
+    "deploy/executors/deepswe/native/post-install.sh": "0e66c5e7e6f35008f438522da763c0f50fb6664522e6143bfe8238c6f986013b",
+    "deploy/executors/deepswe/native/wheels.sha256": "53438c9d6638f16fcf74b34f2458a65ed7eb302142594912227737ff8683c295",
+    "deploy/executors/deepswe/native/manifest.json": "07be39332040b51409a850d96a88d867ab3beec5af44269fd50ee7b692a8aa82",
+    "deploy/executors/harbor/r13-harbor-entrypoint.sh": "1d85d061ff5c300969deae7d95d499d8b039617824e621f2a0a05d18b7f72e0b"
+  },
+  "runner_wheels": [
+    {
+      "filename": "uv_build-0.8.24-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "sha256": "eba86a9a88d02e923f927eecf26f896548bf0a890118c3f00a915a5906b05f38"
+    },
+    {
+      "filename": "filelock-3.29.7-py3-none-any.whl",
+      "sha256": "987db6f789a3a2a59f55081801b2b3697cb97e2a736b5f1a9e99b559285fbc51"
+    }
+  ],
+  "images_manifest": "deploy/executors/deepswe/native/release.json"
+}

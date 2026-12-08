@@ -1,0 +1,10 @@
+deploy/executors/harbor/r13-harbor-entrypoint.sh text eol=lf
+deploy/executors/harbor/r13-harbor-adaptor.sh text eol=lf
+deploy/executors/harbor/egress/** text eol=lf
+deploy/executors/harbor/r13-harbor-rootless-docker.sh text eol=lf
+deploy/executors/deepswe/install-deepswe-tasks.sh text eol=lf
+deploy/executors/deepswe/image-cache/docker text eol=lf
+deploy/executors/deepswe/host-socket/** text eol=lf
+deploy/executors/harbor/*.py text eol=lf
+deploy/executors/harbor/Dockerfile.r13-runner text eol=lf
+deploy/executors/deepswe/native/** text eol=lf

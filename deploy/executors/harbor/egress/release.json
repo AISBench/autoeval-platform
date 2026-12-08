@@ -1,0 +1,7 @@
+{
+  "platform": "linux/amd64",
+  "tag": "autoeval/harbor-egress:timeouts-v1-amd64",
+  "image_id": "sha256:4cf657021dad432abf9d8914b1dc52fc97f3b1c1a18b9044f7512e47110b422d",
+  "base_tag": "harbor-prebuilt:harbor-docker-egress-control-sidecar--b67f71411fe7d8f5",
+  "base_id": "sha256:68ad0b68479ee4857f60e2998046a3aa59eaf8db3a57f90ce7f5bd0a6f7aeab6"
+}

@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Check pinned case images and prohibit registry fallback on the shared daemon."""
+import json
+import os
+import re
+import subprocess
+import sys
+import uuid
+
+cli = "/usr/local/bin/docker"
+args = sys.argv[1:]
+if args == ["autoeval-check-host-images"]:
+    with open("/opt/autoeval-cache/host-case-images.json") as stream:
+        pins = json.load(stream)
+    if not pins:
+        sys.exit("Empty DeepSWE image manifest")
+    ids = subprocess.check_output(
+        [cli, "image", "inspect", "--format", "{{.Id}}", "--", *pins], text=True
+    ).splitlines()
+    if ids != list(pins.values()):
+        sys.exit("DeepSWE host image IDs differ from manifest")
+    print(f"{len(ids)} pinned host images verified")
+    sys.exit(0)
+if args[:1] == ["compose"] and "--project-name" in args:
+    owner = uuid.UUID(os.environ["AE_HOST_DOCKER_OWNER"]).hex
+    name = args[args.index("--project-name") + 1]
+    if not re.fullmatch("ae-" + owner + "-[a-f0-9]{16}", name):
+        sys.exit("Unscoped DeepSWE Compose project")
+    if "up" in args:
+        tag = os.environ.get("PREBUILT_IMAGE_NAME")
+        if tag:
+            with open("/opt/autoeval-cache/host-case-images.json") as stream:
+                expected = json.load(stream).get(tag)
+            if not expected or subprocess.check_output(
+                [cli, "image", "inspect", "--format", "{{.Id}}", tag], text=True
+            ).strip() != expected:
+                sys.exit(f"Missing or changed host case image: {tag}")
+        pos = args.index("up") + 1
+        args[pos:pos] = ["--pull", "never"]
+elif args[:1] == ["compose"] and "up" in args:
+    sys.exit("Missing DeepSWE Compose project")
+os.execv(cli, [cli, *args])

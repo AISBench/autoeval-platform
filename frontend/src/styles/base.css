@@ -1,0 +1,106 @@
+/* base.css: extracted from app.css; import order preserves the cascade. */
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  min-width: 360px;
+}
+button,
+input,
+select {
+  font: inherit;
+}
+button,
+a,
+input,
+select {
+  outline-offset: 3px;
+}
+button,
+a {
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+button {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 17px;
+  border: 1px solid #d3d7e8;
+  background: white;
+  border-radius: 7px;
+  color: inherit;
+  white-space: nowrap;
+}
+button:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-border);
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+a {
+  text-decoration: none;
+  color: inherit;
+}
+input,
+select {
+  min-width: 0;
+  border: 1px solid #d9ddeb;
+  border-radius: 6px;
+  padding: 8px 12px;
+  background: #fcfcff;
+  color: inherit;
+  width: 100%;
+  height: 37px;
+}
+input[readonly],
+input:disabled {
+  background: #edeef5;
+}
+input[type="checkbox"],
+input[type="radio"] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--primary);
+  margin: 0;
+  vertical-align: middle;
+}
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+h1 {
+  font-size: 32px;
+  letter-spacing: -1px;
+  line-height: 1.35;
+  font-weight: 750;
+}
+h2 {
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.45;
+  margin: 0 0 17px;
+  padding-bottom: 13px;
+  border-bottom: 1px solid #eceef6;
+}
+h3 {
+  font-size: 17px;
+}
+p {
+  margin: 9px 0;
+}
+small {
+  font-size: 12px;
+}
+svg {
+  flex-shrink: 0;
+  vertical-align: middle;
+}

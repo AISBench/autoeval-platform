@@ -1,0 +1,19 @@
+{
+  "aisbench_revision": "698ff2d1e027c07df37bdd158b62aace2a41ae3b",
+  "adaptor_revision": "955089ab32ef696c231d628f5ad0d9da28f430c4",
+  "pins": {
+    "src/autoeval_adaptor/tools/ais_bench/accuracy.py": "fe5579565c77604c9b49ad545853fe545abe78d5d818b9ef12e182dcf7669384",
+    "src/autoeval_adaptor/tools/ais_bench/common.py": "acb058c9005f400ffaaba1bcd8bf31af7a4e583307422e461fc62d501e5bc1df",
+    "benchmark/ais_bench/benchmark/runners/local.py": "b5fa39dbc61c7bfe96a8b70f0e3c3a1bb353ca1f1685a011bd79ccaa13ab6506",
+    "benchmark/ais_bench/datasets/gpqa/gpqa_diamond.csv": "41d1213cd7a4998605a26c2798500652572007161b3a92817ba46b35befcd305",
+    "runtime-9cbc37ff20cb.py": "9cbc37ff20cb4818963e7e25697eca1a9273f1da50b481153af104dc7c3a806f"
+  },
+  "constraints": {
+    "monitor_host": "127.0.0.1",
+    "monitor_port": 18480,
+    "warmups": 0,
+    "retry": 1,
+    "max_samples": 5,
+    "max_output_tokens": 2048
+  }
+}

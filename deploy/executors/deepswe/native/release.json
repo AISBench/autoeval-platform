@@ -1,0 +1,28 @@
+{
+  "platform": "linux/amd64",
+  "source_lock": "backend/tool-locks/aisbench-harbor-eb8e0522.json",
+  "images": [
+    {
+      "tag": "autoeval/r13-harbor:eb8e0522-093778bf",
+      "image_id": "sha256:a166a33dc4eeff22862baf76b1a0f702162839fae272d69e932646421b9933d5",
+      "parent_id": "sha256:15c3e2be36e5599e55057767ca91a44626a8d4cc44696146fafce07c2059405d",
+      "archive": "harbor.tar",
+      "archive_sha256": "3e9d798954cde1d49dc9a5eb62bef4f2440bc5e00654ed675cb5f09b113477f5"
+    },
+    {
+      "tag": "autoeval/deepswe:eb8e0522-093778bf",
+      "image_id": "sha256:ddc99e0a8ef3a6d124fe04ee04a691c1b0e45cb963b2e8621e4fa18f24509dee",
+      "parent_id": "sha256:a166a33dc4eeff22862baf76b1a0f702162839fae272d69e932646421b9933d5",
+      "archive": "deepswe-native.tar",
+      "archive_sha256": "e9132f7d9100b5633377bcb01facef1e4ae0155e4ad0b7bfc07a5ce2e873e61d"
+    },
+    {
+      "tag": "autoeval/deepswe:eb8e0522-093778bf-host-socket",
+      "image_id": "sha256:9570e5bea27bc2b6f5d541e9f9d788c381e259918f279bac43ae83a1798c139d",
+      "parent_id": "sha256:ddc99e0a8ef3a6d124fe04ee04a691c1b0e45cb963b2e8621e4fa18f24509dee",
+      "archive": "deepswe-host-socket.tar",
+      "archive_sha256": "7ff6f0fff172aca426738cc706eb84abda1f35f9bc49e2b5d4a60994c5ca01d9"
+    }
+  ],
+  "promotion": "blocked_upstream_pip_check"
+}

@@ -1,0 +1,65 @@
+ARG BASE
+FROM ${BASE}
+ARG BASE_ID
+LABEL org.autoeval.parent-image=$BASE_ID
+USER root
+WORKDIR /
+ENV HARBOR_ROOT=/opt/autoeval-harbor-093778bf \
+    PATH=/opt/autoeval-r13/bin:/opt/venvs/harbor/bin:$PATH \
+    PYTHONPATH=/opt/autoeval-harbor-093778bf/adapters/automationbench/src:/opt/autoeval-harbor-093778bf/src:/benchmark \
+    DOCKER_HOST=unix:///tmp/autoeval-docker.sock LITELLM_LOCAL_MODEL_COST_MAP=True
+LABEL org.opencontainers.image.source="https://github.com/AISBench/harbor" \
+      org.opencontainers.image.revision="093778bffdb8feff2a41ea5f9e4bad5e9df6ec14"
+COPY install_sources.py /opt/autoeval/install_sources.py
+RUN --mount=from=sources,target=/sources --mount=from=build-wheels,target=/build-wheels \
+    --mount=from=tool-locks,target=/locks \
+    rm -rf /benchmark && /opt/venvs/harbor/bin/python /opt/autoeval/install_sources.py
+COPY --chmod=755 r13-harbor-entrypoint.sh /usr/local/bin/autoeval-harbor-runner
+RUN mkdir -p /acceptance/runtime/bin /opt/autoeval-r13/bin && \
+    ln -sf /opt/venvs/harbor/bin/python /acceptance/runtime/bin/python && \
+    command -v docker && command -v dockerd
+ENTRYPOINT ["/usr/local/bin/autoeval-harbor-runner"]
+CMD []
+
+# Each private daemon receives the digest-verified probe through the R13 helper.
+RUN docker_env=/opt/autoeval-harbor-093778bf/src/harbor/environments/docker/docker.py \
+    && grep -Fq 'alpine:3.23.4@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5019afde11' "$docker_env" \
+    && sed -i 's|alpine:3.23.4@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5019afde11|autoeval/harbor-kernel-probe:alpine-3.23.4|' "$docker_env"
+
+RUN /opt/venvs/harbor/bin/python -c 'import harbor; from automationbench_adapter.agent import AutomationBenchOfficialAgent; from harbor.environments.docker.docker import DockerEnvironment; assert harbor.__file__.startswith("/opt/autoeval-harbor-093778bf/src/")'
+
+# The private rootless runner executes as the SSH user against this pinned checkout.
+RUN git config --system --add safe.directory /benchmark
+
+# Supply the remote rootless daemon owner's numeric IDs when building its runner.
+ARG RUNNER_UID
+ARG RUNNER_GID
+RUN if [ -n "$RUNNER_UID$RUNNER_GID" ]; then \
+      test -n "$RUNNER_UID" && test -n "$RUNNER_GID" && \
+      (getent group "$RUNNER_GID" || groupadd --gid "$RUNNER_GID" harbor-runner) && \
+      (getent passwd "$RUNNER_UID" || useradd --no-create-home --home-dir /tmp \
+        --shell /bin/sh --uid "$RUNNER_UID" --gid "$RUNNER_GID" harbor-runner); \
+    fi
+
+# BFCL initializes these writable caches when AISBench imports its dataset registry.
+ENV BFCL_PROJECT_ROOT=/tmp/bfcl
+RUN python -c 'from harbor.agents.factory import AgentFactory, AgentName; from harbor.agents.installed.mini_swe_agent import MiniSweAgent; assert AgentFactory.get_agent_class(AgentName.MINI_SWE_AGENT) is MiniSweAgent'
+
+COPY harbor_model_network.py /opt/autoeval-harbor-093778bf/src/harbor/
+ARG DEEPSWE_MODEL_ORIGIN=""
+ENV AE_DEEPSWE_MODEL_ORIGIN=$DEEPSWE_MODEL_ORIGIN
+RUN task=/benchmark/ais_bench/benchmark/tasks/custom_tasks/harbor_agent_task.py \
+    && if grep -Fq '"extra_allowed_hosts": list(model_cfg.get("extra_allowed_hosts") or []),' "$task"; then \
+         grep -Fq '        model_names = model_cfg.get("model_names")' "$task" \
+         && sed -i '/^        model_names = model_cfg.get("model_names")/i\        from harbor.harbor_model_network import agent_phase_model_hosts' "$task" \
+         && sed -i 's/list(model_cfg.get("extra_allowed_hosts") or \[\])/agent_phase_model_hosts(model_cfg, agent_name, env)/' "$task"; \
+       else \
+         grep -Fq 'from harbor.harbor_model_network import agent_phase_model_hosts' "$task" \
+         && grep -Fq '"extra_allowed_hosts": agent_phase_model_hosts(model_cfg, agent_name, env),' "$task"; \
+       fi
+
+COPY install-model-host-mapping.sh /opt/autoeval/install-model-host-mapping.sh
+RUN sh /opt/autoeval/install-model-host-mapping.sh
+
+COPY egress/patch_harbor.py egress/diagnostics.py egress/release.json /opt/autoeval/harbor-egress/
+RUN /opt/venvs/harbor/bin/python /opt/autoeval/harbor-egress/patch_harbor.py

@@ -1,0 +1,8 @@
+{
+  "schema_version": "1",
+  "agent": "mini-swe-agent",
+  "agent_version": "2.4.6",
+  "scripts": {
+    "post": "post-install.sh"
+  }
+}
