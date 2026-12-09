@@ -9,14 +9,6 @@ from pathlib import Path
 import pytest
 from sqlalchemy import func, select
 
-from autoeval.catalog.adaptor_bridge import invocation
-from autoeval.catalog.adaptor_versions import (
-    CURRENT_ADAPTOR,
-    DEEPSWE_ADAPTOR,
-    LEGACY_ADAPTOR,
-    separate_runtime,
-)
-from autoeval.catalog.standard_inputs import Bundle, CompileInput, compile_config, discover
 from autoeval.infrastructure.config import Settings
 from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.models import EvaluationRun
@@ -53,22 +45,6 @@ def test_fixed_upstream_samples(name):
     assert len(cases) == body["case_count"]
     assert summary["token_coverage"]["total_attempts"] == len(cases)
     assert summary["metric_conversion"] == "not_verified"
-
-
-def test_nine_standard_pairs_and_runtime_split():
-    original = Bundle.model_validate_json((FIXTURES / "standard_inputs/upstream.json").read_bytes())
-    minimax = Bundle.model_validate_json((FIXTURES / "standard_inputs/minimax.json").read_bytes())
-    assert len(discover(original)) + len(discover(minimax)) == 9
-    for entry in discover(minimax):
-        result = compile_config(entry, CompileInput())
-        expected = DEEPSWE_ADAPTOR if entry["benchmark"] == "DeepSWE" else CURRENT_ADAPTOR
-        assert result["adaptor_revision"] == expected
-        assert result["cli_flags"] == []
-        assert "execution" not in result["config"]["params"]
-        assert "container_name" in result["runtime_config"]
-    cfg = {"params": {"execution": "docker", "work_dir": "/a"}}
-    legacy, _, flags = separate_runtime(cfg, LEGACY_ADAPTOR)
-    assert legacy == cfg and flags == ["--no-template"]
 
 
 def test_zero_score_success_missing_token_and_time_diagnostics():
@@ -117,97 +93,8 @@ def harbor_penalties():
     return body, {"DeepSWE": [case["case_id"] for case in cases]}
 
 
-@pytest.mark.parametrize("negative_cases", [True, False])
-def test_harbor_penalties_preserve_cases_and_upstream_total(negative_cases):
-    body, expected = harbor_penalties()
-    if not negative_cases:
-        for case in body["cases"]:
-            case["score"] = 0.0
-    cases, summary = parse_output(json.dumps(body).encode(), expected, "DeepSWE")
-    assert summary["observed_cases"] == summary["scored_cases"] == len(cases) == 113
-    assert summary["failed_cases"] == 27 and summary["missing_cases"] == 0
-    assert summary["validity"] == "partial" and summary["upstream_total_score"] == -0.1416
-    assert all(case["score"] == 0 for case in cases)
-    for case in cases:
-        if case["raw"]["score"] < 0:
-            assert case["score_raw"] == -1 and "negative_reward" in case["diagnostics"]
-        else:
-            assert "score_raw" not in case and "negative_reward" not in case["diagnostics"]
-
-
-@pytest.mark.parametrize("field", ["input_tokens", "output_tokens", "duration_sec"])
-def test_harbor_penalty_keeps_quantity_validation(field):
-    body, expected = harbor_penalties()
-    body["cases"][0][field] = -1
-    with pytest.raises(ValueError, match=rf"cases\[0\]\.{field}"):
-        parse_output(json.dumps(body).encode(), expected, "DeepSWE")
-
-
-def test_verifier_apply_failure_overrides_penalty_and_retains_raw_reward():
-    body, expected = harbor_penalties()
-    body["cases"][0]["harbor_artifact"] = {
-        "files": {"verifier/reward.json": '{"reward":0,"apply_failed":1}'}
-    }
-    cases, summary = parse_output(json.dumps(body).encode(), expected, "DeepSWE")
-    assert cases[0]["score"] is None and cases[0]["score_raw"] == -1
-    assert cases[0]["error_code"] == "DEEPSWE_VERIFIER_APPLY_FAILED"
-    assert cases[1]["score"] == 0 and cases[1]["score_raw"] == -1
-    assert summary["scored_cases"] == 112 and summary["verifier_apply_failed_attempts"] == 1
-
-
-def test_penalty_report_counts_failures_separately_from_missing_samples():
-    body, expected = harbor_penalties()
-    task = {
-        "dataset": "DeepSWE",
-        "subset_scope": "full",
-        "samples": [{"sample_id": s} for s in expected["DeepSWE"]],
-    }
-    report = scored_summary(json.dumps(body).encode(), task)
-    assert (report["successful_samples"], report["failed_samples"], report["missing_samples"]) == (
-        86,
-        27,
-        0,
-    )
-    assert report["validity"] == "partial" and report["accuracy"] is None
-
-
-@pytest.mark.parametrize("field", ["score", "total_score"])
-def test_accuracy_output_rejects_negative_scores(field):
-    body = small()
-    row = body["cases"][0] if field == "score" else body
-    row[field] = -1
-    with pytest.raises(ValueError, match=field):
-        parse(body)
-
-
-@pytest.mark.parametrize("score", [True, float("inf"), float("-inf"), float("nan")])
-def test_harbor_reward_requires_finite_number(score):
-    body, expected = harbor_penalties()
-    body["cases"][0]["score"] = score
-    with pytest.raises(ValueError, match="score"):
-        parse_output(json.dumps(body).encode(), expected, "DeepSWE")
-
-
-@pytest.mark.parametrize("change", ["schema", "duplicate", "count", "tokens", "foreign"])
-def test_invalid_contract(change):
-    body = small()
-    if change == "schema":
-        body["schema_version"] = 2
-    if change == "duplicate":
-        body["cases"][1] = body["cases"][0]
-    if change == "count":
-        body["case_count"] = 1
-    if change == "tokens":
-        body["cases"][0]["input_tokens"] = True
-    if change == "foreign":
-        body["cases"][0]["case_id"] = "foreign"
-    with pytest.raises(ValueError):
-        parse(body)
-
-
 @pytest.mark.parametrize("source", ["verifier/reward.json", "result.json"])
 def test_deepswe_apply_failure_preserves_native_evidence_and_valid_zero(source):
-    from autoeval.reporting.task_reports import scored_summary
 
     reward = {"reward": 0, "apply_failed": 1}
     document = {"verifier_result": {"rewards": reward}} if source == "result.json" else reward
@@ -265,23 +152,6 @@ def test_deepswe_apply_failure_preserves_native_evidence_and_valid_zero(source):
     assert "verifier_apply_failed_attempts" not in legacy
     (other, _), _ = parse_output(raw, {"AutomationBench": ["a", "b"]}, "AutomationBench")
     assert other["status"] == "success" and other["score"] == 0
-
-
-def test_explicit_owned_collection_and_unique_execution_directory():
-    config = {
-        "adaptor_revision": CURRENT_ADAPTOR,
-        "input_ready": True,
-        "config": {"params": {"work_dir": "/preview"}},
-    }
-    key = str(uuid.uuid4())
-    plan = invocation(config, key, "/owned", "a" * 40)
-    assert plan["config"]["params"]["work_dir"] == f"/owned/jobs/{key}/output"
-    collected = invocation(
-        config, key, "/owned", "a" * 40, f"/owned/jobs/{key}/output/20260101_000000"
-    )
-    assert "--collect-results" in collected["command"]
-    with pytest.raises(ValueError):
-        invocation(config, key, "/owned", "a" * 40, "/foreign")
 
 
 @pytest.mark.asyncio

@@ -48,9 +48,7 @@ FastAPI 提供接口，Temporal 执行工作流与活动，PostgreSQL 保存业�
 完整配置、部署、验证与回滚步骤见 [AiClusterHub 认证模式部署指南](../docs/aiclusterhub-auth-mode.md)。
 
 
-身份和权限数据库专项使用 `AE_INFRA_TEST=1` 和 `AE_INFRA_DATABASE_URL`。
-先将 `AE_DATABASE_URL` 指向同一隔离 PostgreSQL 并在 `backend/` 执行
-`uv run alembic upgrade head`。报告证据专项还需可写的测试用 S3 桶。
+开发验证使用独立 PostgreSQL。核心数据库用例与 S3、Temporal 专项的环境条件见[测试指南](tests/README.md)。
 
 ## 安装、迁移与 API
 
@@ -143,7 +141,7 @@ uv run ruff check .
 uv export --frozen --no-dev --no-emit-project --format requirements-txt --output-file requirements.lock.txt
 ```
 
-默认测试不触发真实模型调用。`AE_INFRA_TEST`、`AE_SSH_SIM_TEST`、`AE_BROWSER_TEST` 等专项需要相应真实依赖；跳过不代表通过。PostgreSQL 的 JSONB、并发锁及约束不使用 SQLite 替代验收。浏览器操作、环境变量和证据目录见[浏览器检查说明](tests/browser_checks/README.md)。
+PR 在已迁移的临时 PostgreSQL 上启用 `AE_CORE_POSTGRES_TEST=1`，验证标准配置导入、任务提交与去重、轮次确认和榜单评审。固定产物、浏览器与真实服务的运行入口见[核心业务回归](tests/README.md)。
 
 ## 接入、部署与验收入口
 
@@ -151,8 +149,6 @@ uv export --frozen --no-dev --no-emit-project --format requirements-txt --output
 - [AISBench](../docs/aisbench-integration.md)、[AutomationBench](../docs/automationbench-integration.md)、[Harbor 安装](../docs/harbor-adapter-install-2026-11-16.md)、[Langfuse](../docs/langfuse-integration.md)。
 - [GPQA 20 题真实验收](../docs/live-e2e-gpqa20-2026-11-16.md)、[AutomationBench 真实轨迹验收](../docs/automationbench-langfuse-acceptance-2026-11-17.md)。
 - [存储与恢复](../docs/development-recovery.md)、[内网发布操作](../deploy/intranet/README.md)。
-
-原按时间追加的模块说明与早期探索命令保留在[后端 README 历史快照](../docs/backend-readme-history-2026-11-17.md)，仅作追溯，不作为当前启动步骤。
 
 ### R13 remote execution templates
 
@@ -209,23 +205,7 @@ PEIR and AgentX currently have tool identifiers and template matching tests.
 Production submission and native output adapters require their tool contracts.
 
 新任务的工作流与活动使用 `autoeval.dataset-containers.v1` 队列。本版 `planning-execution` 同时监听历史活动队列，升级时先启动 Worker 再切换 API。
-同机隔离验收可设置 `AE_ISOLATION_RESOURCE_ID` 为已登记 AISBench 镜像的 SSH 资源 UUID，执行 `uv run pytest -q -s tests/test_dataset_container_ssh.py`。此用例启动三个固定输出容器，使用配置的对象存储保存验收记录并校验回读，模型请求数为零。
-
-The optional lifecycle fixtures in `tests/test_isolated_execution.py` accept
-`AE_ISOLATED_SSH_CONFIG`, a protected JSON file for an approved test node.
-Provide `host`, `port`, `username`, `fingerprint`, `workdir`, `auth_kind`,
-`credential_ref` from the secret store, and the full `image_id` of a preloaded
-Python image. The SSH variants exercise remote Docker and SFTP using fixed
-framework jobs with no model calls.
-
-Use `AE_ISOLATED_NATIVE_SSH_CONFIG` to opt in to the AISBench and Harbor native
-smoke tests. The protected JSON has `aisbench` and `harbor` entries. Each entry
-provides `connection` fields from the SSH fixture above excluding `image_id`,
-the resolved execution `template`, an adaptor `spec` without credentials,
-`model_credential_ref`, `dataset`, and frozen `samples` with `tool_case_id` and `sample_id`. Use a bounded
-AISBench fixture configured for a controlled model response and a Harbor
-fixture configured for a no-model trial. Both tests exercise preflight,
-native execution, SSH result retrieval, and removal on the configured node.
+已有 SSH、容器并发及清理验证的环境和结果见 [R13 验收记录](../docs/r13-acceptance.md)。当前自动化回归按[核心流程](tests/README.md)运行。
 
 The AISBench source lock records exact file bytes. For a disposable checkout at
 the locked commit, run `python deploy/executors/aisbench/prepare_r13_aisbench_source.py <checkout>`

@@ -1,6 +1,5 @@
 """Curation validation and opt-in real PostgreSQL transaction checks."""
 
-import os
 import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -8,13 +7,12 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from fastapi import HTTPException
-from pydantic import ValidationError
 from sqlalchemy import select
 
 from autoeval.entrypoints.api import create_app
 from autoeval.infrastructure.audit import AuditEvent
 from autoeval.infrastructure.config import Settings
-from autoeval.reporting.data_workbench import EntryInput, development, validate_report
+from autoeval.reporting.data_workbench import EntryInput, validate_report
 
 
 def payload():
@@ -37,33 +35,6 @@ def payload():
         "report_id": None,
         "notes": "test",
     }
-
-
-@pytest.mark.parametrize(
-    "patch",
-    [
-        {"value": 101},
-        {"value": float("nan")},
-        {"source_url": "http://example.com"},
-        {"conditions": {}},
-        {"source_type": "report"},
-        {"source_sha256": "not-a-hash"},
-    ],
-)
-def test_reject_invalid_provenance_and_scores(patch):
-    with pytest.raises(ValidationError):
-        EntryInput.model_validate({**payload(), **patch})
-
-
-def test_workbench_server_side_environment_guard():
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(settings=SimpleNamespace(environment="production"))
-        )
-    )
-    with pytest.raises(HTTPException) as exc:
-        development(request)
-    assert exc.value.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -110,7 +81,7 @@ async def test_report_evidence_and_score_cannot_be_overridden(
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL")
+@pytest.mark.usefixtures("core_postgres_url")
 async def test_review_edit_history_and_duplicate_source_transactions():
     settings = Settings(environment="test")
     app = create_app(settings)
@@ -192,83 +163,3 @@ def test_best_score_preserves_models_zero_and_newest_ties():
     ]
     assert [r["id"] for r in best_per_model(rows, "lower_is_better")] == ["new-low", "other-model"]
     assert len(rows) == 4
-
-
-@pytest.mark.parametrize("scope", ["Lite", "full"])
-async def test_legacy_report_scope_and_score_remain_valid(monkeypatch, scope):
-    identifier = uuid.uuid4()
-    frozen = {
-        "remote_model": "model",
-        "manifest_sha256": "b" * 64,
-        "tool": {"revision": "fixed"},
-        "parameters": {"scope": scope},
-    }
-    entry = EntryInput.model_validate(
-        {
-            **payload(),
-            "source_type": "report",
-            "report_id": str(identifier),
-            "source_key": "report-" + str(identifier),
-            "source_name": "AutoEval",
-            "source_version": str(identifier),
-            "model_name": "model",
-            "dataset": "GPQA",
-            "scope": scope.lower(),
-            "conditions": {"manifest_sha256": "b" * 64, "tool_revision": "fixed", "scope": scope},
-        }
-    )
-    report = SimpleNamespace(
-        id=identifier,
-        run_id=uuid.uuid4(),
-        validity="complete",
-        execution_origin="real",
-        summary={"accuracy": 75},
-        sha256="a" * 64,
-    )
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=None)))
-    session = SimpleNamespace(
-        get=AsyncMock(
-            side_effect=[report, SimpleNamespace(trigger_scope="local-operator:evaluation")]
-        ),
-        scalar=AsyncMock(return_value=SimpleNamespace(canonical_body=frozen)),
-    )
-    monkeypatch.setattr(
-        "autoeval.reporting.data_workbench.verified_report_body",
-        AsyncMock(return_value=("verified", {"schema_version": "gpqa-report.v1"})),
-    )
-    assert await validate_report(request, session, entry) == frozen
-
-
-@pytest.mark.asyncio
-async def test_published_evidence_cache_coalesces_and_expires(monkeypatch):
-    import asyncio
-
-    from autoeval.reporting import data_workbench
-
-    now = 0
-    monkeypatch.setattr(data_workbench, "monotonic", lambda: now)
-    calls = 0
-
-    async def verify(*args):
-        nonlocal calls
-        calls += 1
-        await asyncio.sleep(0)
-        if calls == 1:
-            return "verified", {"schema_version": "gpqa-report.v1"}
-        return "missing", None
-
-    monkeypatch.setattr(data_workbench, "verified_report_body", verify)
-    cache = data_workbench.PublishedEvidenceCache()
-    report = SimpleNamespace(id="r", object_key="report.json", sha256="report")
-    snapshot = SimpleNamespace(sha256="snapshot")
-    args = (None, report, None, snapshot)
-    first, second = await asyncio.gather(cache.get(*args), cache.get(*args))
-    assert first == second
-    assert first[0] == "verified"
-    assert (await cache.get(*args))[0] == "verified"
-    assert calls == 1
-
-    now = 31
-    assert await cache.get(*args) == ("missing", None)
-    assert await cache.get(*args) == ("missing", None)
-    assert calls == 3

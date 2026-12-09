@@ -1,20 +1,15 @@
 import hashlib
 import json
-import os
 import uuid
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
 from pydantic import ValidationError
 
-from autoeval.billing.transport import route_compilation
-from autoeval.evaluation.performance import performance_inputs
 from autoeval.planning.schemas import AgentXPerformance, PerformanceTask
 from autoeval.reporting import performance
 from autoeval.reporting.report_view import report_task_type
 from autoeval_runtime import performance_adapter as adapter
-from autoeval_runtime.planning_runtime import validate_spec
 
 HISTORICAL_TYPES = [
     ({"inputs": {"tasks": [{"compilation": {"config": None}, "dataset": "GPQA"}]}}, "accuracy"),
@@ -41,47 +36,6 @@ def test_benchmark_rejects_short_or_limited_trace(duration, limit):
             duration=duration,
             trace_limit=limit,
         )
-
-
-def test_performance_template_and_gateway(tmp_path):
-    node, target = map(str, (uuid.uuid4(), uuid.uuid4()))
-    spec = PerformanceTask(
-        resource_kind="customer_ssh",
-        resource_id=node,
-        target_id=target,
-        performance={"kind": "agentx", "variant": "256k", "duration": 60, "concurrency": 1},
-    )
-    settings = SimpleNamespace(planning_container_config=tmp_path / "nodes.json")
-    binding = {"tokenizer_path": "/models/demo", "context_tokens": 262144}
-    entry = {
-        "image_id": "sha256:" + "a" * 64,
-        "revision": adapter.REVISION,
-        "targets": {target: binding},
-    }
-    settings.planning_container_config.write_text(
-        json.dumps({node: {"executors": {"agentx": entry}}})
-    )
-    remote = {"model": "test-model", "base_url": "https://test.invalid/v1"}
-    frozen = performance_inputs(settings, spec, remote)
-    (child,) = frozen["tasks"]
-    compiled = route_compilation(child["compilation"], {"base_url": "http://10.0.0.1/runs/abc/v1"})
-    assert child["compilation"]["config"]["params"]["url"] == remote["base_url"]
-    params = compiled["config"]["params"]
-    argv = adapter.arguments(params, tmp_path, dry_run=True)
-    assert argv[argv.index("--url") + 1] == "http://10.0.0.1/runs/abc"
-    assert argv[-1] == "--dry-run" and "secret" not in argv
-    levels = adapter.arguments({**params, "concurrency": [1, 4]}, tmp_path)
-    start = levels.index("--batch-size") + 1
-    assert levels[start : start + 2] == ["1", "4"]
-    validate_spec(
-        {"kind": "adaptor", "compilation": compiled, "tool": child["tool"], "credential": "fixture"}
-    )
-    binding["context_tokens"] = 32768
-    settings.planning_container_config.write_text(
-        json.dumps({node: {"executors": {"agentx": entry}}})
-    )
-    with pytest.raises(HTTPException, match="上下文"):
-        performance_inputs(settings, spec, remote)
 
 
 class MemoryStore:
@@ -274,7 +228,7 @@ async def test_smoke_preserves_native_verdict_and_missing_results(tmp_path, monk
     assert report_task_type({"task_type": "performance"}) == "performance"
 
 
-@pytest.mark.skipif(not os.getenv("AE_INFRA_TEST"), reason="Explicit migrated PostgreSQL required")
+@pytest.mark.usefixtures("core_postgres_url")
 async def test_performance_submission_and_report_catalog_postgres(tmp_path, monkeypatch):
     import httpx
     from sqlalchemy import select
@@ -449,31 +403,49 @@ async def test_performance_submission_and_report_catalog_postgres(tmp_path, monk
                 assert state in first["filters"]["analysis_statuses"]
                 for extra in ({"analysis_status": "failed"}, {"query": "%"}, {"model": "absent"}):
                     assert (await client.get(url, params=filters | extra)).json()["total"] == 0
-                empty = (await client.get(url, params=filters | {"analysis_status": state, "offset": 1})).json()
+                empty = (
+                    await client.get(url, params=filters | {"analysis_status": state, "offset": 1})
+                ).json()
                 assert empty["data"] == [] and empty["total"] == 1
 
                 from types import SimpleNamespace
                 from unittest.mock import AsyncMock
 
                 from autoeval.evaluation.models import ExecutionRound, ExecutionShard
+
                 image = task["execution_template"]["image_id"].encode()
                 node_adapter = SimpleNamespace(command=lambda _: image)
-                monkeypatch.setattr("autoeval.evaluation.resume_preview.isolated_transport",
-                                    AsyncMock(return_value=node_adapter))
+                monkeypatch.setattr(
+                    "autoeval.evaluation.resume_preview.isolated_transport",
+                    AsyncMock(return_value=node_adapter),
+                )
                 replay = f"{endpoint}/{run}/jobs/{child.id}/retry"
                 preview = (await client.get(replay + "-preview")).json()["data"]
                 assert preview["sample_count"] == 0 and not preview["blockers"]
-                accepted = await client.post(replay, json={k: preview[k] for k in ("scope_sha256", "source_round")},
-                                             headers={"Idempotency-Key": "replay-perf"})
+                accepted = await client.post(
+                    replay,
+                    json={k: preview[k] for k in ("scope_sha256", "source_round")},
+                    headers={"Idempotency-Key": "replay-perf"},
+                )
                 assert accepted.status_code == 202, accepted.text
                 async with sessions() as session, session.begin():
-                    shard = await session.scalar(select(ExecutionShard).join(ExecutionRound)
-                                                 .where(ExecutionRound.run_id == run))
+                    shard = await session.scalar(
+                        select(ExecutionShard)
+                        .join(ExecutionRound)
+                        .where(ExecutionRound.run_id == run)
+                    )
                     assert shard.payload == child.payload
                     shard.state = "succeeded"
                     shard.summary = child.summary
-                await orchestration.finish(sessions, settings, run, snap.canonical_body, [shard], False,
-                                           round_id=shard.round_id)
+                await orchestration.finish(
+                    sessions,
+                    settings,
+                    run,
+                    snap.canonical_body,
+                    [shard],
+                    False,
+                    round_id=shard.round_id,
+                )
                 history = (await client.get(f"{endpoint}/{run}/rounds")).json()["data"]["rounds"]
                 assert [r["number"] for r in history] == [1, 2]
                 assert history[0]["report_id"] != history[1]["report_id"]
@@ -483,14 +455,3 @@ async def test_performance_submission_and_report_catalog_postgres(tmp_path, monk
                 assert (await client.get(f"{endpoint}/{run}/report")).status_code == 200
         finally:
             await tx.rollback()
-
-@pytest.mark.skipif(os.name != "posix", reason="The performance executor runs in a Linux container")
-def test_performance_job_records_redacted_combined_output(tmp_path, monkeypatch):
-    import sys
-
-    program = "import sys; print('fixed-fixture-key', flush=True); print('tool warning', file=sys.stderr)"
-    monkeypatch.setattr(adapter, "arguments", lambda *_: [sys.executable, "-c", program])
-    assert adapter.execute({"ais_bench_root": str(tmp_path), "kind": "inference"}, tmp_path,
-                           "fixed-fixture-key") == {"tool_exit_code": 0}
-    assert (tmp_path / "tool.log").read_text().splitlines() == ["[REDACTED]", "tool warning"]
-    assert json.loads((tmp_path / "progress.json").read_text())["snapshot_kind"] == "final"

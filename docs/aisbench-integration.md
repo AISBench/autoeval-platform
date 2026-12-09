@@ -21,7 +21,7 @@
 
 现有Docker executor内的固定原生路径两项测试已通过（约31秒）：评分与直接原生调用一致，空输出保持原规则；两行自建CSV加载后答案依序D/C且样本标识稳定。没有调用模型服务。另有源码篡改/额外Python文件拒绝测试。
 
-开发容器目录：/work/tools/aisbench/source（上游ais_bench树）、site-packages（Linux CPython3.12 CPU依赖）、bridge.py、lock.json。运行时设置PYTHONPATH=/work/tools/aisbench/site-packages:/work/tools/aisbench/source。以AE_AISBENCH_NATIVE_TEST=1启用tests/test_aisbench_native_live.py；默认测试跳过此专项，不能将跳过当成原生验证。
+开发容器目录：/work/tools/aisbench/source（上游ais_bench树）、site-packages（Linux CPython3.12 CPU依赖）、bridge.py、lock.json。运行时设置PYTHONPATH=/work/tools/aisbench/site-packages:/work/tools/aisbench/source。该次原生核验的环境限于上述固定版本。现行 GPQA 固定结果和性能原生 CSV 检查见[核心回归](../backend/tests/README.md)。
 
 生产前需将依赖制成锁定镜像，并核验所有wheel/hash及第三方许可证；当前仅记录解析版本，未承诺生产可复现镜像。原生评分首批通过，不代表数据、推理、正式报告和评分完整性验收已完成。
 生产前需将依赖制成锁定镜像，并核验所有wheel/hash及第三方许可证；当前仅记录解析版本，未承诺生产可复现镜像。原生评分首批通过，不代表数据、推理、正式报告和评分完整性验收已完成。

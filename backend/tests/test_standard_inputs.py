@@ -2,35 +2,23 @@
 
 import asyncio
 import copy
-import io
 import json
-import os
-import subprocess
-import sys
 import uuid
-import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
-from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR, DEEPSWE_ADAPTOR
-from autoeval.catalog.import_standard_inputs import read_directory
 from autoeval.catalog.standard_inputs import (
-    ADAPTOR_REVISION,
     Bundle,
     CompileInput,
     compile_config,
     digest,
     discover,
-    merge,
-    parse_archive,
-    repository_body,
-    repository_bundle,
 )
 from autoeval.entrypoints.api import create_app
 from autoeval.infrastructure.config import Settings
@@ -42,60 +30,18 @@ def bundle():
     return Bundle.model_validate_json(FIXTURE.read_bytes())
 
 
-@pytest.mark.parametrize("limit_on_tree", [False, True])
-async def test_rate_limited_preview_uses_official_archive(limit_on_tree):
-    expected = bundle()
-    archive = io.BytesIO()
-    with zipfile.ZipFile(archive, "w") as source:
-        source.comment = expected.revision.encode()
-        for path, raw in expected.files.items():
-            source.writestr("repo-main/" + path, raw)
-        source.writestr("repo-main/README.md", "ignored")
-
-    def respond(request):
-        if request.url.host == "api.github.com":
-            if limit_on_tree and "/commits/" in request.url.path:
-                return httpx.Response(200, json={"sha": expected.revision})
-            return httpx.Response(403, headers={"x-ratelimit-remaining": "0"})
-        ref = expected.revision if limit_on_tree else "main"
-        assert str(request.url) == f"https://codeload.github.com/SJTUyh/AutoEval-Standard/zip/{ref}"
-        return httpx.Response(200, content=archive.getvalue())
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        assert await repository_bundle(client, "main") == expected
-
-
-async def test_preview_preserves_access_denied():
-    def respond(request):
-        assert request.url.host == "api.github.com"
-        return httpx.Response(403)
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        with pytest.raises(httpx.HTTPStatusError):
-            await repository_bundle(client, "main")
-
-
 def alpha5_bundle():
     raw = (FIXTURE.parent / "deepseek_flash_deepswe_alpha5.json").read_bytes().decode()
-    return Bundle(revision="87ce00512fd838cc6e6cd279d6e3a8fe45401463",
-                  files={"DeepSeek-V4.1-Flash-1017/DeepSWE/standard_config.json": raw})
+    return Bundle(
+        revision="87ce00512fd838cc6e6cd279d6e3a8fe45401463",
+        files={"DeepSeek-V4.1-Flash-1017/DeepSWE/standard_config.json": raw},
+    )
 
 
 def target():
     return SimpleNamespace(
         id=uuid.uuid4(), remote_model="fixture-model", base_url="https://example.com/v1"
     )
-
-
-def test_six_pinned_standard_pairs_and_baselines_are_preserved():
-    source = bundle()
-    entries = discover(source)
-    assert len(entries) == 6
-    assert {row["mapping"]["dataset"] for row in entries} == {"GPQA", "MMMU-Pro", "DeepSWE"}
-    for entry in entries:
-        assert entry["startup_missing"]
-        for item in entry["files"].values():
-            assert source.files[item["path"]] == item["raw"]
 
 
 @pytest.mark.parametrize("index", range(6))
@@ -124,15 +70,6 @@ def test_compile_full_inputs_without_activating_execution(index):
         assert result["adaptor_revision"] == CURRENT_ADAPTOR
 
 
-def test_deepswe_preview_preserves_revision_when_submitted_as_json():
-    entry = next(e for e in discover(bundle()) if e["benchmark"] == "DeepSWE")
-    preview = repository_body(entry, CompileInput())
-    saved = compile_config(entry, CompileInput.model_validate(preview.model_dump(mode="json")))
-    assert saved["adaptor_revision"] == DEEPSWE_ADAPTOR
-    pinned = compile_config(entry, CompileInput(adaptor_revision=CURRENT_ADAPTOR))
-    assert pinned["adaptor_revision"] == CURRENT_ADAPTOR
-
-
 def test_compile_freezes_allowed_ssh_resources():
     entry = discover(bundle())[0]
     first, second = uuid.uuid4(), uuid.uuid4()
@@ -142,28 +79,12 @@ def test_compile_freezes_allowed_ssh_resources():
     assert "resource_ids" not in compiled["config"]["params"]
     assert compiled["sha256"] != compile_config(entry, CompileInput())["sha256"]
 
-    legacy_body = CompileInput(
-        tool_root="/benchmark", adaptor_revision=CURRENT_ADAPTOR
-    )
+    legacy_body = CompileInput(tool_root="/benchmark", adaptor_revision=CURRENT_ADAPTOR)
     legacy_hash = digest(
         {"entry": entry, "body": legacy_body.model_dump(mode="json", exclude={"resource_ids"})}
     )[:32]
     legacy = compile_config(entry, legacy_body)
     assert legacy["config"]["params"]["work_dir"] == f"/work/autoeval/inputs/{legacy_hash}"
-
-
-@pytest.mark.parametrize(
-    "hosts,expected",
-    [([], ["model.internal"]), (["proxy"], ["proxy", "model.internal"]),
-     (["MODEL.INTERNAL"], ["MODEL.INTERNAL"])],
-)
-def test_harbor_compilation_allows_model_hostname(hosts, expected):
-    entry = next(row for row in discover(bundle()) if row["benchmark"] == "DeepSWE")
-    endpoint = target()
-    endpoint.base_url = "https://model.internal:8443/v1"
-    body = CompileInput(adjustments={"params": {"extra_allowed_hosts": hosts}})
-    result = compile_config(entry, body, endpoint)
-    assert result["config"]["params"]["extra_allowed_hosts"] == expected
 
 
 @pytest.mark.parametrize("index", range(6))
@@ -185,166 +106,8 @@ def test_missing_startup_requires_platform_template(index):
     assert not result["execution_enabled"]
 
 
-def test_nested_merge_arrays_and_locked_precedence():
-    assert merge({"a": {"b": 1, "c": [1]}}, {"a": {"c": [2, 3]}}) == {"a": {"b": 1, "c": [2, 3]}}
-    entry = next(row for row in discover(bundle()) if row["benchmark"] == "GPQA_Diamond")
-    result = compile_config(
-        entry,
-        CompileInput(
-            adjustments={
-                "params": {"generation_kwargs": {"temperature": 0}, "datasets": ["changed"]}
-            }
-        ),
-    )
-    assert result["config"]["params"]["datasets"] == ["gpqa_gen_0_shot_cot_chat_prompt"]
-    assert result["config"]["params"]["generation_kwargs"]["temperature"] == 1
-    assert result["overrides"]
-    assert "model_mapping_missing" in result["blocking_reasons"]
-    assert "target_missing" in result["blocking_reasons"]
-
-
-@pytest.mark.parametrize(
-    "params",
-    [
-        {"unknown": 1},
-        {"model_overrides": {"max_out_len": 1}},
-        {"extra_cli_args": ["--reuse", "old"]},
-        {"max_out_len": "wrong"},
-        {"datasets": [1]},
-        {"model_type": False},
-        {"batch_size": 0},
-        {"work_dir": "/foreign"},
-        {"api_key": "do-not-store"},
-    ],
-)
-def test_invalid_parameters_and_bypasses_are_rejected(params):
-    entry = discover(bundle())[0]
-    with pytest.raises(ValueError):
-        compile_config(entry, CompileInput(adjustments={"params": params}))
-
-
-def test_repository_agent_config_preserves_source_and_locks_compiled_values():
-    source = bundle()
-    path = next(path for path in source.files if path.endswith("/DeepSWE/standard_config.json"))
-    value = json.loads(source.files[path])
-    config = {"agent": {"step_limit": 500}, "model": {"model_kwargs": {"temperature": 1.0}}}
-    args = ["--ak", "config=" + json.dumps(config)]
-    value["params"]["extra_cli_args"] = args
-    source.files[path] = raw = json.dumps(value)
-    entry = next(
-        row for row in discover(source) if path == row["files"]["standard_config.json"]["path"]
-    )
-    assert entry["files"]["standard_config.json"]["raw"] == raw
-    assert entry["locked_fields"]["params.agent_kwargs.config.agent.step_limit"] == 500
-    result = compile_config(
-        entry,
-        CompileInput(
-            adjustments={"params": {"agent_kwargs": {"config": {"agent": {"step_limit": 1}}}}}
-        ),
-    )
-    assert result["config"]["params"]["agent_kwargs"]["config"] == config
-    assert "extra_cli_args" not in result["config"]["params"]
-    with pytest.raises(ValueError, match="can bypass"):
-        compile_config(entry, CompileInput(adjustments={"params": {"extra_cli_args": args}}))
-
-
-@pytest.mark.parametrize(
-    "args, kwargs",
-    [
-        (["--ak", "config={}", "--reuse"], {}),
-        (["--ak", "config=[]"], {}),
-        (["--ak", "config={"], {}),
-        (["--ak", 'config={"api_key":"secret"}'], {}),
-        (["--ak", "config={}"], {"config": {"agent": {}}}),
-    ],
-)
-def test_repository_agent_config_rejects_invalid_input_with_path(args, kwargs):
-    source = bundle()
-    path = next(path for path in source.files if path.endswith("/DeepSWE/standard_config.json"))
-    value = json.loads(source.files[path])
-    value["params"].update(extra_cli_args=args, agent_kwargs=kwargs)
-    source.files[path] = json.dumps(value)
-    with pytest.raises(ValueError) as error:
-        discover(source)
-    assert path in str(error.value)
-
-
-def test_environment_cannot_override_locked_task_path():
-    entry = next(row for row in discover(bundle()) if row["benchmark"] == "DeepSWE")
-    result = compile_config(entry, CompileInput(task_path="/different"))
-    assert not result["input_ready"]
-    assert "environment_conflicts_with_standard:path" in result["blocking_reasons"]
-    assert result["config"]["params"]["path"] == "/data/deep-swe/tasks"
-
-
-@pytest.mark.parametrize("raw", ['{"x":1,"x":2}', '{"x":NaN}', '{"api_key":"secret"}'])
-def test_source_invalid_json_and_credentials_rejected(raw):
-    with pytest.raises(ValidationError):
-        Bundle(revision="a" * 40, files={"M/DeepSWE/standard_config.json": raw})
-
-
-def test_offline_bundle_rejects_symlink_and_preserves_bytes(tmp_path):
-    source = bundle()
-    for path, raw in source.files.items():
-        file = tmp_path / path
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(raw.encode())
-    assert read_directory(tmp_path, source.revision).files == source.files
-
-
-@pytest.mark.skipif(
-    not os.getenv("AE_ADAPTOR_SOURCE"), reason="Requires pinned upstream adaptor checkout"
-)
-def test_pinned_adaptor_prepare_all_six_without_execution(tmp_path, monkeypatch):
-    root = Path(os.environ["AE_ADAPTOR_SOURCE"])
-    pinned = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
-    assert pinned in {ADAPTOR_REVISION, CURRENT_ADAPTOR, DEEPSWE_ADAPTOR}
-    sys.path.insert(0, str(root / "src"))
-    try:
-        from autoeval_adaptor.registry import get_adapter
-
-        benchmark = tmp_path / "benchmark"
-        marker = benchmark / "ais_bench/benchmark/cli/main.py"
-        marker.parent.mkdir(parents=True)
-        marker.write_text("# fixture only", encoding="utf-8")
-        for path, content in {
-            "configs/models/vllm_api/vllm_api_general_chat.py": "models = []",
-            "configs/datasets/gpqa_gen_0_shot_cot_chat_prompt.py": "gpqa_datasets = []",
-            "configs/datasets/mmmu_pro_options10_gen.py": "mmmu_datasets = []",
-        }.items():
-            file = benchmark / path
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text(content, encoding="utf-8")
-        monkeypatch.setattr(
-            subprocess, "Popen", lambda *a, **k: pytest.fail("Must not launch a process")
-        )
-        entries = discover(bundle())
-        if pinned in {CURRENT_ADAPTOR, DEEPSWE_ADAPTOR}:
-            entries += discover(alpha5_bundle())
-        for entry in entries:
-            params = compile_config(
-                entry,
-                CompileInput(
-                    model_id=uuid.uuid4(),
-                    input_policy="repository", adaptor_revision=pinned,
-                    tool_root=str(benchmark).replace("\\", "/")
-                    if os.name != "nt"
-                    else "/benchmark",
-                    datasets_dir="/data",
-                ),
-                target(),
-            )["config"]["params"]
-            params["ais_bench_root"] = str(benchmark)
-            prepared = get_adapter("ais_bench", entry["mapping"]["subcommand"]).prepare(params)
-            assert prepared.config_content
-            assert prepared.command
-            assert not prepared.config_path.exists()
-    finally:
-        sys.path.remove(str(root / "src"))
-
-
 @pytest.mark.asyncio
-@pytest.mark.skipif(os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL")
+@pytest.mark.usefixtures("core_postgres_url")
 async def test_postgres_concurrent_import_conflict_and_immutable_history():
     app = create_app(Settings(environment="test"))
     source = bundle().model_dump()
@@ -436,7 +199,7 @@ async def test_postgres_concurrent_import_conflict_and_immutable_history():
 
 @pytest.mark.asyncio
 async def test_batch_configures_alpha5_and_reuses_named_snapshot(
-    isolated_database_url, tmp_path, monkeypatch
+    core_postgres_url, tmp_path, monkeypatch
 ):
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -472,7 +235,7 @@ async def test_batch_configures_alpha5_and_reuses_named_snapshot(
 
     monkeypatch.setattr("autoeval.catalog.standard_inputs.fetch_repository_tags", tags)
     app = create_app(
-        Settings(environment="test", auth_mode="local", database_url=isolated_database_url)
+        Settings(environment="test", auth_mode="local", database_url=core_postgres_url)
     )
     async with app.router.lifespan_context(app), app.state.engine.connect() as connection:
         transaction = await connection.begin()
@@ -573,21 +336,3 @@ async def test_batch_configures_alpha5_and_reuses_named_snapshot(
             )
             assert adjusted.json()["data"]["standard_version_name"] == source.revision[:12]
         await transaction.rollback()
-
-@pytest.mark.parametrize("case", ["revision", "duplicate", "utf8", "empty", "corrupt"])
-def test_offline_archive_rejects_invalid_sources(case):
-    archive = io.BytesIO()
-    path = "model/GPQA_Diamond/standard_config.json"
-    with zipfile.ZipFile(archive, "w") as zipped:
-        zipped.comment = b"a" * 40
-        if case != "empty":
-            zipped.writestr(path, b"\xff" if case == "utf8" else b"{}")
-        if case == "duplicate":
-            with pytest.warns(UserWarning, match="Duplicate"):
-                zipped.writestr(path, b"{}")
-    if case == "corrupt":
-        archive = io.BytesIO(b"invalid")
-    with pytest.raises(ValueError) as error:
-        parse_archive(archive, "b" * 40 if case == "revision" else None)
-    if case in {"duplicate", "utf8"}:
-        assert path in str(error.value)

@@ -40,14 +40,14 @@
 
 ## 按变更验证
 
-前端命令从 `frontend/` 执行，后端命令从 `backend/` 执行。PR 的后端检查在临时 PostgreSQL 上迁移后运行默认 pytest，前端检查模块边界并构建。[CI 工作流](.github/workflows/pr-checks.yml)
+前端命令从 `frontend/` 执行，后端命令从 `backend/` 执行。PR 的后端检查在临时 PostgreSQL 上迁移后启用 `AE_CORE_POSTGRES_TEST=1` 并运行默认 pytest，前端检查模块边界并构建。[核心测试与前置条件](backend/tests/README.md) · [CI 工作流](.github/workflows/pr-checks.yml)
 
 | 改动类型 | 先运行 | 何时扩大验证 |
 | --- | --- | --- |
 | 前端模块、页面或类型 | `npm run check:boundaries`、`npm run build`（含类型检查，可用 `npm run typecheck` 单独定位） | 有可见交互时按[浏览器回归说明](backend/tests/browser_checks/README.md)启用 `AE_BROWSER_TEST=1`，指定本地前端地址并运行对应 pytest。分别记录模拟接口和真实只读页面的结果。 |
 | 后端服务或接口 | `uv run ruff check .`、`uv run pytest -q <相关测试路径>` | 修改共享契约时覆盖上下游调用方，扩大到 `uv run pytest -q`。行为变化按需补 `test_*.py` 回归。 |
 | 持久化与迁移 | 在隔离 PostgreSQL 执行 `uv run alembic upgrade head` 与对应数据库专项 | 涉及历史数据、并发锁、对象归档时验证升级兼容、竞争写入和证据回读，按专项前置条件启用 `AE_INFRA_TEST` 或相应存储测试。 |
-| 工作流、取消、重跑或资源隔离 | 运行受影响的编排与重跑用例，核对执行集合、次数和终态 | 涉及跨进程或远端状态时增加 Temporal、SSH 或容器专项，验证回执丢失、重启恢复、归档和清理失败。SSH 模拟器专项按用例启用 `AE_SSH_SIM_TEST`。[R13 验收范围](docs/r13-acceptance.md) |
+| 工作流、取消、重跑或资源隔离 | 运行受影响的编排与重跑用例，核对执行集合、次数和终态 | 涉及跨进程或远端状态时增加 Temporal、SSH 或容器专项，验证回执丢失、重启恢复、归档和清理失败。现有 SSH 节点验收覆盖范围见专项记录。[R13 验收范围](docs/r13-acceptance.md) |
 | 纯文档 | 核对相对链接、标题锚点、命令工作目录和实际入口，运行 `git diff --check` | 若声称真实执行或上线结果，链接到能证明该范围的记录。纯文档修改无需业务全量测试。 |
 
 交付新版前端时，同步更新 `frontend/package.json` 的版本号和 `frontend/package-lock.json` 中的项目版本。页面从包版本读取显示值。切换开发环境后，打开实际测试入口，核对侧栏版本号与本次交付一致。

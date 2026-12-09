@@ -94,18 +94,9 @@ uv run python -m autoeval.catalog.import_standard_inputs --directory '<离线标
 
 ## 验证命令与边界
 
-```powershell
-cd backend
-$env:AE_INFRA_TEST='1'
-$env:AE_ADAPTOR_SOURCE='<固定提交的适配器仓本地目录>'
-uv run pytest tests/test_standard_inputs.py -q
-$env:AE_BROWSER_TEST='1'
-$env:AE_CHROME_PATH='<Chrome可执行文件路径>'
-uv run pytest tests/browser_checks/test_browser_standard_inputs.py -q
-```
+在 `backend/` 运行 `uv run pytest -q -rs tests/test_standard_inputs.py`。在已迁移的独立 PostgreSQL 上显式设置 `AE_DATABASE_URL` 与 `AE_CORE_POSTGRES_TEST=1`，可验证并发重复导入、不可变历史和编译快照复用。数据库可能保留 TEST 来源记录。
 
-适配器专项读取并验证本地 HEAD，与固定提交一致才执行 prepare；使用临时的模型/数据集配置定位夹具，不导入真实测评工具、不运行预检、不调用 Docker 或模型。浏览器专项全部模拟输入管理 API，不能代替真实资源及测评正确性验收。数据库专项使用真实 PostgreSQL，保留不可变的 TEST 来源测试记录。
-
+本地 Vite 启动后，用 `AE_BROWSER_TEST=1` 运行 `uv run pytest -q tests/browser_checks/test_browser_standard_inputs.py`。浏览器拦截输入管理 API，覆盖预览到登记、配置映射及编译。[浏览器运行说明](../backend/tests/browser_checks/README.md)
 
 ## 自动补全启动配置
 

@@ -22,7 +22,7 @@ def browser_page(request):
         browser = playwright.chromium.launch(
             **({"executable_path": executable} if executable else {})
         )
-        context = browser.new_context(viewport={"width": 1920, "height": 1400})
+        context = browser.new_context(viewport={"width": 1440, "height": 1000})
         page = context.new_page()
         page.set_default_timeout(15000)
 
@@ -38,10 +38,12 @@ def browser_page(request):
                 route.continue_()
 
         context.route("**/*", guard)
-        artifact_dir = Path(os.getenv(
-            "AE_BROWSER_ARTIFACT_DIR",
-            str(Path(__file__).resolve().parents[3] / ".screenshots" / "browser-checks"),
-        ))
+        artifact_dir = Path(
+            os.getenv(
+                "AE_BROWSER_ARTIFACT_DIR",
+                str(Path(__file__).resolve().parents[3] / ".screenshots" / "browser-checks"),
+            )
+        )
         artifact_dir.mkdir(parents=True, exist_ok=True)
         try:
             yield page, url, artifact_dir

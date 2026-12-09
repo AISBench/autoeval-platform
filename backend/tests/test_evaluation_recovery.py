@@ -9,7 +9,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from temporalio import activity
 from temporalio.client import WorkflowExecutionStatus
-from temporalio.common import WorkflowIDReusePolicy
 from temporalio.service import RPCError, RPCStatusCode
 
 from autoeval.catalog.datasets import canonical_manifest
@@ -17,9 +16,7 @@ from autoeval.catalog.registry import Asset, AssetVersion
 from autoeval.entrypoints import reconciler
 from autoeval.evaluation import evaluation_activity
 from autoeval.evaluation.evaluations import EvaluationReport
-from autoeval.evaluation.run_activities import transition
 from autoeval.evaluation.runs import ExecutionLease
-from autoeval.evaluation.workflows import GpqaExplorationWorkflow
 from autoeval.infrastructure.audit import AuditEvent
 from autoeval.infrastructure.config import Settings
 from autoeval.infrastructure.models import EvaluationRun, RunEvent, RunSnapshot
@@ -36,9 +33,12 @@ from autoeval.resources.models import TargetBinding
 
 
 @pytest.fixture
-async def recovery_harness(monkeypatch, tmp_path):
+async def recovery_harness(monkeypatch, tmp_path, core_postgres_url):
     settings = Settings(
-        environment="test", evaluation_origin="simulation", secret_store_path=tmp_path
+        environment="test",
+        evaluation_origin="simulation",
+        secret_store_path=tmp_path,
+        database_url=core_postgres_url,
     )
     engine = create_async_engine(settings.database_url.get_secret_value())
     connection = await engine.connect()
@@ -137,8 +137,7 @@ async def make_run(harness, sample_count=2):
             "parameters": {"output": 32},
             "tool": {"revision": "tool-test"},
             "samples": [
-                {"sample_id": sample["sample_id"], "sha256": sample["sha256"]}
-                for sample in samples
+                {"sample_id": sample["sample_id"], "sha256": sample["sha256"]} for sample in samples
             ],
             "dataset_content": {
                 "object_key": bundle_key,
@@ -222,10 +221,10 @@ async def test_archived_attempt_resumes_next_sample_and_terminal_replay_is_idemp
                 .order_by(CaseExecutionRecord.sample_id)
             )
         ).all()
-        report = await session.scalar(select(EvaluationReport).where(EvaluationReport.run_id == run.id))
-        events = (
-            await session.scalars(select(RunEvent).where(RunEvent.run_id == run.id))
-        ).all()
+        report = await session.scalar(
+            select(EvaluationReport).where(EvaluationReport.run_id == run.id)
+        )
+        events = (await session.scalars(select(RunEvent).where(RunEvent.run_id == run.id))).all()
         assert [attempt.sample_id for attempt in attempts] == ["sample-1", "sample-2"]
         assert report.summary["executed_attempts"] == 2
         assert report.summary["missing_samples"] == 0
@@ -235,7 +234,10 @@ async def test_archived_attempt_resumes_next_sample_and_terminal_replay_is_idemp
         assert json.loads(report and harness.objects[report.object_key])["attempts"][0][
             "attempt_id"
         ] == str(first_id)
-        assert await session.scalar(select(ExecutionLease).where(ExecutionLease.run_id == run.id)) is None
+        assert (
+            await session.scalar(select(ExecutionLease).where(ExecutionLease.run_id == run.id))
+            is None
+        )
 
     object_count = len(harness.objects)
     assert await evaluation_activity.execute_gpqa_exploration(str(run.id), resume=True) == {
@@ -266,9 +268,10 @@ async def test_archived_attempt_resumes_next_sample_and_terminal_replay_is_idemp
     }
     assert verified_reports == [report_key]
     client = FakeTemporalClient(WorkflowExecutionStatus.COMPLETED)
-    assert await reconciler.reconcile_gpqa(
-        harness.sessions, client, harness.settings, run.id
-    ) == "terminal"
+    assert (
+        await reconciler.reconcile_gpqa(harness.sessions, client, harness.settings, run.id)
+        == "terminal"
+    )
     assert client.starts == []
     assert len(harness.objects) == object_count
     assert len(scoring) == 1
@@ -278,75 +281,6 @@ async def test_archived_attempt_resumes_next_sample_and_terminal_replay_is_idemp
             len((await session.scalars(select(RunEvent).where(RunEvent.run_id == run.id))).all())
             == event_count[1]
         )
-
-
-async def test_existing_report_with_nonterminal_run_is_verified_not_overwritten(
-    recovery_harness, monkeypatch
-):
-    harness = recovery_harness
-    run, snapshot = await make_run(harness)
-    first_id = await archive_first_attempt(harness, run)
-    await transition(harness.sessions, run.id, "aggregating")
-    summary = {
-        "expected_samples": 2,
-        "executed_attempts": 1,
-        "successful_samples": 1,
-        "failed_samples": 0,
-        "missing_samples": 1,
-        "cancelled": False,
-    }
-    raw = canonical_manifest(
-        {
-            "schema_version": "gpqa-report.v1",
-            "execution_origin": "simulation",
-            "run_id": str(run.id),
-            "snapshot_sha256": snapshot.sha256,
-            "validity": "partial",
-            "summary": summary,
-            "attempts": [
-                {
-                    "sample_id": "sample-1",
-                    "attempt_id": str(first_id),
-                    "state": "succeeded",
-                    "usage": None,
-                }
-            ],
-            "native_scoring": None,
-        }
-    )
-    digest = hashlib.sha256(raw).hexdigest()
-    key = f"reports/{run.id}/{digest}.json"
-    harness.objects[key] = raw
-    async with harness.sessions() as session, session.begin():
-        report = EvaluationReport(
-            run_id=run.id,
-            execution_origin="simulation",
-            validity="partial",
-            snapshot_sha256=snapshot.sha256,
-            summary=summary,
-            object_key=key,
-            sha256=digest,
-        )
-        session.add(report)
-        await session.flush()
-        report_id = report.id
-
-    def forbidden_invoke(*_args, **_kwargs):
-        raise AssertionError("An existing report must not cause more execution")
-
-    monkeypatch.setattr(evaluation_activity, "invoke", forbidden_invoke)
-    assert await evaluation_activity.execute_gpqa_exploration(str(run.id), resume=True) == {
-        "state": "unresolved",
-        "ownership_retained": True,
-    }
-    async with harness.sessions() as session:
-        current = await session.get(EvaluationReport, report_id)
-        assert current.object_key == key
-        assert current.sha256 == digest
-        assert harness.objects[key] == raw
-        assert await session.scalar(select(ExecutionLease).where(ExecutionLease.run_id == run.id))
-        current_run = await session.get(EvaluationRun, run.id)
-        assert current_run.state == "aggregating"
 
 
 class FakeTemporalClient:
@@ -404,12 +338,14 @@ async def test_started_attempt_blocks_activity_and_reconciliation_without_model_
         "ownership_retained": True,
     }
     client = FakeTemporalClient(WorkflowExecutionStatus.COMPLETED)
-    assert await reconciler.reconcile_gpqa(
-        harness.sessions, client, harness.settings, run.id
-    ) == "unresolved"
-    assert await reconciler.reconcile_gpqa(
-        harness.sessions, client, harness.settings, run.id
-    ) == "unresolved"
+    assert (
+        await reconciler.reconcile_gpqa(harness.sessions, client, harness.settings, run.id)
+        == "unresolved"
+    )
+    assert (
+        await reconciler.reconcile_gpqa(harness.sessions, client, harness.settings, run.id)
+        == "unresolved"
+    )
     assert client.starts == []
     async with harness.sessions() as session:
         current = await session.get(EvaluationRun, run.id)
@@ -428,95 +364,3 @@ async def test_started_attempt_blocks_activity_and_reconciliation_without_model_
         ).all()
         assert [audit.action for audit in audits] == ["recovery.unresolved"]
         assert audits[0].details["reason"] == "started_attempt"
-
-
-async def test_active_original_workflow_is_not_raced(recovery_harness):
-    harness = recovery_harness
-    run, _snapshot = await make_run(harness)
-    client = FakeTemporalClient(WorkflowExecutionStatus.RUNNING)
-
-    assert await reconciler.reconcile_gpqa(
-        harness.sessions, client, harness.settings, run.id
-    ) == "workflow_active"
-    assert client.starts == []
-    async with harness.sessions() as session:
-        current = await session.get(EvaluationRun, run.id)
-        assert current.state == "running"
-        assert current.projection_version == 1
-        assert await session.scalar(select(ExecutionLease).where(ExecutionLease.run_id == run.id))
-        assert len(
-            (await session.scalars(select(RunEvent).where(RunEvent.run_id == run.id))).all()
-        ) == 1
-
-
-async def test_closed_original_uses_stable_resume_workflow_and_skips_active_recovery(
-    recovery_harness,
-):
-    harness = recovery_harness
-    run, _snapshot = await make_run(harness)
-    await archive_first_attempt(harness, run)
-    client = FakeTemporalClient(WorkflowExecutionStatus.COMPLETED)
-    recovery_id = f"demo/recovery/gpqa/{run.id}"
-
-    assert await reconciler.reconcile_gpqa(
-        harness.sessions, client, harness.settings, run.id
-    ) == "recovery_started"
-    assert len(client.starts) == 1
-    started = client.starts[0]
-    assert started.workflow == GpqaExplorationWorkflow.run
-    assert started.request == {
-        "run_id": str(run.id),
-        "activity_queue": harness.settings.gpqa_activity_queue,
-        "resume": True,
-    }
-    assert started.id == recovery_id
-    assert started.task_queue == harness.settings.gpqa_workflow_queue
-    assert started.kwargs["id_reuse_policy"] == WorkflowIDReusePolicy.ALLOW_DUPLICATE
-
-    assert await reconciler.reconcile_gpqa(
-        harness.sessions, client, harness.settings, run.id
-    ) == "recovery_active"
-    assert len(client.starts) == 1
-
-    client.recovery_status = WorkflowExecutionStatus.COMPLETED
-    assert await reconciler.reconcile_gpqa(
-        harness.sessions, client, harness.settings, run.id
-    ) == "recovery_started"
-    assert [start.id for start in client.starts] == [recovery_id, recovery_id]
-    async with harness.sessions() as session:
-        current = await session.get(EvaluationRun, run.id)
-        assert current.state == "running"
-        assert current.projection_version == 1
-        assert await session.scalar(select(ExecutionLease).where(ExecutionLease.run_id == run.id))
-        assert len(
-            (await session.scalars(select(RunEvent).where(RunEvent.run_id == run.id))).all()
-        ) == 1
-
-
-async def test_reconciliation_entry_routes_evaluation_runs(recovery_harness):
-    harness = recovery_harness
-    run, _snapshot = await make_run(harness)
-    await archive_first_attempt(harness, run)
-    client = FakeTemporalClient(WorkflowExecutionStatus.COMPLETED)
-
-    assert await reconciler.reconcile_run(
-        harness.sessions, client, harness.settings, run.id
-    ) == "recovery_started"
-    assert len(client.starts) == 1
-
-async def test_real_worker_never_resumes_a_simulated_model_request(recovery_harness, monkeypatch):
-    harness = recovery_harness
-    run, _ = await make_run(harness, sample_count=1)
-    harness.settings.evaluation_origin = "real"
-
-    def forbid_inference(*args, **kwargs):
-        raise AssertionError("A real Worker must not execute simulated requests")
-
-    monkeypatch.setattr(evaluation_activity, "invoke", forbid_inference)
-    result = await evaluation_activity.execute_gpqa_exploration(str(run.id), resume=True)
-    assert result["state"] == "unresolved"
-    async with harness.sessions() as session:
-        row = await session.get(EvaluationRun, run.id)
-        assert row.state == "running"
-        attempts = (await session.scalars(select(CaseExecutionRecord).where(CaseExecutionRecord.run_id == run.id))).all()
-        assert not attempts

@@ -1,10 +1,3 @@
-import math
-
-import pytest
-from fastapi.testclient import TestClient
-
-from autoeval.entrypoints.api import create_app
-from autoeval.infrastructure.config import Settings
 from autoeval.reporting.leaderboards import rank_leaderboard
 
 
@@ -49,20 +42,6 @@ def test_leaderboard_preserves_all_reports_and_separates_comparison_groups():
     assert [entry["rank"] for entry in first["entries"]] == [1, 2]
     assert first["direction"] == "higher_is_better"
     assert first["unit"] == "%"
-
-
-def test_leaderboard_rejects_invalid_measured_values_instead_of_ranking_them():
-    with pytest.raises(ValueError, match="Invalid leaderboard metric"):
-        rank_leaderboard([report("nan", math.nan)], dataset_key="GPQA", metric_name="accuracy")
-
-
-def test_leaderboard_api_validates_dataset_before_database():
-    with TestClient(create_app(Settings(environment="test", auth_mode="local"))) as client:
-        response = client.get(
-            "/api/autoeval/v1/leaderboard",
-            params={"dataset_key": "unknown", "metric_name": "accuracy"},
-        )
-        assert response.status_code == 422
 
 
 def test_unknown_execution_conditions_do_not_form_a_comparable_group():

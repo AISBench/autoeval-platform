@@ -1,4 +1,3 @@
-import os
 import uuid
 from unittest.mock import AsyncMock
 
@@ -12,7 +11,7 @@ from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.models import Outbox
 
 
-@pytest.mark.skipif(not os.getenv("AE_INFRA_TEST"), reason="Requires PostgreSQL")
+@pytest.mark.usefixtures("core_postgres_url")
 @pytest.mark.parametrize(
     ("original", "override", "expected"),
     [

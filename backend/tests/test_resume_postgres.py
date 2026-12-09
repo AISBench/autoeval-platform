@@ -82,7 +82,7 @@ async def execute_with_temporal(sessions, settings, run_id, round_id):
         await asyncio.wait_for(handle.result(), 30)
 
 
-@pytest.mark.skipif(not os.getenv("AE_INFRA_TEST"), reason="Requires isolated PostgreSQL")
+@pytest.mark.usefixtures("core_postgres_url")
 @pytest.mark.parametrize(
     "live_storage",
     [
