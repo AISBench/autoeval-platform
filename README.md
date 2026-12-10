@@ -53,7 +53,7 @@ npm run dev
 
 ![AutoEval 1.0.3 首页，任务与报告使用本地模拟数据](deliverables/v1.0.3/screenshots/home.png)
 
-[1.0.3 图文导览与复现命令](deliverables/v1.0.3/README.md) · [历史真机验收与交付材料](deliverables/README.md)
+[1.0.3 图文导览与复现命令](deliverables/v1.0.3/README.md) · [历史验收记录](deliverables/README.md#历史验收记录) · [部署用镜像清单](deliverables/README.md#部署用镜像清单)
 
 ## 故障排查
 

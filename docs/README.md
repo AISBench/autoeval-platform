@@ -22,4 +22,4 @@
 | 2026-11-23 | [普通推理和 AgentX 两次 SSH smoke 作业](performance-acceptance-2026-11-23.md) |
 | R13 | [多数据集、资源隔离与恢复](r13-acceptance.md)，各项记录分别注明固定产物、模拟接口或真机环境 |
 
-[当前版本示例导览](../deliverables/v1.0.3/README.md) · [录屏、清单与镜像索引](../deliverables/README.md)
+[1.0.3 模拟界面导览](../deliverables/v1.0.3/README.md) · [历史验收录屏与证据](../deliverables/README.md#历史验收记录) · [部署用镜像清单](../deliverables/README.md#部署用镜像清单)

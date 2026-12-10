@@ -49,6 +49,8 @@ ATIF 未提供逐步时间戳；Langfuse 展示的约 0.04 秒不是模型或工
 
 ## 检查与证据
 
+复核任务提交前的环境检查，请看[配置验收的检查结果与截图](automationbench-config-cleanup-2026-11-17.md#检查结果)。复核本次真实执行时，可先用下方请求审计核对调用次数，再对照真实轨迹和只读重解析结果。排查导入失败后的重试，则使用固定产物恢复记录。
+
 后端全量 pytest、Ruff、前端 typecheck / build，以及 Chrome 平台 → Langfuse 新标签页真实交互已执行。最终全量结果为 312 passed / 121 skipped，Ruff 通过，前端 typecheck 与 build 通过，真实 Chrome 跳转测试 1 passed。fork 命名评分与转换相关测试 27 项通过；曾尝试整个 fork 测试集，Windows 下为 100 passed / 17 failed，失败涉及路径转义、默认 GBK 与 Unix 权限假设，未将该结果宣称全量通过，Linux 全量尚未运行。
 
 - [真实轨迹与摘要核对](../deliverables/automationbench/automationbench-real-trace-evidence.json)
