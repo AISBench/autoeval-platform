@@ -40,6 +40,6 @@ task-plan 本轮不实现，继续显示“暂无可靠估算”。真实 GPQA�
 
 ## 验证
 
-从 `backend/` 运行 `uv run pytest -q -rs tests/test_unified_outputs.py tests/test_standard_inputs.py`，验证固定样本解析、尝试历史和配置契约。在已迁移的隔离 PostgreSQL 和测试 S3 上，归档专项目标为 `tests/test_unified_outputs.py::test_archive_idempotency_conflict_and_original_bytes`，启用条件见[核心测试说明](../backend/tests/README.md)。
+从 `backend/` 运行 `uv run pytest -q -rs tests/reporting/test_unified_outputs.py tests/configuration/test_standard_inputs.py`，验证固定样本解析、尝试历史和配置契约。在已迁移的隔离 PostgreSQL 和测试 S3 上，归档专项目标为 `tests/reporting/test_unified_outputs.py::test_archive_idempotency_conflict_and_original_bytes`，启用条件见[核心测试说明](../backend/tests/README.md)。
 
 浏览器在本地 Vite 上运行 `uv run pytest -q tests/browser_checks/test_mocked_flows.py`，使用 `AE_BROWSER_TEST=1` 和本地前端 URL，验证报告图表、证据与样本明细导航。[浏览器检查](../backend/tests/browser_checks/README.md)

@@ -94,7 +94,7 @@ uv run python -m autoeval.catalog.import_standard_inputs --directory '<离线标
 
 ## 验证命令与边界
 
-在 `backend/` 运行 `uv run pytest -q -rs tests/test_standard_inputs.py`。在已迁移的独立 PostgreSQL 上显式设置 `AE_DATABASE_URL` 与 `AE_CORE_POSTGRES_TEST=1`，可验证并发重复导入、不可变历史和编译快照复用。数据库可能保留 TEST 来源记录。
+在 `backend/` 运行 `uv run pytest -q -rs tests/configuration/test_standard_inputs.py`。在已迁移的独立 PostgreSQL 上显式设置 `AE_DATABASE_URL` 与 `AE_CORE_POSTGRES_TEST=1`，可验证并发重复导入、不可变历史和编译快照复用。数据库可能保留 TEST 来源记录。
 
 本地 Vite 启动后，用 `AE_BROWSER_TEST=1` 运行 `uv run pytest -q tests/browser_checks/test_browser_standard_inputs.py`。浏览器拦截输入管理 API，覆盖预览到登记、配置映射及编译。[浏览器运行说明](../backend/tests/browser_checks/README.md)
 

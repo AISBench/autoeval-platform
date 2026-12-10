@@ -16,7 +16,7 @@ from autoeval.reporting.case_history import CaseExecutionRecord
 from autoeval.reporting.task_reports import scored_summary
 from autoeval.reporting.unified_outputs import archive_output, parse_output, read_raw_output
 
-FIXTURES = Path(__file__).parent / "fixtures"
+FIXTURES = Path(__file__).parents[1] / "fixtures"
 
 
 def small():

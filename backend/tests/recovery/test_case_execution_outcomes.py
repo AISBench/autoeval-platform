@@ -31,7 +31,7 @@ from autoeval.resources.models import TargetBinding
 
 
 def screenshot_result():
-    raw = json.loads((Path(__file__).parent / "fixtures/unified_outputs/deepswe.json").read_bytes())
+    raw = json.loads((Path(__file__).parents[1] / "fixtures/unified_outputs/deepswe.json").read_bytes())
     for case in raw["cases"]:
         case["case_id"] = case["case_id"].removeprefix("datacurve/")
     target = "koota-composite-trait-aspects"

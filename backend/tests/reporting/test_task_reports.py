@@ -63,7 +63,7 @@ def inputs():
 
 def deep_swe():
     body = json.loads(
-        (Path(__file__).parent / "fixtures/unified_outputs/deepswe.json").read_bytes()
+        (Path(__file__).parents[1] / "fixtures/unified_outputs/deepswe.json").read_bytes()
     )
     task = {
         "task_id": "DeepSWE",
@@ -83,7 +83,7 @@ def deep_swe():
 
 
 def llm_partial(dataset="GPQA"):
-    body = json.loads((Path(__file__).parent / "fixtures/unified_outputs/gpqa.json").read_bytes())
+    body = json.loads((Path(__file__).parents[1] / "fixtures/unified_outputs/gpqa.json").read_bytes())
     body["cases"] = body["cases"][:3]
     for index, case in enumerate(body["cases"]):
         case.update(

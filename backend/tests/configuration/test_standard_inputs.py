@@ -23,7 +23,7 @@ from autoeval.catalog.standard_inputs import (
 from autoeval.entrypoints.api import create_app
 from autoeval.infrastructure.config import Settings
 
-FIXTURE = Path(__file__).parent / "fixtures/standard_inputs/upstream.json"
+FIXTURE = Path(__file__).parents[1] / "fixtures/standard_inputs/upstream.json"
 
 
 def bundle():

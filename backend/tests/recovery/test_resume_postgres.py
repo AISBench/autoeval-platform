@@ -309,7 +309,7 @@ async def test_cancelled_scope_and_conflicting_confirmations(
         await asyncio.to_thread(
             subprocess.run,
             [sys.executable, "-m", "alembic", "upgrade", "head"],
-            cwd=Path(__file__).resolve().parents[1],
+            cwd=Path(__file__).resolve().parents[2],
             env={**os.environ, "AE_DATABASE_URL": settings.database_url.get_secret_value()},
             check=True,
             timeout=30,

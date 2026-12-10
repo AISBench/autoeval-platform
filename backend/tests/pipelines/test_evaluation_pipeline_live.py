@@ -46,7 +46,7 @@ async def test_submit_deduplicate_partial_report_and_cancel(monkeypatch):
     settings.analysis_workflow_queue = settings.gpqa_workflow_queue
     app = create_app(settings)
     monkeypatch.setattr(evaluation_activity, "get_settings", lambda: settings)
-    lock = json.loads((Path(__file__).parents[1] / "tool-locks/aisbench.json").read_text())
+    lock = json.loads((Path(__file__).parents[2] / "tool-locks/aisbench.json").read_text())
     calls = []
 
     def fake_invoke(settings, container_id, payload):
