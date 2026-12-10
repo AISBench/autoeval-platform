@@ -12,7 +12,7 @@ import stat
 import uuid
 from pathlib import Path, PurePosixPath
 
-from autoeval.planning import output_mount
+from autoeval.planning import container_accounts, output_mount
 from autoeval.planning.debug_storage import ROOT as ARTIFACT_ROOT
 from autoeval.planning.debug_storage import storage_preflight, verify_store
 from autoeval.resources import ResourceBinding
@@ -676,6 +676,29 @@ else:
             raise NodeEnvironmentUnavailable("Task container ownership mismatch")
         return row
 
+    def _account_mounts(self, client, identity, readonly_mounts):
+        # A registered account database (or /etc mount) takes precedence.
+        targets = [
+            f"/etc/{db}" for db in ("passwd", "group")
+            if not any(PurePosixPath(f"/etc/{db}").is_relative_to(target)
+                       for _, target in readonly_mounts)
+        ]
+        if not targets:
+            return []
+        script = Path(container_accounts.__file__).read_text(encoding="utf-8")
+        try:
+            accounts = self.control.command(
+                client, ["/usr/bin/python3", "-I", "-c", script, output_mount.ROOT,
+                         self.image_id, identity], timeout=45,
+            ).decode().strip()
+        except RuntimeError as exc:
+            raise NodeEnvironmentUnavailable("执行容器无法准备 UID/GID 映射") from exc
+        args = []
+        for target in targets:
+            source = f"{accounts}/{PurePosixPath(target).name}"
+            args.extend(["--mount", f"type=bind,src={source},dst={target},readonly"])
+        return args
+
     def _ensure(self):
         with self.control.connect() as client:
             row = self._find(client)
@@ -695,6 +718,10 @@ else:
                     "--label", "autoeval.dataset_execution=" + self.owner,
                     "--workdir", "/tmp",
                 ]
+                readonly_mounts = [
+                    readonly_mount_paths(mount) for mount in self.template.get("readonly_mounts", [])
+                ]
+                environment = self.template.get("environment", {})
                 if self.host_output_path:
                     path = self.host_output_path
                     try:
@@ -718,10 +745,13 @@ else:
                                  "--mount", f"type=bind,src={workspace},dst={workspace}"]
                     if self.template["family"] != "harbor" or self.template.get("rootless_docker_helper"):
                         argv += ["--user", identity, "--env", "HOME=/tmp"]
-                for mount in self.template.get("readonly_mounts", []):
-                    source, target = readonly_mount_paths(mount)
+                    if self.template["family"] == "aisbench":
+                        argv += self._account_mounts(client, identity, readonly_mounts)
+                        # BFCL creates result/ and score/ while AISBench imports its tasks.
+                        environment = {"BFCL_PROJECT_ROOT": "/tmp/autoeval-bfcl", **environment}
+                for source, target in readonly_mounts:
                     argv += ["--mount", f"type=bind,src={source},dst={target},readonly"]
-                for key, value in self.template.get("environment", {}).items():
+                for key, value in environment.items():
                     argv += ["--env", key + "=" + value]
                 if self.template["family"] == "harbor":
                     argv += ["--env", "DOCKER_HOST=unix:///tmp/autoeval-docker.sock"]
@@ -781,6 +811,14 @@ else:
             self.container_id = row["Id"]
             self.expected_container_id = row["Id"]
             if self.host_output_path:
+                if self.template["family"] == "aisbench":
+                    try:
+                        self.control.command(client, [
+                            "docker", "exec", row["Id"], "python3", "-I", "-S", "-c",
+                            "import grp, os, pwd; pwd.getpwuid(os.getuid()); grp.getgrgid(os.getgid())",
+                        ])
+                    except RuntimeError as exc:
+                        raise NodeEnvironmentUnavailable("执行容器无法解析运行账号的 UID/GID") from exc
                 script = ("import os, sys, tempfile; "
                           "f = tempfile.TemporaryFile(dir=sys.argv[1]); "
                           "f.write(b'output'); f.flush(); os.fsync(f.fileno()); "

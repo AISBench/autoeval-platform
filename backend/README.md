@@ -190,6 +190,13 @@ Unified evaluation accepts SSH resources. Configure the protected
 an object with separate absolute `source` and `target` paths. Set
 `environment.AE_VALIDATED_DATASETS` only for validated datasets.
 
+AISBench 的 SSH 资源预检和正式任务均以 SSH 账号的 UID/GID 写入宿主输出目录。
+平台按固定镜像、UID 和 GID 在输出根目录的 `.aisbench-accounts-<uid>/` 下缓存
+容器使用的 passwd、group 文件。文件保留镜像内已有条目，补齐缺失的数字身份，
+并只读挂入容器。模板已挂载的账号文件优先使用。启动时检查用户、组能否解析，
+以及输出目录能否读写。BFCL 导入时创建的 result、score 目录位于容器的
+`/tmp/autoeval-bfcl/`。[GPQA 与 MMMU-Pro 原镜像预检记录](../docs/aisbench-uid-preflight-2026-12-10.md)
+
 Harbor templates require `private_docker: true` and an image whose entrypoint
 runs a private Docker daemon at `/tmp/autoeval-docker.sock`. The runner sets
 `DOCKER_HOST` to that socket. Prepare and validate this image on the target
