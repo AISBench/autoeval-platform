@@ -17,6 +17,7 @@ from autoeval.evaluation.workflows import ISOLATED_DATASET_QUEUE
 from autoeval.infrastructure.models import EvaluationRun, Outbox, RunSnapshot
 from autoeval.planning.artifacts import current_preflight
 from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import snapshot_pin
 from autoeval.resources.targets import execution_url
 
 
@@ -92,6 +93,13 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
                     409, "Platform owns dataset parallelism; configure max_num_workers=1"
                 )
     for item in inputs["tasks"]:
+        if item.get("online_badcase") and not any(
+            check.get("task_id") == item["task_id"]
+            and check.get("tool_revision") == item["tool"]["revision"]
+            and check.get("online_badcase_supported") is True
+            for check in fresh.payload.get("dataset_checks", [])
+        ):
+            raise HTTPException(409, "请重新预检并确认当前执行器支持在线 badcase 检测")
         if not item.get("execution_template") and not resource_for_task(fresh.payload, item["task_id"]).get("debug_storage"):
             raise HTTPException(409, "请重新预检执行器的持久挂载 /var/lib/autoeval/artifacts")
         if item["dataset"] not in fresh.payload["supported_datasets"] or not fits(
@@ -106,7 +114,7 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
             for k, v in compiled.get("locked_fields", {}).items()
         ):
             raise HTTPException(409, "Selected sample range conflicts with standard locks")
-    target = await session.get(TargetBinding, body.target_id)
+    target = await session.get(TargetBinding, inputs.get("target_version_id", body.target_id))
     try:
         model_url = execution_url(target, settings.allowed_model_hosts)
     except ValueError as exc:
@@ -127,7 +135,8 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
         "execution_mode": "optimized" if execution_plan_id else "direct",
         "resource": fresh.payload,
         "resource_sha256": fresh.sha256,
-        "target_id": str(target.id),
+        "target_id": str(body.target_id),
+        **snapshot_pin(inputs),
         "resource_id": inputs["resource_id"],
         "resource_kind": inputs["resource_kind"],
         "remote_model": target.remote_model,
