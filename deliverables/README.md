@@ -8,10 +8,10 @@
 
 | 版本或日期 | 材料 | 环境与覆盖范围 |
 | --- | --- | --- |
-| 2026-11-16 | [GPQA Lite 录屏与清单](live-e2e/) | 本地及服务器端真实测评。20 题 Lite 清单答对 18 题。[GPQA 验收](../docs/live-e2e-gpqa20-2026-11-16.md) · [服务器复核](../docs/live-e2e-server-2026-11-16.md) |
-| 2026-11-16 至 17 | [规划录屏、预检和预算记录](planning/) | 实测吞吐探测、资源预检与生命周期，预算专项的具体条件见各次记录。[吞吐探测](../docs/probe-live-acceptance-2026-11-16.md) · [资源](../docs/multi-resource-evaluation.md) · [预算](../docs/budget-enforcement-2026-11-17.md) |
-| 2026-11-17 | [AutomationBench 单样本验收记录](../docs/automationbench-langfuse-acceptance-2026-11-17.md#检查与证据) | 真机执行的模型调用见[请求审计](automationbench/automationbench-request-audit-summary.json)，轨迹见[Trace 核对记录](automationbench/automationbench-real-trace-evidence.json)。原任务历史状态为失败，修复后的计分验证见[既有产物只读重解析](automationbench/automationbench-score-reparse-evidence.txt)。 |
-| 2026-11-23 | [AISBench 性能验收](../docs/performance-acceptance-2026-11-23.md) | 两次真实 SSH smoke 作业，覆盖普通推理与 AgentX，原生 CSV 已核对 |
+| 2026-11-16 | [GPQA Lite 录屏与清单](live-e2e/) | 本地及服务器端真实测评。20 题 Lite 清单答对 18 题。[GPQA 验收](../docs/acceptance/live-e2e-gpqa20-2026-11-16.md) · [服务器复核](../docs/acceptance/live-e2e-server-2026-11-16.md) |
+| 2026-11-16 至 17 | [规划录屏、预检和预算记录](planning/) | 实测吞吐探测、资源预检与生命周期，预算专项的具体条件见各次记录。[吞吐探测](../docs/planning/records/probe-live-acceptance-2026-11-16.md) · [资源](../docs/evaluation/tasks/multi-resource-evaluation.md) · [预算](../docs/billing/records/budget-enforcement-2026-11-17.md) |
+| 2026-11-17 | [AutomationBench 单样本验收记录](../docs/integrations/automationbench/records/automationbench-langfuse-acceptance-2026-11-17.md#检查与证据) | 真机执行的模型调用见[请求审计](automationbench/automationbench-request-audit-summary.json)，轨迹见[Trace 核对记录](automationbench/automationbench-real-trace-evidence.json)。原任务历史状态为失败，修复后的计分验证见[既有产物只读重解析](automationbench/automationbench-score-reparse-evidence.txt)。 |
+| 2026-11-23 | [AISBench 性能验收](../docs/evaluation/performance/records/performance-acceptance-2026-11-23.md) | 两次真实 SSH smoke 作业，覆盖普通推理与 AgentX，原生 CSV 已核对 |
 
 ## 部署用镜像清单
 

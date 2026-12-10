@@ -43,13 +43,13 @@ npm run dev
 
 ## 跑通首次测评
 
-1. **准备输入。** 在控制台登记或选择模型服务，选用匹配的 SSH 执行资源。精度任务还需要导入标准配置、编译输入快照、登记样本清单，并在节点上准备对应工具与数据。[模型服务接入](docs/performance-evaluation.md#接入模型服务) · [标准配置](docs/standard-inputs.md) · [执行资源准备](.skills/deploy-autoeval/references/evaluation-bootstrap.md)
-2. **提交精度测评。** 在首页选择「发起精度测评」，选择服务、数据集、执行配置和清单。首次验证可选已登记的 Lite 清单。点击「环境检查」，核对通过的数据集、样本数和并发后，在授权范围内点击「提交测评」。[统一测评任务](docs/unified-evaluation-tasks.md)
-3. **提交性能测评。** 在「控制台 → 性能测评」选择服务和节点。普通推理需填写长度、并发和请求数；AgentX 需填写轨迹、并发档位和时长。完成「环境预检」后点击「提交性能测评」。[性能测评指南](docs/performance-evaluation.md)
+1. **准备输入。** 在控制台登记或选择模型服务，选用匹配的 SSH 执行资源。精度任务还需要导入标准配置、编译输入快照、登记样本清单，并在节点上准备对应工具与数据。[模型服务接入](docs/evaluation/performance/performance-evaluation.md#接入模型服务) · [标准配置](docs/catalog/standard-inputs.md) · [执行资源准备](.skills/deploy-autoeval/references/evaluation-bootstrap.md)
+2. **提交精度测评。** 在首页选择「发起精度测评」，选择服务、数据集、执行配置和清单。首次验证可选已登记的 Lite 清单。点击「环境检查」，核对通过的数据集、样本数和并发后，在授权范围内点击「提交测评」。[统一测评任务](docs/evaluation/tasks/unified-evaluation-tasks.md)
+3. **提交性能测评。** 在「控制台 → 性能测评」选择服务和节点。普通推理需填写长度、并发和请求数；AgentX 需填写轨迹、并发档位和时长。完成「环境预检」后点击「提交性能测评」。[性能测评指南](docs/evaluation/performance/performance-evaluation.md)
 
 ## 查看任务与报告
 
-在「任务管理」打开任务，按数据集查看执行状态和样本尝试。需要补跑时，先预览续跑或重试范围，再确认。报告按数据集列出清单、原生得分、可比基线和证据；性能结果另列吞吐、延迟和原生 CSV。管理员可在数据工作台提名证据可核验的完整报告，评审后发布至内部榜单。[续跑与重试](docs/evaluation-task-resume.md) · [报告恢复](docs/task-report-recovery.md) · [榜单评审](docs/data-workbench.md)
+在「任务管理」打开任务，按数据集查看执行状态和样本尝试。需要补跑时，先预览续跑或重试范围，再确认。报告按数据集列出清单、原生得分、可比基线和证据；性能结果另列吞吐、延迟和原生 CSV。管理员可在数据工作台提名证据可核验的完整报告，评审后发布至内部榜单。[续跑与重试](docs/evaluation/tasks/evaluation-task-resume.md) · [报告恢复](docs/reporting/task-report-recovery.md) · [榜单评审](docs/catalog/data-workbench.md)
 
 ![AutoEval 1.0.3 首页，任务与报告使用本地模拟数据](deliverables/v1.0.3/screenshots/home.png)
 
@@ -60,9 +60,9 @@ npm run dev
 | 现象 | 检查位置 |
 | --- | --- |
 | 页面可打开，任务停在“已接收” | 检查 dispatcher 投递、目标 Temporal 队列的 Worker、资源容量与对账记录。[后台进程](backend/README.md#后台进程) |
-| 环境检查失败或启动探测时再次预检 | 对照 SSH 绑定、工具 revision、固定规划容器和记录有效期，核对 API 与规划 Worker 的配置。[任务规划](docs/task-planning.md) |
+| 环境检查失败或启动探测时再次预检 | 对照 SSH 绑定、工具 revision、固定规划容器和记录有效期，核对 API 与规划 Worker 的配置。[任务规划](docs/planning/task-planning.md) |
 | 单 Case 重试无法确认 | 核对数据集、样本 ID、远端作业状态和冻结资源。待核对状态可在预览中查看原因。[受理条件](backend/README.md#续跑与单-case-重试) |
-| 缺成绩、无基线差值、无法入榜 | 查清单范围、评分来源、对象存储和证据状态；可比基线及入榜分别判定。[报告与证据](docs/task-report-recovery.md) |
-| 找不到 Agent 轨迹 | 核对 Langfuse 导入 Worker、记录访问权限及浏览器证书。[Langfuse 接入](docs/langfuse-integration.md) |
+| 缺成绩、无基线差值、无法入榜 | 查清单范围、评分来源、对象存储和证据状态；可比基线及入榜分别判定。[报告与证据](docs/reporting/task-report-recovery.md) |
+| 找不到 Agent 轨迹 | 核对 Langfuse 导入 Worker、记录访问权限及浏览器证书。[Langfuse 接入](docs/integrations/langfuse/langfuse-integration.md) |
 
 [开发指南](AGENTS.md) · [核心测试](backend/tests/README.md) · [部署与升级](deploy/README.md) · [专题文档](docs/README.md)

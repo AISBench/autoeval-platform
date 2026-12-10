@@ -98,8 +98,8 @@ uv run pytest -q -rs tests/browser_checks
 | 已删除文件 | 当前入口 |
 | --- | --- |
 | `readme-history-2026-11-17.md`、`backend-readme-history-2026-11-17.md` | [根 README](../../README.md) · [后端说明](../../backend/README.md) |
-| `platform-only-upgrade-1a32797.md`、`platform-only-upgrade-4ddc14d.md` | [平台升级手册](../../docs/platform-update.md) |
-| `intranet-deployment-preflight-2026-11-13.md`、`intranet-deployment-progress-2026-11-13.md` | [同次内网部署的最终验收](../../docs/intranet-deployment-validation-2026-11-13.md) |
-| `unified-integration-readiness.md` | [统一输出接入](../../docs/unified-output-integration.md) |
+| `platform-only-upgrade-1a32797.md`、`platform-only-upgrade-4ddc14d.md` | [平台升级手册](../../docs/operations/platform-update.md) |
+| `intranet-deployment-preflight-2026-11-13.md`、`intranet-deployment-progress-2026-11-13.md` | [同次内网部署的最终验收](../../docs/operations/records/intranet-deployment-validation-2026-11-13.md) |
+| `unified-integration-readiness.md` | [统一输出接入](../../docs/integrations/unified-output-integration.md) |
 
-仓库维护文档的本地链接、标题锚点和本次交付图片已核对。归档厂商模卡含 14 处无法在仓库内解析的原始资源或链接语法，保留采集时的文件字节，便于按来源摘要复核。[原始模卡与证据索引](../../docs/official-data/2026-11-11/latest-models/README.md)
+仓库文档的本地链接、标题锚点和交付图片已核对。归档模卡的阅读版可打开配图、许可证和补充说明。复核历史成绩时，按证据索引里的文件名与 SHA-256 读取采集原文。[模卡与证据索引](../../docs/official-data/2026-11-11/latest-models/README.md)

@@ -199,6 +199,6 @@ dc ps
 
 current 应等于本镜像唯一 head；多 head、未知 revision、迁移失败立即停止切换。development 的 storage bootstrap 应确认桶可访问；已有桶保留原数据，在 test 环境使用管理员准备好的桶。检查每个 API/后台容器的实际 .Image 与 images.json 中 backend 相同。planning 是预检/规划协调进程，planning-execution 才是 Temporal 执行角色；不要为就绪检查启用吞吐探测或独立付费分析。
 
-可选 Langfuse 使用 docs/langfuse-integration.md。在具备网络和依赖的独立 Linux 环境从源码根目录执行 `bash deploy/langfuse/setup.sh "$NEW_LANGFUSE_DIR"`。该脚本固定 fork 版本，运行 doctor 和 init，后者会启动独立服务并等待健康检查。已有实例沿用。全离线环境需先准备该 fork 与依赖和离线镜像包，用对应版本的 harborstack install --help 核对 --from-bundle 后再 init。验证网页登录；把 API 地址、浏览器地址、项目及 server-side keys 配入后端，重建读取配置的进程并执行 `dc up -d langfuse`。有已授权轨迹时验证跳转并记录展示范围。
+可选 Langfuse 使用 docs/integrations/langfuse/langfuse-integration.md。在具备网络和依赖的独立 Linux 环境从源码根目录执行 `bash deploy/langfuse/setup.sh "$NEW_LANGFUSE_DIR"`。该脚本固定 fork 版本，运行 doctor 和 init，后者会启动独立服务并等待健康检查。已有实例沿用。全离线环境需先准备该 fork 与依赖和离线镜像包，用对应版本的 harborstack install --help 核对 --from-bundle 后再 init。验证网页登录；把 API 地址、浏览器地址、项目及 server-side keys 配入后端，重建读取配置的进程并执行 `dc up -d langfuse`。有已授权轨迹时验证跳转并记录展示范围。
 
 继续执行[验收与恢复](acceptance-recovery.md)。

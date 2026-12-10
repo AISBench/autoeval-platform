@@ -31,7 +31,7 @@ pipeline_tag: image-text-to-text
   </a>
 </div>
 <div align="center" style="line-height: 1;">
-  <a href="LICENSE" style="margin: 2px;">
+  <a href="deepseek/LICENSE" style="margin: 2px;">
     <img alt="License" src="https://img.shields.io/badge/License-MIT-f5de53?&color=f5de53" style="display: inline-block; vertical-align: middle;"/>
   </a>
 </div>
@@ -66,13 +66,13 @@ pipeline_tag: image-text-to-text
 
 ## Prompt Encoding
 
-This release does not include a Jinja-format chat template. The [`encoding`](encoding/README.md) folder contains a self-contained Python reference implementation (`encoding.py`) with test cases for multi-turn conversations, tool calling, thinking mode, numeric reasoning effort, mid-conversation system messages, and interleaved image content.
+This release does not include a Jinja-format chat template. The [`encoding`](deepseek/encoding/README.md) folder contains a self-contained Python reference implementation (`encoding.py`) with test cases for multi-turn conversations, tool calling, thinking mode, numeric reasoning effort, mid-conversation system messages, and interleaved image content.
 
 For production use, we additionally release [deepseek-recipe](https://github.com/deepseek-ai/deepseek-recipe), a set of Rust libraries with Python bindings that provides the same prompt format as a maintained, protocol-aware toolkit. It converts Messages, Chat Completions, and Responses API requests into the Conversation format, encodes them into DeepSeek V4 and V4.1 prompts or token IDs, and parses model output back into complete or streamed responses — covering thinking, tool calls, images, and generation settings. Model inference, tool execution, and HTTP transport are left to the caller.
 
 ## Minimal Inference
 
-Please refer to the [`inference`](inference/README.md) folder for instructions on weight conversion and running inference locally.
+Please refer to the [`inference`](deepseek/inference/README.md) folder for instructions on weight conversion and running inference locally.
 
 **Recommended sampling parameters:**
 
@@ -85,7 +85,7 @@ Please refer to the [`inference`](inference/README.md) folder for instructions o
 
 ## License
 
-This repository and the model weights are licensed under the [MIT License](LICENSE).
+This repository and the model weights are licensed under the [MIT License](deepseek/LICENSE).
 
 ## Citation
 
