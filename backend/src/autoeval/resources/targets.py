@@ -33,8 +33,9 @@ ServiceKind = Literal["local", "official"]
 
 
 def service_kind(target):
-    if target.service_kind:
-        return target.service_kind
+    kind = getattr(target, "service_kind", None)
+    if kind:
+        return kind
     if urlsplit(target.base_url).hostname == "api.deepseek.com":
         return "official"
     return None
@@ -51,9 +52,9 @@ class TargetInput(BaseModel):
 
 def validate_url(url: str, allowed_hosts: list[str], *, local: bool = False) -> str:
     url = local_registration_url(url)
-    parsed = urlsplit(url)
-    if local and parsed.scheme == "http" and parsed.hostname in allowed_hosts:
+    if local:
         return url
+    parsed = urlsplit(url)
     if (
         parsed.scheme != "https"
         or parsed.hostname not in allowed_hosts
@@ -67,10 +68,23 @@ def validate_url(url: str, allowed_hosts: list[str], *, local: bool = False) -> 
     return url.rstrip("/")
 
 
+def target_allowed_hosts(target, allowed_hosts: list[str]) -> list[str]:
+    """The registered target host is always part of its own effective allowlist."""
+    hosts = list(allowed_hosts)
+    host = urlsplit(target.base_url).hostname
+    if host and host not in hosts:
+        hosts.append(host)
+    return hosts
+
+
 def execution_url(target, allowed_hosts: list[str]) -> str:
-    return validate_url(
-        target.base_url, allowed_hosts, local=getattr(target, "service_kind", None) == "local"
-    )
+    if service_kind(target) == "local":
+        return local_registration_url(target.base_url)
+    return validate_url(target.base_url, target_allowed_hosts(target, allowed_hosts))
+
+
+def validate_target_url(target, settings) -> str:
+    return execution_url(target, settings.allowed_model_hosts)
 
 
 def local_registration_url(url: str) -> str:
