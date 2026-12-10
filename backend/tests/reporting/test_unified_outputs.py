@@ -1,0 +1,220 @@
+import asyncio
+import copy
+import hashlib
+import json
+import os
+import uuid
+from pathlib import Path
+
+import pytest
+from sqlalchemy import func, select
+
+from autoeval.infrastructure.config import Settings
+from autoeval.infrastructure.db import create_database
+from autoeval.infrastructure.models import EvaluationRun
+from autoeval.reporting.case_history import CaseExecutionRecord
+from autoeval.reporting.task_reports import scored_summary
+from autoeval.reporting.unified_outputs import archive_output, parse_output, read_raw_output
+
+FIXTURES = Path(__file__).parents[1] / "fixtures"
+
+
+def small():
+    body = json.loads((FIXTURES / "unified_outputs/gpqa.json").read_bytes())
+    body["cases"] = body["cases"][:2]
+    body["case_count"] = 2
+    return body
+
+
+def parse(body, expected=None):
+    return parse_output(json.dumps(body).encode(), expected or {"GPQA_diamond": ["0", "1"]})
+
+
+@pytest.mark.parametrize("name", ["gpqa", "deepswe"])
+def test_fixed_upstream_samples(name):
+    raw = (FIXTURES / f"unified_outputs/{name}.json").read_bytes()
+    body = json.loads(raw)
+    dataset = "DeepSWE"
+    expected = {}
+    for case in body["cases"]:
+        key = case.get("dataset", dataset)
+        expected.setdefault(key, [])
+        if case["case_id"] not in expected[key]:
+            expected[key].append(case["case_id"])
+    cases, summary = parse_output(raw, expected, dataset)
+    assert len(cases) == body["case_count"]
+    assert summary["token_coverage"]["total_attempts"] == len(cases)
+    assert summary["metric_conversion"] == "not_verified"
+
+
+def test_zero_score_success_missing_token_and_time_diagnostics():
+    body = small()
+    body["cases"][0].update(
+        score=0, input_tokens=None, output_tokens=None, finished_at="2020-01-01T00:00:00Z"
+    )
+    cases, summary = parse(body)
+    assert cases[0]["status"] == "success"
+    assert "reversed_tool_time" in cases[0]["diagnostics"]
+    assert summary["validity"] == "complete"  # timing diagnostics do not rescore
+    assert summary["token_coverage"]["known_attempts"] == 1
+
+
+def test_missing_failed_and_retry_history():
+    body = small()
+    failed = copy.deepcopy(body["cases"][0])
+    failed.update(status="failed", score=None)
+    body["cases"][0]["attempt"] = 2
+    body["cases"].append(failed)
+    body["case_count"] = 3
+    cases, summary = parse(body, {"GPQA_diamond": ["0", "1", "missing"]})
+    assert len(cases) == 3
+    assert summary["missing_cases"] == 1 and summary["failed_cases"] == 0
+    assert summary["validity"] == "partial"
+
+
+def harbor_penalties():
+    cases = [
+        {
+            "case_id": str(i),
+            "attempt": 1,
+            "status": "failed" if i < 27 else "success",
+            "score": -1.0 if i < 16 else 0.0,
+        }
+        for i in range(113)
+    ]
+    body = {
+        "schema_version": 1,
+        "tool": "ais_bench",
+        "subcommand": "harbor_agent",
+        "case_count": len(cases),
+        "total_score": -0.1416,
+        "cases": cases,
+    }
+    return body, {"DeepSWE": [case["case_id"] for case in cases]}
+
+
+@pytest.mark.parametrize("source", ["verifier/reward.json", "result.json"])
+def test_deepswe_apply_failure_preserves_native_evidence_and_valid_zero(source):
+
+    reward = {"reward": 0, "apply_failed": 1}
+    document = {"verifier_result": {"rewards": reward}} if source == "result.json" else reward
+    invalid = {
+        "case_id": "a",
+        "attempt": 1,
+        "status": "success",
+        "score": 0,
+        "harbor_artifact": {"trial_name": "trial-a", "files": {source: json.dumps(document)}},
+    }
+    valid = {
+        "case_id": "b",
+        "attempt": 1,
+        "status": "success",
+        "score": 0,
+        "harbor_artifact": {
+            "trial_name": "trial-b",
+            "files": {"verifier/reward.json": '{"reward":0}'},
+        },
+    }
+    raw = json.dumps(
+        {
+            "schema_version": 1,
+            "tool": "ais_bench",
+            "subcommand": "harbor_agent",
+            "case_count": 2,
+            "cases": [invalid, valid],
+            "total_score": 0,
+        }
+    ).encode()
+    expected = {"DeepSWE": ["a", "b"]}
+    (bad, good), summary = parse_output(raw, expected, "DeepSWE")
+    assert bad["raw"] == invalid
+    assert (bad["status"], bad["score"], bad["error_code"]) == (
+        "failed",
+        None,
+        "DEEPSWE_VERIFIER_APPLY_FAILED",
+    )
+    assert (good["status"], good["score"]) == ("success", 0)
+    assert summary["scored_cases"] == 1 and summary["missing_cases"] == 0
+    task = {
+        "dataset": "DeepSWE",
+        "attempts": 1,
+        "subset_scope": "full",
+        "compilation": {"config": {"subcommand": "harbor_agent"}},
+        "samples": [{"sample_id": name} for name in expected["DeepSWE"]],
+    }
+    for follow_up in (False, True):
+        report = scored_summary(raw, task, require_attempt_group=follow_up)
+        assert report["validity"] == "partial" and report["accuracy"] is None
+        assert report["verifier_apply_failed_attempts"] == 1
+        assert report["successful_samples"] == report["failed_samples"] == 1
+    legacy = scored_summary(raw, task, legacy_deepswe_scores=True)
+    assert legacy["validity"] == "complete" and legacy["accuracy"] == 0
+    assert "verifier_apply_failed_attempts" not in legacy
+    (other, _), _ = parse_output(raw, {"AutomationBench": ["a", "b"]}, "AutomationBench")
+    assert other["status"] == "success" and other["score"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL and S3")
+async def test_archive_idempotency_conflict_and_original_bytes():
+    settings = Settings(environment="test")
+    engine, sessions = create_database(settings)
+    run_id = uuid.uuid4()
+    try:
+        async with sessions() as session, session.begin():
+            session.add(
+                EvaluationRun(
+                    id=run_id,
+                    trigger_scope="TEST-unified",
+                    idempotency_key=str(run_id),
+                    request_hash="a" * 64,
+                    run_mode="exploration",
+                    created_by="TEST-unified",
+                    state="completed",
+                )
+            )
+        body, expected = harbor_penalties()
+        raw = json.dumps(body, indent=2).encode()
+        first, duplicate = await asyncio.gather(
+            archive_output(sessions, settings, run_id, "test", raw, expected, "DeepSWE"),
+            archive_output(sessions, settings, run_id, "test", raw, expected, "DeepSWE"),
+        )
+        assert first == duplicate
+        async with sessions() as session:
+            assert (
+                await session.scalar(
+                    select(func.count())
+                    .select_from(CaseExecutionRecord)
+                    .where(CaseExecutionRecord.run_id == run_id)
+                )
+                == 113
+            )
+            penalty = await session.scalar(
+                select(CaseExecutionRecord).where(
+                    CaseExecutionRecord.run_id == run_id, CaseExecutionRecord.sample_id == "0"
+                )
+            )
+            assert penalty.state == "failed" and penalty.tool_metadata["score"] == 0
+            assert penalty.tool_metadata["score_raw"] == -1
+        artifact = {
+            "object_key": f"unified-results/{run_id}/{hashlib.sha256(raw).hexdigest()}.json",
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        }
+        assert await asyncio.to_thread(read_raw_output, settings, artifact) == raw
+        body["cases"][0]["score"] = 0
+        with pytest.raises(ValueError):
+            await archive_output(
+                sessions, settings, run_id, "test", json.dumps(body).encode(), expected, "DeepSWE"
+            )
+        with pytest.raises(ValueError):
+            await archive_output(
+                sessions,
+                settings,
+                run_id,
+                "different",
+                json.dumps(body).encode(),
+                expected,
+                "DeepSWE",
+            )
+    finally:
+        await engine.dispose()

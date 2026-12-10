@@ -63,7 +63,7 @@ test "$(find "$ASSETS/deepswe/tasks" -mindepth 1 -maxdepth 1 -type d | wc -l)" -
 
 按所选数据集执行对应命令。Harbor 额外需要 `$ASSETS/rootless/bin/{autoeval-rootless-docker,autoeval-rootless-docker-seeded}` 和同级 `docker/`、`docker-rootless-extras/` 程序目录。SSH 账号需要运行宿主 Docker、SFTP、`/usr/bin/python3`，能创建自有的工作目录和 `/var/tmp/autoeval-harbor-job-<UUID>`。检查目标用户的从属 UID/GID 段、`newuidmap` 和 `newgidmap`，宿主须支持非特权用户命名空间、RootlessKit 所需网络以及私有 Docker 数据目录空间。核实 Docker 地址池可用容量，下文按实际值传入。
 
-在目标执行账号下检查 `id -u`、`id -g`、镜像内的 `getent passwd`/`getent group` 以及挂载读权限；根用户能列目录并不能证明分片账号能打开题目、读取 `_runtime` 或写 trial。Harbor 通过 helper 为每个分片创建私有 daemon，用同一路径共享任务目录；不复制旧 socket、daemon 数据或源机用户身份。若预置镜像缺目标用户或 Agent 阶段允许的模型源不同，用 `deploy/executors/harbor/Dockerfile.r13-runner` 按 `docs/deepswe-task-deployment.md` 同步准备固定基镜像并传 `RUNNER_UID`、`RUNNER_GID` 和需要的 `DEEPSWE_MODEL_ORIGIN` 重新构建，记录新 ID。`AE_DEEPSWE_MODEL_ORIGIN` 须匹配模型或预算网关的实际 HTTPS origin。
+在目标执行账号下检查 `id -u`、`id -g`、镜像内的 `getent passwd`/`getent group` 以及挂载读权限；根用户能列目录并不能证明分片账号能打开题目、读取 `_runtime` 或写 trial。Harbor 通过 helper 为每个分片创建私有 daemon，用同一路径共享任务目录；不复制旧 socket、daemon 数据或源机用户身份。若预置镜像缺目标用户或 Agent 阶段允许的模型源不同，用 `deploy/executors/harbor/Dockerfile.r13-runner` 按 `docs/integrations/deepswe/deepswe-task-deployment.md` 同步准备固定基镜像并传 `RUNNER_UID`、`RUNNER_GID` 和需要的 `DEEPSWE_MODEL_ORIGIN` 重新构建，记录新 ID。`AE_DEEPSWE_MODEL_ORIGIN` 须匹配模型或预算网关的实际 HTTPS origin。
 
 在使用 Harbor 的执行节点，从已核验标签生成未压缩的 Docker tar。下面两个例子对应 AutomationBench 和固定的 DeepSWE Lite 样本，各按需执行。已有文件先与发布清单核对；原子发布或保留旧发行目录，避免改写在途分片正在使用的文件。
 
@@ -169,7 +169,7 @@ docker run --rm --pull=never --network none --user "$(id -u):$(id -g)" \
     /opt/venvs/harbor/bin/python -c "from automationbench_adapter.agent import AutomationBenchOfficialAgent; from harbor.agents.installed.mini_swe_agent import MiniSweAgent; from harbor.agents.factory import AgentFactory, AgentName; assert AgentFactory.get_agent_class(AgentName.MINI_SWE_AGENT) is MiniSweAgent"'
 ~~~
 
-历史发布按当时记录的镜像 ID 核对。新 DeepSWE 的源码组合、基础镜像、节点 UID/GID、离线包和验证入口见[原生 DeepSWE 构建](../../../docs/deepswe-task-deployment.md#原生-deepswe-构建)。导出新版启动配置包时，核对 `source.adaptor_revision` 与候选 Runner 的实际版本一致。
+历史发布按当时记录的镜像 ID 核对。新 DeepSWE 的源码组合、基础镜像、节点 UID/GID、离线包和验证入口见[原生 DeepSWE 构建](../../../docs/integrations/deepswe/deepswe-task-deployment.md#原生-deepswe-构建)。导出新版启动配置包时，核对 `source.adaptor_revision` 与候选 Runner 的实际版本一致。
 
 ## 5. 用目标身份编译、预检、提交和回读
 
