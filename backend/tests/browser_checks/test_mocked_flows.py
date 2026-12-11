@@ -265,7 +265,8 @@ def test_task_detail_shows_frozen_dataset_strategy(browser_page, snapshot, label
         ],
         "cleanup": {"state": "not_scheduled", "attempt_count": 0},
     }
-    page.route("**/evaluation-tasks/strategy-task", lambda route: route.fulfill(json={"data": task}))
+    page.route("**/evaluation-tasks/strategy-task?include_tool_parameters=false",
+               lambda route: route.fulfill(json={"data": task}))
     page.goto(url + "/#run/strategy-task")
     expect(page.get_by_text(f"运行方式 {label} · 探索", exact=True)).to_be_visible()
 

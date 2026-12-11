@@ -43,6 +43,9 @@ type BaselineComparison = {
 };
 
 export type Report = {
+  custom_configurations?: {dataset: string; name: string; version_label: string; revision: string;
+    manifest_id: string; tool_revision: string; target_version_id: string; concurrency: number;
+    differences: {field: string; before: unknown; after: unknown}[]}[];
   task_type?: "accuracy" | "performance" | "other";
   dataset_key?: string;
   execution_kind?: string;
@@ -269,6 +272,11 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
             <span>生成时间 <b>{new Date(report.created_at).toLocaleString("zh-CN")}</b></span>
             <span>运行方式 <b>{report.dataset_concurrency == null ? "待确认" : report.dataset_concurrency > 1 ? "并行" : "串行"} · 探索</b></span>
           </div>
+          {report.custom_configurations?.map(c => <details key={c.dataset} className="notice">
+            <summary>{c.dataset} · 自定义配置 {c.name} · {c.version_label}{c.differences.length > 0 && " · 自定义条件"}</summary>
+            <p>标准 {c.revision} · 服务版本 {c.target_version_id} · 样本清单 {c.manifest_id} · 工具 {c.tool_revision} · 实际并发 {c.concurrency}</p>
+            {c.differences.map(change => <div key={change.field}>{change.field}：{JSON.stringify(change.before) ?? "未设置"} → {JSON.stringify(change.after)}</div>)}
+          </details>)}
           <ReportCharts report={report} datasets={datasets} />
         </>}
         {view === "数据集结果" && <section className="report-datasets-tab">

@@ -1,0 +1,42 @@
+.custom-config-list { container-type: inline-size; min-width: 0; }
+.custom-config-list table { table-layout: fixed; }
+.custom-config-list th, .custom-config-list td { padding: 10px 12px; overflow-wrap: anywhere; }
+.custom-config-list th:nth-child(1) { width: 25%; }
+.custom-config-list th:nth-child(2) { width: 19%; }
+.custom-config-list th:nth-child(3) { width: 21%; }
+.custom-config-list th:last-child { width: 11em; text-align: end; }
+.custom-config-action > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 12px; }
+.custom-config-action button { white-space: nowrap; }
+.custom-config-name strong { font-weight: 600; }
+.custom-config-name details { margin-top: 2px; font-size: 12px; }
+.custom-config-name summary { width: fit-content; cursor: pointer; color: var(--muted); }
+.custom-config-name dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 8px; margin: 6px 0 0; }
+.custom-config-name dt { color: var(--muted); }
+.custom-config-name dd { margin: 0; }
+.custom-config-list td select:not([size]):not([multiple]) {
+  width: 100%; min-width: 0; max-width: 19rem;
+  color: var(--primary); background-color: var(--accent-soft); border-color: var(--accent-border);
+  font-weight: 600;
+}
+.custom-config-list :is(select, summary, button):focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.custom-config-datasets { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 0; padding: 0; list-style: none; }
+.custom-config-datasets li {
+  display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 2px 6px; max-width: 100%;
+  padding: 2px 7px; border: 1px solid var(--border); border-radius: 5px;
+}
+.custom-config-datasets strong { min-width: 0; font-weight: 500; }
+.custom-config-datasets span { color: var(--muted); font-size: 12px; }
+
+@container (max-width: 720px) {
+  .custom-config-list table, .custom-config-list tbody { display: block; }
+  .custom-config-list thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .custom-config-list tbody tr {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start;
+    gap: 10px 14px; padding: 14px 4px; border-bottom: 1px solid var(--border);
+  }
+  .custom-config-list tbody td { border: 0; padding: 0; }
+  .custom-config-list td[data-label="数据集"] { grid-column: 1 / -1; }
+  .custom-config-list .custom-config-action { grid-column: 2; grid-row: 1; justify-self: end; }
+  .custom-config-list .custom-config-name { grid-column: 1; grid-row: 1; }
+  .custom-config-list td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: 12px; margin-bottom: 3px; }
+}

@@ -243,6 +243,7 @@ async def check_connection(target_id: uuid.UUID, request: Request, body: ModelCo
 
 class ServiceView(BaseModel):
     id: str
+    service_version_id: str
     model_id: str
     model_key: str
     model_name: str
@@ -296,6 +297,7 @@ async def list_targets(
             data = [
                 {
                     "id": str(service_id(t)),
+                    "service_version_id": str(t.id),
                     "model_id": str(model.id),
                     "model_key": model.asset_key,
                     "model_name": model.name,

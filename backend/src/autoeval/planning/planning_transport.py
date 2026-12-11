@@ -55,6 +55,8 @@ def runtime_files():
         ).read_bytes(),
         "planning_calculation.py": engine.encode(),
         "planning_contract.py": contract.encode(),
+        "trial_replies.py": RUNTIME.with_name("trial_replies.py").read_bytes(),
+        "answer_quality.py": RUNTIME.with_name("answer_quality.py").read_bytes(),
         "native_predictions.py": RUNTIME.with_name("native_predictions.py").read_bytes(),
         "aisbench_native.py": RUNTIME.with_name("aisbench_native.py").read_bytes(),
         "sample_dispatch.py": RUNTIME.with_name("sample_dispatch.py").read_bytes(),
@@ -127,7 +129,7 @@ print(json.dumps({
             adapter.command,
             ["exec", adapter.container_id, "python3", "-c", script, root + "/" + key],
         )
-        value = json.loads(extra)
+        value = {**json.loads(extra), "answer_observations": value.get("answer_observations", [])}
     if value and value.get("job_id") != key:
         raise ValueError("Progress belongs to another job")
     return value

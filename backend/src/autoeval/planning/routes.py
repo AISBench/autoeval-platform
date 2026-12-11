@@ -182,6 +182,8 @@ async def copy_compilation(compilation_id: uuid.UUID, body: CompilationCopy, req
         original = await session.get(StandardInputCompilation, compilation_id)
         if not original or compilation_id in request.app.state.settings.archived_compilation_ids:
             raise HTTPException(404, "执行配置不存在")
+        if original.payload.get("custom_version"):
+            raise HTTPException(422, "请在测评配置中另存自定义版本")
         payload = copy.deepcopy(original.payload)
         payload.pop("content_key", None)  # Copies have their own execution settings.
         if not payload.get("input_ready"):
@@ -276,6 +278,7 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
                 select(StandardInputCompilation, superseded_target(
                     StandardInputCompilation.payload["credential_binding"]
                 ))
+                .where(~StandardInputCompilation.payload.has_key("custom_version"))
                 .where(StandardInputCompilation.id.notin_(request.app.state.settings.archived_compilation_ids))
                 .order_by(StandardInputCompilation.created_at.desc(), StandardInputCompilation.id)
                 .offset(offset)

@@ -1,10 +1,13 @@
+import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
+import { CaseReplies, metricLabels } from "../evaluation/AnswerQuality";
+import type { ReplyFilter } from "../evaluation/AnswerQuality";
 import { ReportHint } from "./ReportHint";
 import type { components } from "../../shared/types/api";
 import { formatDuration, formatScore } from "../../shared/format";
 import { TableWrap } from "../../shared/ui/TableWrap";
 import { PageNumbers } from "../../shared/ui/PageNumbers";
 import { createPortal } from "react-dom";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, CircleAlert, FileCheck2, Workflow } from "lucide-react";
 import { apiGet, apiGetPage, apiPost } from "../../shared/api";
 import { UnifiedOutputSummary } from "./UnifiedOutputSummary";
@@ -20,6 +23,9 @@ type ToolMetadata = {
   status: string;
 };
 type Attempt = {
+  reply_count?: number;
+  round_no?: number;
+  observed_only?: boolean;
   metadata_provenance?: {kind: string; report_id: string; archive_sha256: string} | null;
   recovered_evidence?: unknown;
   provenance?: unknown;
@@ -34,7 +40,7 @@ type Attempt = {
   trace_content_mode?: "structural" | "full" | null;
   evidence_available: boolean;
   evidence_sha256: string | null;
-  created_at: string;
+  created_at: string | null;
   finished_at: string | null;
   tool_metadata?: ToolMetadata | null;
 };
@@ -47,6 +53,7 @@ const time = (value: string | null) => value && !Number.isNaN(Date.parse(value))
 const STATUS: Record<string, { label: string; tone: string }> = {
   succeeded: { label: "执行成功", tone: "passed" },
   failed: { label: "执行失败", tone: "error" },
+  observed: { label: "已有回复观测", tone: "running" },
   started: { label: "执行中 / 待查证", tone: "running" },
 };
 const errorCategories: Record<string, string> = {
@@ -65,17 +72,22 @@ function attemptDuration(seconds: number | null | undefined, taskView: boolean, 
   return taskView ? formatDuration(seconds, true) : `${seconds} 秒`;
 }
 
-export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, taskView = false, hasOutcome = false, filterRequest, showPending, onRetry, onBatchRetry }: {
+export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, taskView = false, hasOutcome = false, replyDetails = false, live = false, filterRequest, onClearReplyFilter, showPending, onRetry, onBatchRetry }: {
   initialRun?: string;
   datasets?: string[];
   fixedDataset?: string;
   taskView?: boolean;
   hasOutcome?: boolean;
-  filterRequest?: { dataset: string; state: string };
+  replyDetails?: boolean;
+  live?: boolean;
+  onClearReplyFilter?: () => void;
+  filterRequest?: { dataset: string; state: string; replies?: ReplyFilter };
   showPending?: boolean;
   onBatchRetry?: (cases: CaseTarget[]) => void;
   onRetry?: (datasetKey: string, sampleId: string) => void;
 }) {
+  const [replyFilter, setReplyFilter] = useState<ReplyFilter>();
+  const [expanded, setExpanded] = useState<string | null>("auto");
   const [checked, setChecked] = useState<Map<string, CaseTarget>>(() => new Map());
   const [datasetFilter, setDataset] = useState("");
   const dataset = fixedDataset ?? datasetFilter;
@@ -89,7 +101,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
       .then(items => { if (!c.signal.aborted) setRevisions(fixedDataset ? items.filter(item => item.dataset_key === fixedDataset) : items); })
       .catch(() => {});
     return () => c.abort();
-  }, [initialRun, fixedDataset]);
+  }, [initialRun, fixedDataset, live]);
   const [pending, setPending] = useState<components["schemas"]["FollowUpPreview"]["samples"]>([]);
   const [pendingError, setPendingError] = useState(false);
   useEffect(() => {
@@ -132,24 +144,42 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
     if (dataset) parts.push(`dataset_key=${encodeURIComponent(dataset)}`);
     if (query.sample) parts.push(`sample_id=${encodeURIComponent(query.sample)}`);
     if (query.state) parts.push(`state=${encodeURIComponent(query.state)}`);
-    apiGetPage<Attempt[]>(`/runs/${encodeURIComponent(query.run)}/${revision && revision !== "original" ? `result-revisions/${revision}/cases` : "case-executions"}?${parts.join("&")}`, controller.signal)
+    let endpoint = `/runs/${encodeURIComponent(query.run)}/${revision && revision !== "original" ? `result-revisions/${revision}/cases` : "case-executions"}`;
+    if (replyFilter) {
+      parts.push("metric="+replyFilter.metric, "basis="+replyFilter.basis);
+      endpoint = `/evaluation-tasks/${encodeURIComponent(query.run)}/answer-quality/attempts`;
+    }
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = () => apiGetPage<Attempt[]>(endpoint+"?"+parts.join("&"), controller.signal)
       .then((page) => {
+        if (controller.signal.aborted) return;
         setRows(page.data); setNext(page.next_offset); setTotal(page.total ?? null);
         setMessage(
           page.data.length
             ? (taskView ? "" : `已加载 ${page.data.length} 条执行记录`)
-            : query.state || query.sample
+            : replyFilter ? "没有符合该指标的样本尝试。" : query.state || query.sample
               ? "没有符合筛选条件的执行记录。"
               : "该运行暂无 case 执行记录。"
         );
       })
       .catch((error) => {
         if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : "历史查询失败");
+      }).finally(() => {
+        if (live && replyFilter && !controller.signal.aborted) timer = setTimeout(refresh, 3000);
       });
-    return () => controller.abort();
-  }, [query, dataset, revision, taskView]);
+    void refresh();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [query, dataset, revision, taskView, replyFilter, live]);
 
-  function resetFilters(nextDataset: string, nextState: string) {
+  function clearReplyFilter() {
+    setReplyFilter(undefined);
+    if (filterRequest?.replies) onClearReplyFilter?.();
+  }
+
+  function resetFilters(nextDataset: string, nextState: string, replies?: ReplyFilter) {
+    if (replies) setReplyFilter(replies);
+    else clearReplyFilter();
+    setExpanded("auto");
     setChecked(new Map());
     setDataset(nextDataset);
     setStateFilter(nextState);
@@ -158,10 +188,11 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
     setQuery({ run: initialRun, sample: "", state: nextState, offset: 0, size: pageSize });
   }
   useEffect(() => {
-    if (filterRequest) resetFilters(filterRequest.dataset, filterRequest.state);
+    if (filterRequest) resetFilters(filterRequest.dataset, filterRequest.state, filterRequest.replies);
   }, [filterRequest]);
 
   const applyState = (value: string) => {
+    clearReplyFilter();
     setStateFilter(value);
     if (!initialRun) return;
     setQuery({ run: initialRun, sample: sample.trim(), state: value, offset: 0, size: pageSize });
@@ -198,7 +229,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
   const detail = evidence && typeof evidence === "object" ? (evidence as Record<string, unknown>) : null;
   const meta = selected?.tool_metadata ?? null;
   const page = query ? Math.floor(query.offset / query.size) + 1 : 1;
-  const visiblePending = showPending && !query?.state && !revision ? pendingRows : [];
+  const visiblePending = !replyFilter && showPending && !query?.state && !revision ? pendingRows : [];
   const combinedTotal = total === null ? null : total + visiblePending.length;
   const pendingPage = query && total !== null
     ? visiblePending.slice(Math.max(0, query.offset - total), Math.max(0, query.offset + query.size - total))
@@ -207,7 +238,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
     ? query.offset + query.size : next;
   const pages = combinedTotal !== null ? Math.max(1, Math.ceil(combinedTotal / (query?.size ?? pageSize))) : null;
 
-  const visibleCases = [...rows, ...pendingPage];
+  const visibleCases = [...rows.filter(row => !row.observed_only), ...pendingPage];
   function selectCases(cases: CaseTarget[], include: boolean) {
     setChecked(previous => {
       const next = new Map(previous);
@@ -234,15 +265,16 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
     <div className="filters case-toolbar">
       {revisions.length > 0 && <label>证据版本 <select aria-label="Case证据版本" value={revision} onChange={e => {
         const state = stateFilter === "current_errors" ? "" : stateFilter;
-        setRevision(e.target.value); setStateFilter(state); setChecked(new Map());
+        clearReplyFilter(); setRevision(e.target.value); setStateFilter(state); setChecked(new Map());
         setQuery(q => q ? {...q, state, offset: 0} : q);
       }}><option value="">当前有效证据（含已核验恢复）</option><option value="original">原始归档（历史记录）</option>{revisions.map(r => <option key={r.id} value={r.id}>{r.dataset_key} · 恢复归档 · {time(r.created_at)}</option>)}</select></label>}
-      {(datasets.length > 1 || (taskView && dataset)) && <label>数据集 <select aria-label="Case数据集筛选" value={dataset} onChange={e => { setDataset(e.target.value); setQuery(q => q ? {...q, offset: 0} : q); }}><option value="">全部数据集</option>{datasets.map(d => <option key={d} value={d}>{d}</option>)}</select></label>}
+      {(datasets.length > 1 || (taskView && dataset)) && <label>数据集 <select aria-label="Case数据集筛选" value={dataset} onChange={e => { clearReplyFilter(); setDataset(e.target.value); setQuery(q => q ? {...q, offset: 0} : q); }}><option value="">全部数据集</option>{datasets.map(d => <option key={d} value={d}>{d}</option>)}</select></label>}
       {!initialRun && <label>运行ID <input aria-label="回溯运行ID" value={run} onChange={(event) => setRun(event.target.value)} /></label>}
       <label>{taskView ? "样本 ID" : "样本ID（可选）"} <input aria-label="回溯样本ID" value={sample} onChange={(event) => setSample(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && run.trim()) setQuery({ run: run.trim(), sample: sample.trim(), state: stateFilter, offset: 0, size: pageSize }); }} /></label>
       <label>执行状态 <select aria-label="Case执行状态筛选" value={stateFilter} onChange={(event) => { if (event.target.value === "current_errors") resetFilters(dataset, "current_errors"); else applyState(event.target.value); }}><option value="">全部尝试</option>{hasOutcome && !revision && <option value="current_errors">当前报告异常 Case</option>}<option value="succeeded">执行成功</option><option value="failed">执行失败</option><option value="started">执行中 / 待查证</option></select></label>
       {!initialRun && <button type="button" disabled={!run.trim()} onClick={() => setQuery({ run: run.trim(), sample: sample.trim(), state: stateFilter, offset: 0, size: pageSize })}>查询case历史</button>}
       {initialRun && <button type="button" onClick={() => setQuery({ run: initialRun, sample: sample.trim(), state: stateFilter, offset: 0, size: pageSize })}>筛选</button>}
+      {replyFilter && <span className="muted">{metricLabels[replyFilter.metric]} · {replyFilter.basis === "all" ? "全部尝试" : "最后一次尝试"}</span>}
       {taskView && (dataset || stateFilter || sample || revision || query?.sample) && <button className="link" onClick={() => resetFilters("", "")}>清除筛选</button>}
       {onBatchRetry && checked.size > 0 && <div className="inline run-batch-actions">
         <span>已选 {checked.size} 项</span><button onClick={() => onBatchRetry([...checked.values()])}>批量重试</button>
@@ -266,7 +298,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
           setQuery(current => current ? {...current} : current);
         } catch { setMessage("Trace 重试失败"); }
       }}>重试失败的 Trace 导入</button>}
-      {rows.some(row => row.trace_status === "pending") && <small>Trace 正在等待导入，刷新可查看最新状态</small>}
+      {rows.some(row => !row.observed_only && row.trace_status === "pending") && <small>Trace 正在等待导入，刷新可查看最新状态</small>}
       {!taskView && toolbar}
       {(!taskView || (message && !pendingPage.length)) && <p className="case-history-message" role="status">
         {pendingPage.length ? `已加载 ${rows.length} 条执行记录 · ${pendingPage.length} 个无执行记录的样本` : message}
@@ -279,11 +311,16 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
               onChange={event => selectCases(visibleCases, event.target.checked)} /></th>}<th>{taskView ? "样本 ID" : "数据集 / 样本"}</th><th>尝试</th><th>执行状态</th><th>得分</th>{!taskView && <th>创建时间</th>}<th>耗时</th>{!taskView && <th>Token（入 / 出）</th>}<th>证据与轨迹</th>{onRetry && <th>重试</th>}</tr></thead>
             <tbody>{rows.map((row) => {
               const status = STATUS[row.state] ?? { label: "待确认", tone: "pending" };
-              return (
-                <tr key={row.id}>
-                  {selectionCell(row)}
+              const identity = JSON.stringify([row.dataset_key, row.sample_id, row.attempt_no, row.round_no]);
+              const open = replyDetails && !revision && (expanded === identity || (expanded === "auto" && !!replyFilter && total === 1));
+              return <Fragment key={identity}>
+                <tr>
+                  {row.observed_only && onBatchRetry ? <td/> : selectionCell(row)}
                   {sampleCell(row)}
-                  <td>第 {row.attempt_no} 次</td>
+                  <td>{row.round_no != null && `第 ${row.round_no} 轮 · `}第 {row.attempt_no} 次
+                    {replyDetails && !revision && <small className="case-cell-note"><button className="link" aria-haspopup="dialog" aria-expanded={open}
+                      onClick={() => setExpanded(open ? null : identity)}>{open ? "收起回复" : row.reply_count === 0 ? "查看尝试汇总" : "查看回复"}{row.reply_count != null && row.reply_count > 0 && `（${row.reply_count}）`}</button></small>}
+                  </td>
                   <td>
                     <span className={`case-status ${status.tone}`}>{taskView && row.state === "failed" && <CircleAlert size={14} aria-hidden="true" />}{status.label}</span>
                     {row.error_code && <small className="case-cell-note">{errorCategories[row.error_code] ?? row.error_code}</small>}
@@ -294,14 +331,20 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
                   {!taskView && <td>{row.tool_metadata ? row.tool_metadata.input_tokens == null && row.tool_metadata.output_tokens == null ? "未采集" : `${row.tool_metadata.input_tokens ?? "未采集"} / ${row.tool_metadata.output_tokens ?? "未采集"}` : "未采集"}</td>}
                   <td className="case-evidence-cell">
                     <div className="case-evidence-actions">
-                      <button className="case-evidence-button" type="button" disabled={!taskView && !row.evidence_available} aria-label={`查看第${row.attempt_no}次${taskView && !row.evidence_available ? "尝试详情" : "证据"}`} onClick={() => openEvidence(row)}><FileCheck2 size={14} aria-hidden="true" />{taskView && !row.evidence_available ? "尝试详情" : "查看证据"}</button>
+                      <button className="case-evidence-button" type="button" disabled={row.observed_only || (!taskView && !row.evidence_available)} aria-label={`查看第${row.attempt_no}次${taskView && !row.evidence_available ? "尝试详情" : "证据"}`} onClick={() => openEvidence(row)}><FileCheck2 size={14} aria-hidden="true" />{taskView && !row.evidence_available ? "尝试详情" : "查看证据"}</button>
                       {row.trace_url && <a className="case-trace-button" href={row.trace_url} target="_blank" rel="noopener noreferrer" title="在新标签页查看本次执行的 Agent 轨迹">查看 Trace<ArrowUpRight size={14} aria-hidden="true" /></a>}
                     </div>
                     {!taskView && <small className="case-evidence-note">{row.trace_url ? row.trace_content_mode === "full" ? "正文轨迹已导入" : "轨迹已导入" : {pending: "Trace 等待导入", failed: "Trace 导入失败", missing: "缺少轨迹", disabled: "Langfuse 未配置", unsupported: "暂不支持 Trace"}[row.trace_status ?? "unsupported"]}<span aria-hidden="true"> · </span>{row.evidence_available ? "证据已校验" : "证据尚未归档"}</small>}
                   </td>
-                  {onRetry && <td><button type="button" onClick={() => onRetry(row.dataset_key, row.sample_id)}>重试此 Case</button></td>}
+                  {onRetry && <td>{!row.observed_only && <button type="button" onClick={() => onRetry(row.dataset_key, row.sample_id)}>重试此 Case</button>}</td>}
                 </tr>
-              );
+                {open && <ManagementDrawer title="回复明细" open hideTrigger onOpenChange={value => { if (!value) setExpanded(null); }}>
+                  <CaseReplies key={JSON.stringify([identity,replyFilter])} runId={initialRun} live={live}
+                    dataset={row.dataset_key} sample={row.sample_id} attempt={row.attempt_no} round={row.round_no}
+                    executionId={row.observed_only || row.state === "started" ? undefined : row.id}
+                    metric={replyFilter?.metric ?? "all"} basis={replyFilter?.basis ?? "all"}/>
+                </ManagementDrawer>}
+              </Fragment>;
             })}
             {pendingPage.map(row => <tr key={caseKey(row)}>
               {selectionCell(row)}

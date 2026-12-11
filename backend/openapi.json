@@ -1725,6 +1725,47 @@
         }
       }
     },
+    "/api/autoeval/v1/planning/resolve-custom-config": {
+      "post": {
+        "tags": [
+          "task planning"
+        ],
+        "summary": "Resolve Custom Config",
+        "operationId": "resolve_custom_config_api_autoeval_v1_planning_resolve_custom_config_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveVersion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_list_ResolvedDataset__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/autoeval/v1/planning/compilations/{compilation_id}/copy": {
       "post": {
         "tags": [
@@ -3368,6 +3409,16 @@
               "format": "uuid",
               "title": "Run Id"
             }
+          },
+          {
+            "name": "include_tool_parameters",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Include Tool Parameters"
+            }
           }
         ],
         "responses": {
@@ -3592,6 +3643,459 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Envelope_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/answer-quality": {
+      "get": {
+        "tags": [
+          "evaluation tasks"
+        ],
+        "summary": "Answer Quality",
+        "operationId": "answer_quality_api_autoeval_v1_evaluation_tasks__run_id__answer_quality_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "basis",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "latest",
+                "all"
+              ],
+              "type": "string",
+              "default": "latest",
+              "title": "Basis"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_QualityView_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/answer-quality/replies": {
+      "get": {
+        "tags": [
+          "evaluation tasks"
+        ],
+        "summary": "Quality Replies",
+        "operationId": "quality_replies_api_autoeval_v1_evaluation_tasks__run_id__answer_quality_replies_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "dataset",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset"
+            }
+          },
+          {
+            "name": "metric",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "all",
+                "empty",
+                "truncated"
+              ],
+              "type": "string",
+              "default": "all",
+              "title": "Metric"
+            }
+          },
+          {
+            "name": "sample_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sample Id"
+            }
+          },
+          {
+            "name": "attempt_no",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Attempt No"
+            }
+          },
+          {
+            "name": "round_no",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Round No"
+            }
+          },
+          {
+            "name": "case_execution_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Case Execution Id"
+            }
+          },
+          {
+            "name": "basis",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "latest",
+                "all"
+              ],
+              "type": "string",
+              "default": "latest",
+              "title": "Basis"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 25,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_ReplyPage_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/answer-quality/attempts": {
+      "get": {
+        "tags": [
+          "evaluation tasks"
+        ],
+        "summary": "Quality Attempts",
+        "description": "Page by case attempt, including observations already visible before case archival.",
+        "operationId": "quality_attempts_api_autoeval_v1_evaluation_tasks__run_id__answer_quality_attempts_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "dataset_key",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Key"
+            }
+          },
+          {
+            "name": "sample_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sample Id"
+            }
+          },
+          {
+            "name": "metric",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "all",
+                "empty",
+                "truncated"
+              ],
+              "type": "string",
+              "default": "all",
+              "title": "Metric"
+            }
+          },
+          {
+            "name": "basis",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "latest",
+                "all"
+              ],
+              "type": "string",
+              "default": "latest",
+              "title": "Basis"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotalPageEnvelope_QualityAttempt_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/configuration": {
+      "get": {
+        "tags": [
+          "evaluation tasks"
+        ],
+        "summary": "Dataset Configuration",
+        "operationId": "dataset_configuration_api_autoeval_v1_evaluation_tasks__run_id__configuration_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "dataset",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_DatasetConfigDetail_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/rounds/{number}/configuration": {
+      "get": {
+        "tags": [
+          "evaluation tasks"
+        ],
+        "summary": "Round Configuration",
+        "operationId": "round_configuration_api_autoeval_v1_evaluation_tasks__run_id__rounds__number__configuration_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_list_RoundDatasetConfig__"
                 }
               }
             }
@@ -4151,6 +4655,39 @@
             }
           },
           {
+            "name": "model_asset_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model Asset Id"
+            }
+          },
+          {
+            "name": "config_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Config Key"
+            }
+          },
+          {
             "name": "include_test",
             "in": "query",
             "required": false,
@@ -4217,6 +4754,76 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Envelope_CreatedConfig_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/test-configs/standard-options": {
+      "get": {
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Standard Options",
+        "operationId": "standard_options_api_autoeval_v1_test_configs_standard_options_get",
+        "parameters": [
+          {
+            "name": "model_asset_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model Asset Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageEnvelope_StandardOption_"
                 }
               }
             }
@@ -4896,6 +5503,40 @@
               "type": "boolean",
               "default": false,
               "title": "Include Test"
+            }
+          },
+          {
+            "name": "standard_input_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Standard Input Id"
+            }
+          },
+          {
+            "name": "model_asset_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model Asset Id"
             }
           }
         ],
@@ -8122,6 +8763,25 @@
         "type": "object",
         "title": "CompileInput"
       },
+      "ConfigDifference": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "before": {
+            "title": "Before"
+          },
+          "after": {
+            "title": "After"
+          }
+        },
+        "type": "object",
+        "required": [
+          "field"
+        ],
+        "title": "ConfigDifference"
+      },
       "ConfigListItem": {
         "properties": {
           "latest_version": {
@@ -8172,6 +8832,17 @@
           "updated_at": {
             "type": "string",
             "title": "Updated At"
+          },
+          "model_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Key"
           },
           "source_url": {
             "anyOf": [
@@ -8228,6 +8899,26 @@
             },
             "type": "object",
             "title": "Items"
+          },
+          "model_asset_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Asset Id"
+          },
+          "standard_inputs": {
+            "additionalProperties": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "object",
+            "title": "Standard Inputs"
           },
           "profile_bindings": {
             "additionalProperties": {
@@ -8451,6 +9142,68 @@
         ],
         "title": "Confirm"
       },
+      "Counts": {
+        "properties": {
+          "replies": {
+            "type": "integer",
+            "title": "Replies"
+          },
+          "known_length": {
+            "type": "integer",
+            "title": "Known Length"
+          },
+          "average": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average"
+          },
+          "maximum": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maximum"
+          },
+          "truncated": {
+            "type": "integer",
+            "title": "Truncated"
+          },
+          "known_truncated": {
+            "type": "integer",
+            "title": "Known Truncated"
+          },
+          "empty": {
+            "type": "integer",
+            "title": "Empty"
+          },
+          "known_empty": {
+            "type": "integer",
+            "title": "Known Empty"
+          }
+        },
+        "type": "object",
+        "required": [
+          "replies",
+          "known_length",
+          "average",
+          "maximum",
+          "truncated",
+          "known_truncated",
+          "empty",
+          "known_empty"
+        ],
+        "title": "Counts"
+      },
       "CreateConfig": {
         "properties": {
           "config_key": {
@@ -8485,6 +9238,27 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Expected Version"
+          },
+          "model_asset_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Asset Id"
+          },
+          "standard_inputs": {
+            "additionalProperties": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "object",
+            "maxProperties": 4,
+            "title": "Standard Inputs"
           },
           "profile_bindings": {
             "additionalProperties": {
@@ -8721,6 +9495,53 @@
           "id"
         ],
         "title": "CurveOption"
+      },
+      "DatasetConfigDetail": {
+        "properties": {
+          "binding": {
+            "$ref": "#/components/schemas/ExecutionBinding"
+          },
+          "fields": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Fields"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Parameters"
+          },
+          "differences": {
+            "items": {
+              "$ref": "#/components/schemas/ConfigDifference"
+            },
+            "type": "array",
+            "title": "Differences"
+          }
+        },
+        "type": "object",
+        "required": [
+          "binding",
+          "fields",
+          "parameters",
+          "differences"
+        ],
+        "title": "DatasetConfigDetail"
       },
       "DatasetEnvironmentPreview": {
         "properties": {
@@ -9173,6 +9994,23 @@
         ],
         "title": "Envelope[CreatedConfig]"
       },
+      "Envelope_DatasetConfigDetail_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/DatasetConfigDetail"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "Envelope[DatasetConfigDetail]"
+      },
       "Envelope_ExecutionSpecData_": {
         "properties": {
           "data": {
@@ -9325,6 +10163,40 @@
           "request_id"
         ],
         "title": "Envelope[ProbeReconciled]"
+      },
+      "Envelope_QualityView_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/QualityView"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "Envelope[QualityView]"
+      },
+      "Envelope_ReplyPage_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ReplyPage"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "Envelope[ReplyPage]"
       },
       "Envelope_ReportView_": {
         "properties": {
@@ -9623,6 +10495,188 @@
           "request_id"
         ],
         "title": "Envelope[list[JobAttempt]]"
+      },
+      "Envelope_list_ResolvedDataset__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ResolvedDataset"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "Envelope[list[ResolvedDataset]]"
+      },
+      "Envelope_list_RoundDatasetConfig__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/RoundDatasetConfig"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "Envelope[list[RoundDatasetConfig]]"
+      },
+      "ExecutionBinding": {
+        "properties": {
+          "config_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Name"
+          },
+          "version_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Label"
+          },
+          "version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Id"
+          },
+          "service_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Name"
+          },
+          "service_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Version"
+          },
+          "remote_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remote Model"
+          },
+          "standard_input": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Standard Input"
+          },
+          "standard_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Standard Revision"
+          },
+          "manifest_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Name"
+          },
+          "manifest_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Id"
+          },
+          "sample_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "config_name",
+          "version_label",
+          "version_id",
+          "service_name",
+          "service_version",
+          "remote_model",
+          "standard_input",
+          "standard_revision",
+          "manifest_name",
+          "manifest_id",
+          "sample_count"
+        ],
+        "title": "ExecutionBinding"
       },
       "ExecutionConclusion": {
         "properties": {
@@ -10236,6 +11290,173 @@
           "items"
         ],
         "title": "FrozenConfigSpec"
+      },
+      "FrozenConfigurationReview": {
+        "properties": {
+          "service_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Name"
+          },
+          "target_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Version Id"
+          },
+          "remote_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remote Model"
+          },
+          "datasets": {
+            "items": {
+              "$ref": "#/components/schemas/FrozenDatasetSelection"
+            },
+            "type": "array",
+            "title": "Datasets"
+          }
+        },
+        "type": "object",
+        "required": [
+          "service_name",
+          "target_version_id",
+          "remote_model",
+          "datasets"
+        ],
+        "title": "FrozenConfigurationReview"
+      },
+      "FrozenDatasetSelection": {
+        "properties": {
+          "dataset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset"
+          },
+          "config_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Name"
+          },
+          "version_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Label"
+          },
+          "version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Id"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "manifest_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Name"
+          },
+          "manifest_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Id"
+          },
+          "sample_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Count"
+          },
+          "output_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Limit"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dataset",
+          "config_name",
+          "version_label",
+          "version_id",
+          "scope",
+          "manifest_name",
+          "manifest_id",
+          "sample_count"
+        ],
+        "title": "FrozenDatasetSelection"
       },
       "HTTPValidationError": {
         "properties": {
@@ -11148,6 +12369,39 @@
         ],
         "title": "PageEnvelope[ServiceView]"
       },
+      "PageEnvelope_StandardOption_": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/StandardOption"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "next_offset",
+          "request_id"
+        ],
+        "title": "PageEnvelope[StandardOption]"
+      },
       "Parameters": {
         "properties": {
           "output": {
@@ -11721,6 +12975,227 @@
         ],
         "title": "ProviderOption"
       },
+      "QualityAttempt": {
+        "properties": {
+          "metadata_provenance": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Provenance"
+          },
+          "trace_status": {
+            "type": "string",
+            "title": "Trace Status"
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Id"
+          },
+          "trace_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Url"
+          },
+          "trace_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Error"
+          },
+          "trace_content_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "structural",
+                  "full"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Content Mode"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "dataset_key": {
+            "type": "string",
+            "title": "Dataset Key"
+          },
+          "sample_id": {
+            "type": "string",
+            "title": "Sample Id"
+          },
+          "attempt_no": {
+            "type": "integer",
+            "title": "Attempt No"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "evidence_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Sha256"
+          },
+          "evidence_available": {
+            "type": "boolean",
+            "title": "Evidence Available"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "tool_metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Metadata"
+          },
+          "round_no": {
+            "type": "integer",
+            "title": "Round No"
+          },
+          "reply_count": {
+            "type": "integer",
+            "title": "Reply Count"
+          },
+          "observed_only": {
+            "type": "boolean",
+            "title": "Observed Only",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "trace_status",
+          "trace_id",
+          "trace_url",
+          "id",
+          "dataset_key",
+          "sample_id",
+          "attempt_no",
+          "state",
+          "error_code",
+          "evidence_sha256",
+          "evidence_available",
+          "created_at",
+          "finished_at",
+          "tool_metadata",
+          "round_no",
+          "reply_count"
+        ],
+        "title": "QualityAttempt"
+      },
+      "QualityView": {
+        "properties": {
+          "total": {
+            "$ref": "#/components/schemas/Counts"
+          },
+          "datasets": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Counts"
+            },
+            "type": "object",
+            "title": "Datasets"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "datasets",
+          "sources",
+          "observed_at"
+        ],
+        "title": "QualityView"
+      },
       "RegisterExecutor": {
         "properties": {
           "binding_key": {
@@ -11802,6 +13277,149 @@
           "metered"
         ],
         "title": "ReplayJob"
+      },
+      "ReplyItem": {
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "title": "Dataset"
+          },
+          "sample": {
+            "type": "string",
+            "title": "Sample"
+          },
+          "round": {
+            "type": "integer",
+            "title": "Round"
+          },
+          "attempt": {
+            "type": "integer",
+            "title": "Attempt"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "truncated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Truncated"
+          },
+          "empty": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Empty"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "attempt_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attempt Tokens"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dataset",
+          "sample",
+          "round",
+          "attempt",
+          "number",
+          "tokens",
+          "reason",
+          "kind",
+          "truncated",
+          "empty",
+          "source",
+          "observed_at",
+          "attempt_tokens"
+        ],
+        "title": "ReplyItem"
+      },
+      "ReplyPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReplyItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "ReplyPage"
       },
       "ReportFilters": {
         "properties": {
@@ -11979,6 +13597,14 @@
           "manifest_id": {
             "title": "Manifest Id"
           },
+          "custom_configurations": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Custom Configurations"
+          },
           "nomination_conditions": {
             "additionalProperties": true,
             "type": "object",
@@ -12078,6 +13704,119 @@
         ],
         "title": "ReportView"
       },
+      "ResolveVersion": {
+        "properties": {
+          "config_version_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Config Version Id"
+          },
+          "target_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Target Id"
+          },
+          "resource_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Resource Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "config_version_id",
+          "target_id"
+        ],
+        "title": "ResolveVersion"
+      },
+      "ResolvedDataset": {
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "enum": [
+              "GPQA",
+              "MMMU-Pro",
+              "DeepSWE",
+              "AutomationBench"
+            ],
+            "title": "Dataset"
+          },
+          "compilation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compilation Id"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "blocking_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Blocking Reasons"
+          },
+          "version_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Version Id"
+          },
+          "manifest_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Manifest Id"
+          },
+          "manifest_name": {
+            "type": "string",
+            "title": "Manifest Name"
+          },
+          "sample_count": {
+            "type": "integer",
+            "title": "Sample Count"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Parameters"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "dataset",
+          "version_id",
+          "manifest_id",
+          "manifest_name",
+          "sample_count",
+          "scope",
+          "parameters"
+        ],
+        "title": "ResolvedDataset"
+      },
       "ReviewInput": {
         "properties": {
           "accept_partial": {
@@ -12111,6 +13850,78 @@
           "decision"
         ],
         "title": "ReviewInput"
+      },
+      "RoundDatasetConfig": {
+        "properties": {
+          "dataset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "selected": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Selected"
+          },
+          "dispatched": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dispatched"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dataset",
+          "name",
+          "version",
+          "selected",
+          "dispatched",
+          "status"
+        ],
+        "title": "RoundDatasetConfig"
       },
       "RunListItem": {
         "properties": {
@@ -12536,6 +14347,10 @@
             "type": "string",
             "title": "Id"
           },
+          "service_version_id": {
+            "type": "string",
+            "title": "Service Version Id"
+          },
           "model_id": {
             "type": "string",
             "title": "Model Id"
@@ -12606,6 +14421,7 @@
         "type": "object",
         "required": [
           "id",
+          "service_version_id",
           "model_id",
           "model_key",
           "model_name",
@@ -12672,6 +14488,35 @@
           "tool_root"
         ],
         "title": "SharedImage"
+      },
+      "StandardOption": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "source_model": {
+            "type": "string",
+            "title": "Source Model"
+          },
+          "benchmark": {
+            "type": "string",
+            "title": "Benchmark"
+          },
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "source_model",
+          "benchmark",
+          "revision"
+        ],
+        "title": "StandardOption"
       },
       "Submission": {
         "properties": {
@@ -12920,6 +14765,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ExecutionConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "configuration_review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FrozenConfigurationReview"
               },
               {
                 "type": "null"
@@ -13409,6 +15264,44 @@
           "request_id"
         ],
         "title": "TotalPageEnvelope[CaseExecutionItem]"
+      },
+      "TotalPageEnvelope_QualityAttempt_": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/QualityAttempt"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "next_offset",
+          "total",
+          "request_id"
+        ],
+        "title": "TotalPageEnvelope[QualityAttempt]"
       },
       "UserPatch": {
         "properties": {

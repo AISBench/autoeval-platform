@@ -12,6 +12,112 @@ def open_run(page, url):
     page.goto(url + "/#run/fixture-run")
 
 
+def test_completed_run_shows_frozen_configurations_for_each_dataset(browser_page):
+    page, url, _ = browser_page
+    page.add_init_script(FIXTURE.read_text(encoding="utf-8") + """
+        window.detail.state = 'completed';
+        window.detail.configuration_review = {
+          service_name: '提交时的服务', remote_model: 'model-a', target_version_id: 'service-rev-2',
+          datasets: [
+            {dataset:'GPQA',config_name:'回归配置',version_label:'v1',version_id:'v1-id',
+             scope:'lite',manifest_name:'周测清单',manifest_id:'manifest-a',sample_count:5},
+            {dataset:'MMMU-Pro',config_name:'标准配置',version_label:'alpha5',version_id:'std-id',
+             scope:'full',manifest_name:null,manifest_id:'manifest-b',sample_count:0}
+          ]
+        };
+    """)
+    page.goto(url + "/#run/fixture-run")
+    panel = page.get_by_role("region", name="提交时的测评配置")
+    for tab in ("运行概览", "配置快照"):
+        page.get_by_role("button", name=tab, exact=True).click()
+        expect(panel).to_contain_text("提交时的服务")
+        expect(panel).to_contain_text("model-a")
+        expect(panel).to_contain_text("service-rev-2")
+        gpqa = panel.get_by_role("row").filter(has_text="GPQA")
+        for value in ("回归配置", "v1", "Lite", "选中 5 个样本", "周测清单"):
+            expect(gpqa).to_contain_text(value)
+        mmmu = panel.get_by_role("row").filter(has_text="MMMU-Pro")
+        for value in ("标准配置", "alpha5", "全量", "选中 0 个样本", "manifest-b"):
+            expect(mmmu).to_contain_text(value)
+
+
+def test_reply_quality_drilldown_switches_basis_and_survives_archive(browser_page):
+    page, url, _ = browser_page
+    page.add_init_script(FIXTURE.read_text(encoding="utf-8") + """
+      window.detail.configuration_review = {service_name:'Model A',remote_model:'model',
+        datasets:[{dataset:'GPQA',config_name:'周测',version_label:'v2',sample_count:5,scope:'lite',output_limit:64}]};
+      const original = window.fetch;
+      window.fetch = async (...args) => {
+        const u = new URL(args[0],location.href);
+        const all = u.searchParams.get('basis') === 'all';
+        const live = window.detail.state !== 'completed';
+        const counts = {replies:all?2:1,known_length:all?2:1,average:all?7:0,maximum:all?14:0,
+          truncated:1,known_truncated:all?2:1,empty:1,known_empty:all?2:1};
+        let data;
+        if(u.pathname.endsWith('/answer-quality')) data={total:counts,datasets:{GPQA:counts},sources:[live?'live':'archived']};
+        else if(u.pathname.endsWith('/answer-quality/attempts')) {
+          if(u.searchParams.get('dataset_key') !== 'GPQA' || u.searchParams.get('metric') !== 'empty')
+            throw Error('Unexpected case filter');
+          return new Response(JSON.stringify({data:[{...window.cases[1],sample_id:'sample-42',round_no:2,reply_count:1}],
+            total:1,next_offset:null}),{status:200});
+        }
+        else if(u.pathname.endsWith('/replies')) {
+          window.replyQuery = Object.fromEntries(u.searchParams);
+          data={total:1,items:[{dataset:'GPQA',sample:u.searchParams.get('sample_id'),
+            round:Number(u.searchParams.get('attempt_no')),attempt:Number(u.searchParams.get('attempt_no')),number:1,
+          reason:'length',tokens:0,empty:true,truncated:true,source:live?'live':'archived',kind:'answer',attempt_tokens:0}]};
+        }
+        else if(u.pathname.endsWith('/configuration')) data={fields:{output_limit:64,concurrency:3},parameters:{max_tokens:64},differences:[],
+          binding:{config_name:'周测',version_label:'v2',service_name:'提交时服务',remote_model:'model',
+            standard_input:'模型 A / GPQA',standard_revision:'rev-123',manifest_name:'清单 A',sample_count:0}};
+        else return original(...args);
+        return new Response(JSON.stringify({data}),{status:200});
+      };
+    """)
+    page.goto(url + "/#run/fixture-run")
+    panel = page.get_by_role("region", name="提交时的测评配置")
+    expect(panel).to_contain_text("实时观测")
+    panel.get_by_label("统计口径").select_option("all")
+    row = panel.get_by_role("row").filter(has_text="GPQA")
+    expect(row).to_contain_text("7 / 14")
+    row.get_by_role("button", name="50%（1/2）").last.click()
+    cases = page.get_by_test_id("case-detail")
+    detail = page.get_by_role("dialog", name="回复明细")
+    expect(panel.get_by_role("region", name="回答明细")).to_have_count(0)
+    expect(detail).to_contain_text("sample-42 · 第 2 次尝试 · 空答回复")
+    detail.locator("summary").click()
+    assert page.evaluate("window.replyQuery") == {
+        "dataset": "GPQA", "sample_id": "sample-42", "attempt_no": "2",
+        "metric": "empty", "basis": "all", "offset": "0", "case_execution_id": "a2", "round_no": "2",
+    }
+    expect(detail).to_contain_text("结束原因 length")
+    page.keyboard.press("Escape")
+    expect(detail).to_have_count(0)
+    row.get_by_role("button",name="配置详情").click()
+    expect(page.get_by_role("dialog", name="配置详情")).to_contain_text("样本并发")
+    binding = page.get_by_role("dialog", name="配置详情").locator(".frozen-binding")
+    for value in ("周测", "v2", "提交时服务", "模型 A / GPQA", "rev-123", "清单 A", "0 个样本"):
+        expect(binding).to_contain_text(value)
+    page.get_by_role("button", name="关闭配置详情").click()
+    page.evaluate("window.detail.state='completed'")
+    expect(panel.locator(".quality-summary")).to_contain_text("已归档", timeout=10000)
+    page.set_viewport_size({"width":390,"height":844})
+    assert panel.evaluate("e=>e.scrollWidth <= e.clientWidth + 1")
+    cases.get_by_role("button", name="查看回复").click()
+    expect(detail).to_contain_text("已归档")
+    detail.get_by_role("button", name="关闭回复明细").click()
+    cases.get_by_role("button", name="清除筛选").click()
+    expect(detail).to_have_count(0)
+    first = cases.get_by_role("row").filter(has_text="第 1 次")
+    first.get_by_role("button", name="查看回复").click()
+    expect(detail).to_contain_text("case-1 · 第 1 次尝试")
+    assert page.evaluate("window.replyQuery.attempt_no") == "1"
+    assert page.evaluate("window.replyQuery.metric") == "all"
+    page.keyboard.press("Escape")
+    panel.get_by_label("统计口径").select_option("latest")
+    expect(cases.get_by_role("row").filter(has_text="第 2 次")).to_be_visible()
+
+
 def test_host_output_paths_survive_cleanup_and_distinguish_jobs(browser_page):
     page, url, _ = browser_page
     page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=url)

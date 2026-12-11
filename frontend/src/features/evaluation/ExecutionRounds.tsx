@@ -1,3 +1,4 @@
+import { RoundConfig } from "./AnswerQuality";
 import { useEffect, useState } from "react";
 import { apiGet } from "../../shared/api";
 import { executionStatus } from "../../shared/status";
@@ -24,7 +25,7 @@ const states: Record<string, string> = {
   unresolved: "待核对", submitting: "提交中", aggregating: "汇总与清理",
 };
 
-export function ExecutionRounds({ runId, state, selectJob }: { runId: string; state: string; selectJob: (id: string) => void }) {
+export function ExecutionRounds({ runId, state, selectJob, scopes }: { scopes: Record<string,string | null>; runId: string; state: string; selectJob: (id: string) => void }) {
   const [rounds, setRounds] = useState<Round[] | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -57,6 +58,7 @@ export function ExecutionRounds({ runId, state, selectJob }: { runId: string; st
         {shard.summary?.cleanup_pending && " · 等待远端确认资源清理"}
         <button type="button" onClick={() => selectJob(shard.id)}>查看分片日志</button>
       </li>)}</ul>}
+      <RoundConfig scopes={scopes} base={"/evaluation-tasks/"+encodeURIComponent(runId)} number={round.number}/>
       {round.report_id && <a className="link round-report-link" href={`#report/${round.report_id}`}>查看本轮报告</a>}
     </li>)}</ol>
   </section>;

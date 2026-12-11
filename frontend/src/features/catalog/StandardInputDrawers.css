@@ -91,3 +91,46 @@
   .input-editor .input-fields { grid-template-columns: minmax(0, 1fr); }
   .input-editor footer button { width: 100%; }
 }
+
+.registered-versions table { table-layout: fixed; }
+.registered-versions col:nth-child(1) { width: 21%; }
+.registered-versions col:nth-child(2) { width: 19%; }
+.registered-versions col:nth-child(3) { width: 18%; }
+.registered-versions col:last-child { width: 158px; }
+.registered-versions th, .registered-versions td { padding: 9px 12px; line-height: 1.45; }
+.registered-versions th:last-child { text-align: end; }
+.registered-versions .version-model { font-weight: 600; }
+.registered-versions td small { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+.registered-versions .version-status small { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.registered-versions code { font: 12px/1.4 ui-monospace, Consolas, monospace; }
+.standard-source-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
+.standard-source-actions .link { padding: 4px 0; color: var(--primary); white-space: nowrap; }
+.standard-source-actions .link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+@container (max-width: 730px) {
+  .registered-versions table, .registered-versions tbody { display: block; }
+  .registered-versions colgroup { display: none; }
+  .registered-versions thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .registered-versions tbody { border-top: 1px solid var(--border); }
+  .registered-versions tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 14px;
+    padding: 14px 4px;
+    border-bottom: 1px solid var(--border);
+  }
+  .registered-versions tbody td { padding: 0; border: 0; }
+  .registered-versions .version-model { grid-column: 1 / -1; font-size: 15px; }
+  .registered-versions td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
+    margin-bottom: 2px;
+  }
+  .registered-versions .version-actions { align-self: end; }
+}
+@container (max-width: 460px) {
+  .registered-versions .version-status, .registered-versions .version-actions { grid-column: 1 / -1; }
+  .standard-source-actions { justify-content: flex-start; gap: 18px; }
+}

@@ -28,7 +28,9 @@ async def test_archived_compilation_cannot_be_preflighted_or_submitted():
     )
     session = SimpleNamespace(
         get=AsyncMock(
-            return_value=SimpleNamespace(base_url="https://example.com/v1", remote_model="model")
+            return_value=SimpleNamespace(
+                base_url="https://example.com/v1", remote_model="model", archived=False
+            )
         )
     )
     with pytest.raises(HTTPException) as error:
@@ -56,7 +58,9 @@ async def test_compilation_resource_binding_is_checked_before_tool_execution():
     session = SimpleNamespace(
         get=AsyncMock(
             side_effect=[
-                SimpleNamespace(base_url="https://example.com/v1", remote_model="model"),
+                SimpleNamespace(
+                    base_url="https://example.com/v1", remote_model="model", archived=False
+                ),
                 SimpleNamespace(payload={"runtime_config": {"resource_ids": [str(uuid.uuid4())]}}),
                 SimpleNamespace(id=body.tasks[0].manifest_id, dataset_version_id=uuid.uuid4()),
                 SimpleNamespace(asset_id=asset_id),

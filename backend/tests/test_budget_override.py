@@ -29,7 +29,7 @@ def test_budget_override_requires_explicit_boolean_and_frozen_ack(tmp_path):
 
 @pytest.mark.asyncio
 async def test_ignored_budget_freezes_ack_and_still_requires_preflight_and_locks(monkeypatch,tmp_path):
- target=SimpleNamespace(id=uuid.uuid4(),remote_model='deepseek-flash',base_url='https://api.deepseek.com/v1')
+ target=SimpleNamespace(id=uuid.uuid4(),service_name='Budget test',remote_model='deepseek-flash',base_url='https://api.deepseek.com/v1')
  body=PlanInput(target_id=target.id,resource_id=uuid.uuid4(),resource_kind='customer_ssh',ignore_budget=True,tasks=[{'task_id':'GPQA','dataset':'GPQA','compilation_id':uuid.uuid4(),'manifest_id':uuid.uuid4()}])
  task={**body.tasks[0].model_dump(mode='json'),'concurrency':1,'subset_scope':'lite','manifest_sha256':'0'*64,'samples':[{'sample_id':'gpqa_diamond:0'}],'tool':{'revision':'a'*40},'compilation':{'config':{'tool':'ais_bench','subcommand':'llm_accuracy','params':{'max_num_workers':1,'max_out_len':64}},'locked_fields':{'params.max_out_len':64}}}
  task['execution_template']={'family':'aisbench','revision':'a'*40,'image_id':'sha256:'+'1'*64}

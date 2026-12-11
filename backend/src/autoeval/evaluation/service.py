@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from autoeval.catalog.datasets import read_manifest
+from autoeval.evaluation.configuration_review import configuration_review
 from autoeval.evaluation.inputs import manifest_dataset_matches as manifest_dataset_matches
 from autoeval.evaluation.inputs import resolve_inputs as resolve_inputs
 from autoeval.evaluation.inputs import selection_identity as selection_identity
@@ -214,6 +215,7 @@ async def evaluation_run_detail(sessions, settings, run_id):
                 if row.cancel_requested_at
                 else None,
                 "run_mode": row.run_mode,
+                "configuration_review": await configuration_review(session, snapshot) if snapshot else None,
                 "snapshot": {
                     "sha256": snapshot.sha256,
                     **{

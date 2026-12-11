@@ -1054,6 +1054,10 @@ def execute(folder, spec):
                 [str(compatibility), str(Path(__file__).parent), environment.get("PYTHONPATH", "")]
             )
         )
+        if __package__:
+            from autoeval_runtime.answer_quality import live_trials, reply
+        else:
+            from answer_quality import live_trials, reply
         from native_predictions import collect, online_badcase_enabled, selected
 
         badcase_enabled = online_badcase_enabled(spec["tool"], config)
@@ -1078,6 +1082,11 @@ def execute(folder, spec):
                 if contract:
                     try:
                         found = selected(collect(output, contract), contract)
+                        value["answer_observations"] = [
+                            {"sample": contract["sample_ids"][key], "attempt": 1,
+                             "replies": [reply(row, row.get("success") is True)]}
+                            for key, (row, _) in found.items()
+                        ]
                         if badcase_enabled:
                             value["online_badcase"] = summarize_online_badcase(found, contract)
                         value.update(
@@ -1092,6 +1101,13 @@ def execute(folder, spec):
                             value["tool_exit_code"] = proc.returncode
                     except (OSError, ValueError, UnicodeError):
                         value["collection_error"] = "native_prediction_observation_failed"
+                if spec.get("harbor_dispatch_contract"):
+                    try:
+                        value["answer_observations"] = live_trials(
+                            output, folder / "sample-dispatch", spec["harbor_dispatch_contract"]
+                        )
+                    except (OSError, ValueError):
+                        value["collection_error"] = "trajectory_observation_failed"
                 temporary = folder / "progress.tmp"
                 temporary.write_text(json.dumps(value))
                 temporary.replace(folder / "progress.json")
@@ -1111,6 +1127,24 @@ def execute(folder, spec):
             diagnostic = diagnostic.replace(key, "[REDACTED]")
         result, size = read_unified_result(output, key)
         restore_accuracy_indices(result, contract)
+        if spec.get("harbor_dispatch_contract"):
+            # A diagnostic read cannot invalidate a completed tool result.
+            try:
+                observations = live_trials(output, folder / "sample-dispatch", spec["harbor_dispatch_contract"])
+            except (OSError, ValueError):
+                observations = []
+            trials = {g["trial"]: g["replies"] for g in observations}
+            for case in result.get("cases", []):
+                trial = case.get("trial_name") or case.get("trial_dir")
+                if trial in trials:
+                    case["observed_replies"] = trials[trial]
+        elif contract:
+            native = selected(collect(output, contract), contract)
+            for case in result.get("cases", []):
+                match = native.get(str(case.get("case_id")))
+                if match:
+                    row = match[0]
+                    case["observed_replies"] = [reply({**case, **row}, row.get("success") is True)]
         collection_errors = []
         if config.get("subcommand") == "harbor_agent":
             try:

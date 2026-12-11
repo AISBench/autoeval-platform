@@ -326,7 +326,7 @@ async def test_submission_requires_matching_detector_preflight(monkeypatch):
         add=Mock(),
         get=AsyncMock(
             return_value=SimpleNamespace(
-                id=body.target_id, remote_model="fixture", base_url="https://fixture.invalid/v1"
+                id=body.target_id, service_name="Fixture", remote_model="fixture", base_url="https://fixture.invalid/v1"
             )
         ),
     )

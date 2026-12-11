@@ -63,6 +63,40 @@ async def resolve_profile(session, dataset, manifest_id, compilation_id):
     )
 
 
+async def resolve_version_profile(session, compilation, dataset, manifest, settings):
+    """Validate the original version binding instead of searching interchangeable rules."""
+    from autoeval.catalog.models import ConfigDatasetBinding, TestConfigItem, TestConfigVersion
+
+    pin = compilation.payload["custom_version"]
+    row = (
+        await session.execute(
+            select(TestConfigVersion, ConfigDatasetBinding, EvaluationProfile)
+            .join(TestConfigItem, TestConfigItem.config_version_id == TestConfigVersion.id)
+            .join(ConfigDatasetBinding, ConfigDatasetBinding.config_item_id == TestConfigItem.id)
+            .join(EvaluationProfile, EvaluationProfile.id == ConfigDatasetBinding.profile_id)
+            .where(
+                TestConfigItem.id == uuid.UUID(pin["item_id"]),
+                TestConfigItem.dataset_key == dataset,
+                TestConfigItem.standard_input_id == compilation.input_id,
+            )
+        )
+    ).first()
+    if row:
+        version, binding, profile = row
+        if (
+            str(version.id) == pin["id"]
+            and version.content_hash == pin["content_hash"]
+            and version.model_asset_id == compilation.model_id
+            and binding.manifest_id == manifest.id
+            and manifest.sha256 == pin["manifest_sha256"]
+            and str(profile.id) == pin["profile_id"]
+            and profile.sha256 == pin["profile_sha256"]
+            and profile.full_manifest_id not in settings.archived_manifest_ids
+        ):
+            return profile
+    raise HTTPException(409, "清单或执行规则与自定义版本不一致")
+
+
 def profile_data(row):
     return {
         "id": str(row.id),
@@ -142,7 +176,12 @@ async def register_profile(body: ProfileInput, request: Request):
 
 @router.get("")
 async def list_profiles(
-    request: Request, offset: int = 0, limit: int = 50, include_test: bool = False
+    request: Request,
+    offset: int = 0,
+    limit: int = 50,
+    include_test: bool = False,
+    standard_input_id: uuid.UUID | None = None,
+    model_asset_id: uuid.UUID | None = None,
 ):
     if offset < 0 or not 1 <= limit <= 200:
         raise HTTPException(422, "Invalid pagination")
@@ -157,6 +196,19 @@ async def list_profiles(
                         else ~EvaluationProfile.profile_key.op("~")(
                             "^(fixture-|browser-|model-browser-|navigation-|pipeline-|TEST-)"
                         )
+                    )
+                    .where(
+                        (
+                            EvaluationProfile.compilation_id.is_(None)
+                            | EvaluationProfile.compilation_id.in_(
+                                select(StandardInputCompilation.id).where(
+                                    StandardInputCompilation.input_id == standard_input_id,
+                                    StandardInputCompilation.model_id == model_asset_id,
+                                )
+                            )
+                        )
+                        if standard_input_id and model_asset_id
+                        else True
                     )
                     .order_by(EvaluationProfile.created_at.desc(), EvaluationProfile.id.desc())
                     .offset(offset)

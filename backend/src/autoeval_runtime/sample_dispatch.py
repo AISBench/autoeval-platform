@@ -22,6 +22,12 @@ def is_task_process(tool_root, kind, argv=None):
 
 
 def install_harbor(trial, journal, aliases):
+    if __package__:
+        from .trial_replies import current_trial, install_callback
+    else:
+        from trial_replies import current_trial, install_callback
+
+    install_callback(Path(journal))
     original = trial.run
     journal = Path(journal)
     journal.mkdir(mode=0o700, exist_ok=True)
@@ -45,7 +51,11 @@ def install_harbor(trial, journal, aliases):
             os.fsync(directory)
         finally:
             os.close(directory)
-        return await original(self, *args, **kwargs)
+        token = current_trial.set(trial_name)
+        try:
+            return await original(self, *args, **kwargs)
+        finally:
+            current_trial.reset(token)
 
     trial.run = observe
     (journal / "instrumented").touch(mode=0o600, exist_ok=True)

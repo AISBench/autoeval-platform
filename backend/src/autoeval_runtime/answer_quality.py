@@ -1,0 +1,164 @@
+"""Small, content-free observations shared by the executor and archive reader."""
+
+import json
+
+
+def measured(*values):
+    return next((v for v in values if type(v) is int and v >= 0), None)
+
+
+def reply(row, success=True):
+    usage = row.get("usage") or row.get("metrics") or {}
+    usage = usage if isinstance(usage, dict) else {}
+    reason = row.get("finish_reason")
+    if not reason and isinstance(row.get("extra"), dict):
+        reason = row["extra"].get("finish_reason")
+    details = row.get("extra_details") or row.get("extra_details_data")
+    if not reason and isinstance(details, dict):
+        reason = details.get("finish_reason")
+    allowed = {
+        "length",
+        "max_tokens",
+        "max_output_tokens",
+        "stop",
+        "end_turn",
+        "tool_calls",
+        "tool_use",
+        "function_call",
+        "content_filter",
+        "stop_sequence",
+    }
+    reason = reason if isinstance(reason, str) and reason in allowed else None
+    content = row.get("prediction", row.get("response", row.get("message")))
+    tool = bool(row.get("tool_calls")) or reason in {"tool_calls", "tool_use", "function_call"}
+    failure = str(row.get("error_code") or row.get("exception_type") or "").lower()
+    failure_kind = "timeout" if "timeout" in failure or "timed_out" in failure else "error"
+    return {
+        "tokens": measured(
+            row.get("output_tokens"),
+            usage.get("completion_tokens"),
+            usage.get("output_tokens"),
+            row.get("output_token_len"),
+        ),
+        "reason": reason,
+        "truncated": reason in {"length", "max_tokens", "max_output_tokens"} if reason else None,
+        "empty": not content.strip() if success and not tool and isinstance(content, str) else None,
+        "kind": failure_kind if not success else "tool" if tool else "answer",
+    }
+
+
+def trajectory_replies(document):
+    if not isinstance(document, dict):
+        return []
+    result = []
+    for step in document.get("steps") or []:
+        if isinstance(step, dict) and step.get("source") == "agent":
+            result.append({**reply(step), "observed_at": step.get("timestamp")})
+    return result
+
+
+def archived_replies(case, agent):
+    observed = case.get("observed_replies")
+    if isinstance(observed, list) and observed:
+        clean = []
+        for item in observed:
+            if not isinstance(item, dict):
+                continue
+            base = reply({"finish_reason": item.get("reason"), "output_tokens": item.get("tokens")})
+            base["empty"] = item.get("empty") if type(item.get("empty")) is bool else None
+            base["kind"] = (
+                item.get("kind") if item.get("kind") in ("tool", "error", "timeout", "answer") else "unknown"
+            )
+            if isinstance(item.get("observed_at"), str):
+                base["observed_at"] = item["observed_at"][:48]
+            clean.append(base)
+        if clean:
+            return clean
+    if not agent:
+        return [reply(case, case.get("status") == "success" or case.get("state") == "succeeded")]
+    files = (case.get("harbor_artifact") or {}).get("files") or {}
+    try:
+        return trajectory_replies(json.loads(files.get("agent/trajectory.json", "{}")))
+    except (TypeError, ValueError):
+        return []
+
+
+def live_trials(output, journal, contract):
+    """Accept only trials registered by this job's pinned Harbor dispatch hook."""
+    if not contract or not journal.is_dir():
+        return []
+    root = output.resolve()
+    trials = {}
+    for marker in journal.iterdir():
+        if marker.is_symlink() or not marker.is_file() or marker.stat().st_size > 4096:
+            continue
+        try:
+            intent = json.loads(marker.read_bytes())
+            sample = contract["sample_ids"][intent["tool_case_id"]]
+            trials[intent["trial_name"]] = (sample, marker.stat().st_mtime_ns)
+        except (ValueError, KeyError, TypeError, OSError):
+            continue
+    observations = []
+    attempt_numbers = {}
+    counts = {}
+    for trial, (sample, _) in sorted(trials.items(), key=lambda pair: (pair[1][1], pair[0])):
+        counts[sample] = counts.get(sample, 0) + 1
+        attempt_numbers[trial] = counts[sample]
+    for path in root.rglob("agent/trajectory.json"):
+        trial = path.parent.parent.name
+        if trial not in trials or not path.resolve().is_relative_to(root):
+            continue
+        try:
+            if path.is_symlink() or path.stat().st_size > 8 * 1024 * 1024:
+                continue
+            replies = trajectory_replies(json.loads(path.read_bytes()))
+        except (OSError, ValueError):
+            continue
+        if replies:
+            observations.append(
+                {
+                    "sample": trials[trial][0],
+                    "trial": trial,
+                    "attempt": attempt_numbers[trial],
+                    "replies": replies,
+                }
+            )
+    callbacks = {}
+    directory = journal.parent / "reply-observations"
+    if directory.is_dir():
+        for path in directory.iterdir():
+            if path.is_symlink() or len(path.name) != 64 or path.stat().st_size > 4096:
+                continue
+            try:
+                event = json.loads(path.read_bytes())
+                trial = event["trial"]
+                if trial in trials:
+                    callbacks.setdefault(trial, []).append(
+                        (event["reply"]["observed_at"], path.name, event["reply"])
+                    )
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+    by_trial = {g["trial"]: g for g in observations}
+    for trial, events in callbacks.items():
+        replies = [row for _, _, row in sorted(events)]
+        # A trajectory can also include calls outside the instrumented client.
+        if len(replies) >= len(by_trial.get(trial, {}).get("replies", [])):
+            by_trial[trial] = {
+                "sample": trials[trial][0],
+                "trial": trial,
+                "attempt": attempt_numbers[trial],
+                "replies": replies,
+            }
+    return list(by_trial.values())
+
+
+def agent_output_total(case):
+    files = (case.get("harbor_artifact") or {}).get("files") or {}
+    if "result.json" in files:
+        try:
+            native = json.loads(files["result.json"])
+            if "agent_result" in native:
+                return measured((native["agent_result"] or {}).get("n_output_tokens"))
+        except (ValueError, TypeError, AttributeError):
+            return None
+    return measured(case.get("output_tokens"))

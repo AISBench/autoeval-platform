@@ -182,7 +182,33 @@ def test_browser_save_and_reload():
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(os.environ["AE_BROWSER_URL"] + "/#config")
+            api = os.environ["AE_BROWSER_URL"] + "/api/autoeval/v1"
+
+            def rows(path, **query):
+                result = page.request.get(api + path, params=query)
+                assert result.ok, result.text()
+                return result.json()["data"]
+
+            def gpqa_binding():
+                for model in rows("/models", limit=200):
+                    for source in rows("/test-configs/standard-options", model_asset_id=model["id"]):
+                        if source["benchmark"] != "GPQA_Diamond":
+                            continue
+                        rules = rows(
+                            "/profiles", standard_input_id=source["id"], model_asset_id=model["id"]
+                        )
+                        for rule in rules:
+                            if rule["dataset_name"] == "GPQA" and rule["lite_manifest_id"]:
+                                return model["id"], source["id"], rule["id"]
+                pytest.skip("Requires a registered GPQA standard and Lite rule for a model")
+
+            model, source, rule = gpqa_binding()
+            page.get_by_role("tab", name="自定义配置", exact=True).click()
             page.get_by_role("button", name="新建配置", exact=True).click()
+            page.locator(".custom-parameter-panel .adapter-fields select").first.select_option("Lite")
+            page.get_by_label("配置所属模型", exact=True).select_option(model)
+            page.get_by_label("GPQA 标准输入", exact=True).select_option(source)
+            page.get_by_label("GPQA 执行规则与样本清单", exact=True).select_option(rule)
             page.get_by_placeholder("例如：多模态验证-第三版").fill(label)
             with page.expect_response(
                 lambda response: (

@@ -7,8 +7,17 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field
 from sqlalchemy import select
 
-from autoeval.catalog.registry import Asset, AssetVersion
-from autoeval.catalog.standard_compilation import BENCHMARKS, compile_config
+from autoeval.catalog.custom_parameters import apply_custom_parameters
+from autoeval.catalog.models import (
+    Asset,
+    AssetVersion,
+    ConfigDatasetBinding,
+    DatasetManifest,
+    EvaluationProfile,
+    TestConfigItem,
+    TestConfigVersion,
+)
+from autoeval.catalog.standard_compilation import BENCHMARKS, compile_config, read_repository_config
 from autoeval.catalog.standard_inputs import (
     STANDARD_REPO,
     CompilationDisplayName,
@@ -45,12 +54,16 @@ class ConfiguredDataset(Strict):
     blocking_reasons: list[str] = Field(default_factory=list)
 
 
-def matching_inputs(rows, model, target):
+def model_names(identity):
     aliases = {"deepseek-flash": "deepseek-v4.1-flash-1017"}
+    name = identity.strip().casefold()
+    tail = name.rsplit("/", 1)[-1]
+    return {name, tail, aliases.get(tail, tail)}
+
+
+def matching_inputs(rows, model, target):
     for identity in (model.asset_key, model.name, target.remote_model):
-        name = identity.strip().casefold()
-        tail = name.rsplit("/", 1)[-1]
-        names = {name, tail, aliases.get(tail, tail)}
+        names = model_names(identity)
         matches = [row for row in rows if row[1].casefold() in names]
         if matches:
             return [row[0] for row in matches]
@@ -90,7 +103,9 @@ async def configure_selection(body: ConfigureSelection, request: Request):
         for dataset in sorted(set(body.datasets)):
             item = ConfiguredDataset(dataset=dataset)
             selections[dataset] = item
-            inputs = [row for row in matches if BENCHMARKS.get(row.benchmark, (None,))[0] == dataset]
+            inputs = [
+                row for row in matches if BENCHMARKS.get(row.benchmark, (None,))[0] == dataset
+            ]
             if len(inputs) != 1:
                 item.blocking_reasons = [
                     "所选标准版本没有该模型的数据集配置"
@@ -136,3 +151,115 @@ async def configure_selection(body: ConfigureSelection, request: Request):
                 )
             )
         return envelope([selections[d] for d in dict.fromkeys(body.datasets)], request)
+
+
+class ResolveVersion(Strict):
+    config_version_id: uuid.UUID
+    target_id: uuid.UUID
+    resource_ids: list[uuid.UUID] = Field(default_factory=list, max_length=16)
+
+
+class ResolvedDataset(ConfiguredDataset):
+    version_id: uuid.UUID
+    manifest_id: uuid.UUID
+    manifest_name: str
+    sample_count: int
+    scope: str
+    parameters: dict
+
+
+@router.post("/resolve-custom-config", response_model=Envelope[list[ResolvedDataset]])
+async def resolve_custom_config(body: ResolveVersion, request: Request):
+    async with request.app.state.sessions() as session, session.begin():
+        version = await session.get(TestConfigVersion, body.config_version_id)
+        if not version or version.kind != "custom":
+            raise HTTPException(404, "自定义配置版本不存在")
+        if not version.model_asset_id:
+            raise HTTPException(422, "历史版本缺少执行绑定，请补全并另存新版本")
+        target = await current_target(session, body.target_id)
+        model_version = await session.get(AssetVersion, target.model_version_id) if target else None
+        if not model_version or target.archived or model_version.asset_id != version.model_asset_id:
+            raise HTTPException(422, "请选择此配置所属模型的可用服务")
+        registered = await registered_resources(session, body.resource_ids)
+        rows = (
+            await session.execute(
+                select(
+                    TestConfigItem,
+                    StandardInputVersion,
+                    ConfigDatasetBinding,
+                    EvaluationProfile,
+                    DatasetManifest,
+                )
+                .join(
+                    StandardInputVersion,
+                    TestConfigItem.standard_input_id == StandardInputVersion.id,
+                )
+                .join(
+                    ConfigDatasetBinding, ConfigDatasetBinding.config_item_id == TestConfigItem.id
+                )
+                .join(EvaluationProfile, EvaluationProfile.id == ConfigDatasetBinding.profile_id)
+                .join(DatasetManifest, DatasetManifest.id == ConfigDatasetBinding.manifest_id)
+                .where(TestConfigItem.config_version_id == version.id)
+                .order_by(StandardInputVersion.id)
+            )
+        ).all()
+        result = []
+        for item, source, binding, profile, manifest in rows:
+            row = ResolvedDataset(
+                dataset=item.dataset_key,
+                version_id=version.id,
+                display_name=f"{version.display_name} · {version.version_label}",
+                manifest_id=manifest.id,
+                manifest_name=manifest.manifest_key,
+                scope=manifest.scope,
+                sample_count=manifest.sample_count,
+                parameters={k: v for k, v in item.parameter_values.items() if k != "adapter_input"},
+            )
+            result.append(row)
+            if {manifest.id, profile.full_manifest_id} & set(
+                request.app.state.settings.archived_manifest_ids
+            ):
+                row.blocking_reasons = ["样本清单已归档，请另存使用可用清单的版本"]
+                continue
+            candidate = CompileInput(
+                model_id=version.model_asset_id,
+                target_id=body.target_id,
+                resource_ids=body.resource_ids,
+            )
+            try:
+                candidate = await resolve_environment(
+                    session, source, candidate, request, registered, automatic=True
+                )
+                compiled = compile_config(source.payload, candidate, target)
+                if compiled["blocking_reasons"]:
+                    row.blocking_reasons = compiled["blocking_reasons"]
+                    continue
+                standard_values = apply_custom_parameters(
+                    compiled,
+                    read_repository_config(source.payload["files"]["standard_config.json"]),
+                    item.parameter_values,
+                )
+                compiled["custom_version"] = {
+                    "id": str(version.id),
+                    "name": version.display_name,
+                    "version_label": version.version_label,
+                    "content_hash": version.content_hash,
+                    "model_asset_id": str(version.model_asset_id),
+                    "item_id": str(item.id),
+                    "standard_input_id": str(source.id),
+                    "revision": source.revision,
+                    "manifest_id": str(binding.manifest_id),
+                    "manifest_sha256": manifest.sha256,
+                    "profile_id": str(profile.id),
+                    "profile_sha256": profile.sha256,
+                    "standard_values": standard_values,
+                }
+                compiled["runtime_config"]["manifest_ids"] = [str(manifest.id)]
+                saved = await save_compilation(session, source, candidate, compiled, None)
+                if saved.id in request.app.state.settings.archived_compilation_ids:
+                    row.blocking_reasons = ["执行快照已归档"]
+                else:
+                    row.compilation_id = saved.id
+            except ValueError as exc:
+                row.blocking_reasons = [str(exc)]
+        return envelope(result, request)

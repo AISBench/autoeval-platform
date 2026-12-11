@@ -23,6 +23,14 @@ export function useRepositoryTags(enabled = true) {
   }, [enabled]);
   return catalog;
 }
+function githubSourceUrl(revision: string, path?: string) {
+  const repo = "https://github.com/SJTUyh/AutoEval-Standard";
+  const commit = encodeURIComponent(revision);
+  return path
+    ? `${repo}/blob/${commit}/${path.split("/").map(encodeURIComponent).join("/")}`
+    : `${repo}/commit/${commit}`;
+}
+
 function tagLabel(catalog: TagCatalog, revision: string) {
   const matched = catalog.tags.filter((tag) => tag.revision === revision).map((tag) => tag.name);
   return matched.length ? matched.join("、") : catalog.status === "available" ? "无对应 Tag" : catalog.status === "loading" ? "Tag 查询中…" : "Tag 信息暂不可用";
@@ -311,7 +319,7 @@ function InputDetail({ entry, revision, preferredTargetId, onSaved }: { entry: I
     <ManagementDrawer title="补全启动参数与模型映射"><CompileForm entry={detail} preferredTargetId={preferredTargetId} onSaved={onSaved} /></ManagementDrawer></header>
     <section className="input-parameters"><div className="spread"><h3>{detail.benchmark}</h3><small>标准参数 · 只读</small></div><AdapterFields value={config} readonly /></section>
     <details><summary>来源与校验信息</summary><p>提交：{detail.revision}</p><p>内容 SHA-256：{detail.sha256}</p><p>平台映射：{detail.mapping?.dataset || "未提供映射"} / {detail.mapping?.variant || "—"}</p></details>
-    {Object.entries(detail.files || {}).map(([name, file]) => <details key={name}><summary>{name}{name === "baseline.json" ? "（来源附件，未设为正式基线）" : ""}</summary><a href={`https://github.com/SJTUyh/AutoEval-Standard/blob/${detail.revision}/${file.path}`} target="_blank" rel="noreferrer">查看来源文件</a><small>SHA-256：{file.sha256}</small><pre className="snapshot">{file.raw}</pre></details>)}
+    {Object.entries(detail.files || {}).map(([name, file]) => <details key={name}><summary>{name}{name === "baseline.json" ? "（来源附件，未设为正式基线）" : ""}</summary><a href={githubSourceUrl(detail.revision, file.path)} target="_blank" rel="noreferrer">查看来源文件</a><small>SHA-256：{file.sha256}</small><pre className="snapshot">{file.raw}</pre></details>)}
 
     {message && <p role="alert">{message}</p>}
     <details><summary>历史编译快照（最近 20 条）</summary>{detail.compilations?.length ? detail.compilations.map((item) => <div key={item.sha256}><p>{item.template_version} · {item.input_ready ? "输入齐备" : "待补全"} · {item.model_id || "未映射模型"}</p><pre className="snapshot">{JSON.stringify(item, (key, value) => key === "approval_status" || key === "approved_by" ? undefined : value, 2)}</pre></div>) : <p>暂无编译记录。</p>}</details>
@@ -493,6 +501,42 @@ export function StandardInputs({ target, datasets = [] }: { target?: PlanningTar
       <label>模型<select aria-label="筛选标准模型" value={modelFilter} onChange={e => { setModelChoice(e.target.value); setOffset(0); }}><option value="">全部模型</option>{modelOptions.map(m => <option key={m} value={m}>{m}</option>)}</select></label>
       <label>数据集<select aria-label="筛选标准数据集" value={datasetFilter} onChange={e => { setDatasetFilter(e.target.value); setOffset(0); }}><option value="">全部数据集</option>{benchmarks.length > 1 && <option value={selectedDatasets}>已选数据集 · {benchmarks.join("、")}</option>}{datasetOptions.map(d => <option key={d} value={d}>{d}</option>)}</select></label>
     </div>
-    <div className="table-wrap"><table><thead><tr><th>来源模型</th><th>基准 / 变体</th><th>版本 / 提交</th><th>状态</th><th>操作</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{row.source_model}</td><td>{row.benchmark}<small>平台内部映射：{row.mapping?.dataset || "未提供映射"} / {row.mapping?.variant || "—"}</small></td><td title={row.revision}>{tagLabel(tags, row.revision)}<small>{row.revision.slice(0, 12)}</small></td><td>{row.standard_config_status === "complete" ? "标准配置齐备" : row.startup_missing ? "使用平台启动模板" : "待核对标准配置"}<small>服务：{row.service_status === "bound" ? "已绑定" : "未绑定"}</small><small>{row.latest_compilation ? row.latest_compilation.input_ready ? "最近快照：输入齐备" : "最近快照：待补全" : "尚未保存快照"}</small></td><td><ManagementDrawer title="查看输入详情"><InputDetail entry={row} revision={revision} preferredTargetId={row.source_model === consoleModel ? target?.id : undefined} onSaved={() => setRevision(v => v + 1)} /></ManagementDrawer></td></tr>)}</tbody></table></div>{!rows.length && <div className="library-empty"><Archive size={24} aria-hidden="true" /><span>暂无标准仓输入版本</span></div>}<OffsetPagination label="标准输入" offset={offset} nextOffset={next} onChange={setOffset} disabled={busy} />
+    <div className="table-wrap registered-versions">
+      <table aria-label="已登记标准输入版本">
+        <colgroup><col /><col /><col /><col /><col /></colgroup>
+        <thead><tr>
+          {["来源模型", "基准 / 变体", "版本 / 提交", "状态", "操作"].map(label =>
+            <th key={label} scope="col">{label}</th>)}
+        </tr></thead>
+        <tbody>{rows.map(row => (
+          <tr key={row.id}>
+            <td className="version-model">{row.source_model}</td>
+            <td data-label="基准 / 变体">
+              {row.benchmark}
+              <small title="平台内部映射">{row.mapping?.dataset || "未提供映射"} / {row.mapping?.variant || "—"}</small>
+            </td>
+            <td data-label="版本 / 提交">
+              {tagLabel(tags, row.revision)}
+              <small><code title={row.revision}>{row.revision.slice(0, 12)}</code></small>
+            </td>
+            <td className="version-status">
+              {row.standard_config_status === "complete" ? "标准配置齐备" : row.startup_missing ? "使用平台启动模板" : "待核对标准配置"}
+              <small>
+                <span>服务{row.service_status === "bound" ? "已绑定" : "未绑定"}</span>
+                <span>{row.latest_compilation ? row.latest_compilation.input_ready ? "最近快照：输入齐备" : "最近快照：待补全" : "尚未保存快照"}</span>
+              </small>
+            </td>
+            <td className="version-actions"><div className="standard-source-actions">
+              <ManagementDrawer title="查看输入详情">
+                <InputDetail entry={row} revision={revision} preferredTargetId={row.source_model === consoleModel ? target?.id : undefined} onSaved={() => setRevision(v => v + 1)} />
+              </ManagementDrawer>
+              <a className="link" href={githubSourceUrl(row.revision, row.files?.["standard_config.json"]?.path)}
+                target="_blank" rel="noreferrer" aria-label={`在 GitHub 查看 ${row.source_model} / ${row.benchmark}（新标签页）`}>GitHub ↗</a>
+            </div></td>
+          </tr>
+        ))}</tbody>
+      </table>
+    </div>
+    {!rows.length && <div className="library-empty"><Archive size={24} aria-hidden="true" /><span>暂无标准仓输入版本</span></div>}<OffsetPagination label="标准输入" offset={offset} nextOffset={next} onChange={setOffset} disabled={busy} />
   </section>;
 }

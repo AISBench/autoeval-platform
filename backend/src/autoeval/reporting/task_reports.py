@@ -37,6 +37,8 @@ def dataset_context(frozen, task):
     value = copy.deepcopy(frozen)
     params = task["compilation"]["config"]["params"]
     generation = params.get("generation_kwargs", params.get("sampling_args", {}))
+    if task["compilation"].get("custom_version") and task["compilation"]["config"]["subcommand"] == "harbor_agent":
+        generation = params.get("llm_kwargs", {})
     value.update(
         dataset_key=task["dataset"],
         samples=task["samples"],

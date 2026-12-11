@@ -6,6 +6,8 @@ import { MonitorSnapshots, RunProgress } from "./RunMonitor";
 import { SearchableSelect } from "../../shared/ui/SearchableSelect";
 import { CopyIdentifier } from "../../shared/ui/CopyIdentifier";
 import { SubmissionReview } from "./SubmissionReview";
+import type { Basis, Metric, ReplyFilter } from "./AnswerQuality";
+import { FullSnapshot } from "./AnswerQuality";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { ListPagination } from "../../shared/ui/ListPagination";
 import { useEffect, useRef, useState } from "react";
@@ -20,6 +22,7 @@ import { cleanupStatus, datasetStatus, executionStatus, taskStatus, validityLabe
 import type { Report } from "../reporting/ReportView";
 import { CaseHistory } from "../reporting/CaseHistory";
 import { FollowUpConfirmation, type CaseTarget } from "./FollowUpConfirmation";
+import { RunConfigurationReview } from "./RunConfigurationReview";
 import { ExecutionRounds } from "./ExecutionRounds";
 
 const terminal = (state: string) => isTerminal(state);
@@ -44,8 +47,18 @@ function TaskListStatus({ state, outcome }: Pick<Run, "state" | "outcome">) {
 }
 
 export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = false, debugEnabled = false }: { debugEnabled?: boolean; runId?: string; initialTarget?: string; allowSubmit?: boolean }) {
-  const [caseFilter, setCaseFilter] = useState<{ dataset: string; state: string }>();
+  const [basis, setBasis] = useState<Basis>("latest");
+  const [caseFilter, setCaseFilter] = useState<{ dataset: string; state: string; replies?: ReplyFilter }>();
   const caseSection = useRef<HTMLElement>(null);
+  function showReplies(dataset: string, metric: Metric) {
+    setDetailTab("运行概览");
+    setCaseFilter({ dataset, state: "", replies: {metric, basis} });
+  }
+  useEffect(() => {
+    if (!caseFilter?.replies) return;
+    caseSection.current?.focus({ preventScroll: true });
+    caseSection.current?.scrollIntoView({ block: "start" });
+  }, [caseFilter]);
   function showCases(dataset: string, state = "") {
     setCaseFilter({ dataset, state });
     caseSection.current?.focus({ preventScroll: true });
@@ -134,7 +147,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
   usePolling(
     async () => {
       try {
-        const row = await apiGet<RunDetail>(`/evaluation-tasks/${encodeURIComponent(runId)}`);
+        const row = await apiGet<RunDetail>(`/evaluation-tasks/${encodeURIComponent(runId)}?include_tool_parameters=false`);
         setDetail(row);
         setDetailError("");
       } catch {
@@ -143,7 +156,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
     },
     { enabled: Boolean(runId) && (!terminal(detail?.state || "") || Boolean(detail?.job_environments?.some(job => job.environment.state === "cleanup_pending") || detail?.datasets?.some(d => d.execution_environment?.state === "cleanup_pending"))), intervalMs: 2000 },
   );
-  useEffect(() => { setDetail(null); selectJob(""); setDetailError(""); setDetailTab("运行概览"); setCaseFilter(undefined); setReportEvidence(null); }, [runId]);
+  useEffect(() => { setDetail(null); selectJob(""); setDetailError(""); setDetailTab("运行概览"); setCaseFilter(undefined); setBasis("latest"); setReportEvidence(null); }, [runId]);
 
   const action = async (kind: "cancel" | "cleanup") => {
     setBusy(true);
@@ -300,12 +313,19 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
             {detailTabs.map(name => <button key={name} aria-pressed={activeTab === name}
               className={activeTab === name ? "active" : ""} onClick={() => setDetailTab(name)}>{name}</button>)}
           </div>
+          {(activeTab === "运行概览" || activeTab === "配置快照") && detail.configuration_review &&
+            <RunConfigurationReview key={detail.id} basis={basis} onBasis={value=>{
+              setBasis(value);
+              setCaseFilter(prev=>prev?.replies ? {...prev, replies:{...prev.replies, basis:value}} : prev);
+            }} onReplies={showReplies} review={detail.configuration_review} runId={detail.id} live={!terminal(detail.state)} />}
+          {activeTab === "运行概览" && !performanceTask && Boolean(detail.snapshot?.dataset_configurations?.length) &&
+            <button className="link" onClick={()=>setDetailTab("执行日志")}>查看执行轮次与本轮配置</button>}
           {detail.execution_unresolved && <p className="notice" role="alert">执行状态待查证，资源占用和已有记录已保留，请勿重复提交。</p>}
-          {activeTab === "配置快照" ? <section data-testid="run-snapshot"><h3>本次配置快照</h3>{performanceTask ? <div className="task-overview-stats">{workload}</div> : <><dl className="detail-properties"><div><dt>执行参数</dt><dd>{detail.snapshot?.parameters ? Object.entries(detail.snapshot.parameters).map(([key, value]) => `${({output:"回答长度", concurrency:"并发数", temperature:"随机性", top_p:"候选范围", scope:"范围"} as Record<string,string>)[key] || key}：${String(value)}`).join("；") : "暂无信息"}</dd></div><div><dt>样本清单</dt><dd>{detail.snapshot?.manifest_id || "暂无信息"}</dd></div><div><dt>工具版本</dt><dd>{String(detail.snapshot?.tool?.revision || "暂无信息")}</dd></div><div><dt>在线 badcase 检测</dt><dd>{detail.snapshot?.online_badcase ? "开启（仅打标，不中断生成）" : "未启用"}</dd></div></dl><p className="muted">本次提交时冻结，后续配置修改不会影响历史任务。</p><dl className="detail-properties"><div><dt>模型</dt><dd>{detail.snapshot?.remote_model || "—"}</dd></div><div><dt>样本数</dt><dd>{detail.snapshot?.sample_count ?? "—"}</dd></div><div><dt>配置版本</dt><dd>{detail.snapshot?.config_version_id || "—"}</dd></div></dl></>}<ManagementDrawer title="查看完整快照与校验值"><pre className="snapshot">{JSON.stringify(detail.snapshot, null, 2)}</pre></ManagementDrawer></section> : activeTab === "测评产物" ? (
+          {activeTab === "配置快照" ? <section data-testid="run-snapshot"><h3>本次配置快照</h3>{performanceTask ? <div className="task-overview-stats">{workload}</div> : <><dl className="detail-properties"><div><dt>执行参数</dt><dd>{detail.snapshot?.parameters ? Object.entries(detail.snapshot.parameters).map(([key, value]) => `${({output:"回答长度", concurrency:"并发数", temperature:"随机性", top_p:"候选范围", scope:"范围"} as Record<string,string>)[key] || key}：${String(value)}`).join("；") : "暂无信息"}</dd></div><div><dt>样本清单</dt><dd>{detail.snapshot?.manifest_id || "暂无信息"}</dd></div><div><dt>工具版本</dt><dd>{String(detail.snapshot?.tool?.revision || "暂无信息")}</dd></div><div><dt>在线 badcase 检测</dt><dd>{detail.snapshot?.online_badcase ? "开启（仅打标，不中断生成）" : "未启用"}</dd></div></dl><p className="muted">本次提交时冻结，后续配置修改不会影响历史任务。</p><dl className="detail-properties"><div><dt>模型</dt><dd>{detail.snapshot?.remote_model || "—"}</dd></div><div><dt>样本数</dt><dd>{detail.snapshot?.sample_count ?? "—"}</dd></div><div><dt>{detail.snapshot?.dataset_configurations?.length ? "执行配置标识" : "配置版本标识"}</dt><dd>{detail.snapshot?.config_version_id || "—"}</dd></div></dl></>}<FullSnapshot runId={detail.id}/></section> : activeTab === "测评产物" ? (
             jobOutput
           ) : activeTab === "执行日志" ? (
             <>
-            {(detail.follow_up_enabled || detail.job_retry_enabled) && <ExecutionRounds key={`rounds-${detail.id}`} runId={detail.id} state={detail.state} selectJob={showShardLog} />}
+            {(detail.follow_up_enabled || detail.job_retry_enabled || (!performanceTask && Boolean(detail.snapshot?.dataset_configurations?.length))) && <ExecutionRounds scopes={Object.fromEntries((detail.configuration_review?.datasets ?? []).map(row => [row.dataset, row.scope ?? null]))} key={`rounds-${detail.id}`} runId={detail.id} state={detail.state} selectJob={showShardLog} />}
             <div ref={logSection} tabIndex={-1}>{jobOutput}</div>
             <div className="detail-bottom-meta"><span data-testid="cleanup-state">资源清理：{cleanupStatus(detail.cleanup.state).label}</span>{["failed", "not_scheduled"].includes(detail.cleanup.state) && detail.report && <button disabled={busy} onClick={() => void action("cleanup")}>重试资源清理</button>}<ManagementDrawer title="任务标识与归档记录"><h3>状态记录</h3><ol>{detail.events?.map((event) => <li key={event.seq}>{time(event.created_at)} · {({ results_recovered: "结果恢复完成（未重跑）", accepted: "已接收", queued: "排队", preparing: "准备环境", running: "开始执行", aggregating: "汇总结果", completed: "执行完成", failed: "执行失败", cancelled: "取消确认", cancelling: "取消中", execution_unresolved: "结果待查证", execution_cleaned: "清理确认", execution_cleanup_pending: "等待清理" } as Record<string, string>)[event.type] || "状态变更"}</li>)}</ol><p>运行 ID：{detail.id}</p><CopyIdentifier value={detail.id} /><p>清理尝试：{detail.cleanup.attempt_count} 次</p><p data-testid="evaluation-validity">历史报告状态：{detail.report?.validity || "未归档"}</p><p>历史摘要不代表当前证据完整，成绩以报告核验结果为准。</p><pre className="snapshot" data-testid="evaluation-summary">{JSON.stringify(detail.report?.summary || {}, null, 2)}</pre></ManagementDrawer></div>
             </>
@@ -394,7 +414,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                   <ul>{ids.map(id => <li key={id}>{id}</li>)}</ul>
                 </section>;
               })}
-              <CaseHistory key={`${detail.id}:${terminal(detail.state)}`} initialRun={detail.id} taskView hasOutcome={Boolean(detail.outcome)} filterRequest={caseFilter} showPending={detail.follow_up_enabled && (detail.state === "failed" || detail.state === "cancelled")} datasets={detail.datasets?.map(d => d.dataset) ?? []}
+              <CaseHistory key={detail.id} initialRun={detail.id} taskView replyDetails={!performanceTask} onClearReplyFilter={() => setCaseFilter(undefined)} live={!terminal(detail.state)} hasOutcome={Boolean(detail.outcome)} filterRequest={caseFilter} showPending={detail.follow_up_enabled && (detail.state === "failed" || detail.state === "cancelled")} datasets={detail.datasets?.map(d => d.dataset) ?? []}
                 onBatchRetry={detail.follow_up_enabled && terminal(detail.state) ? cases => setFollowUp({ runId: detail.id, cases }) : undefined}
                 onRetry={detail.follow_up_enabled && terminal(detail.state) ? (dataset_key, sample_id) => setFollowUp({
                   runId: detail.id, target: { dataset_key, sample_id },

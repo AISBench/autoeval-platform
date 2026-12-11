@@ -19,7 +19,7 @@ from autoeval_runtime.native_predictions import supports_online_badcase
 
 async def target_data(session, target_id):
     target = await current_target(session, target_id)
-    if target is None:
+    if target is None or target.archived:
         raise HTTPException(404, "Target not found")
     return {"base_url": target.base_url, "model": target.remote_model, **version_pin(target)}
 
@@ -53,7 +53,7 @@ def configure_online_badcase(params, locks, parent, enabled):
 
 
 async def resolve_inputs(session, settings, body, *, preflight=False, preview=False):
-    from autoeval.catalog.profiles import resolve_profile
+    from autoeval.catalog.profiles import resolve_profile, resolve_version_profile
     from autoeval.catalog.registry import Asset, AssetVersion
 
     target = await target_data(session, body.target_id)
@@ -84,7 +84,11 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
         asset_row = await session.get(Asset, version.asset_id)
         if not manifest_dataset_matches(spec.dataset, asset_row.asset_key):
             raise HTTPException(422, "Manifest dataset identity mismatch")
-        profile = await resolve_profile(session, spec.dataset, manifest.id, spec.compilation_id)
+        custom = compilation.payload.get("custom_version")
+        if custom:
+            profile = await resolve_version_profile(session, compilation, spec.dataset, manifest, settings)
+        else:
+            profile = await resolve_profile(session, spec.dataset, manifest.id, spec.compilation_id)
         if not profile:
             raise HTTPException(422, "Versioned tool/scorer profile required for selected manifest")
         compiled = copy.deepcopy(compilation.payload)
@@ -230,6 +234,10 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
             else:
                 params["task_names"] = list(wanted)
         chosen = selected_samples(config, samples)
+        if custom and (len(chosen) != manifest.sample_count or (
+            manifest.scope == "lite" and {s["sample_id"] for s in chosen} != set(wanted)
+        )):
+            raise HTTPException(422, "工具实际选择的样本与版本固定清单不符")
         if config["subcommand"] == "llm_accuracy":
             # AISBench dataset slicing is authoritative; num_prompts is not consistently
             # honored across supported versions. Freeze the exact effective tool range.

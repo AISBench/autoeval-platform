@@ -6,11 +6,13 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import aliased
 
 from autoeval.catalog.models import (
+    Asset,
+    AssetVersion,
     ConfigDatasetBinding,
     DatasetManifest,
     EvaluationProfile,
@@ -60,6 +62,8 @@ class CreateConfig(BaseModel):
     version_label: str = Field(min_length=1, max_length=128)
     items: dict[str, Parameters] = Field(min_length=1, max_length=100)
     expected_version: int = Field(ge=0)
+    model_asset_id: uuid.UUID | None = None
+    standard_inputs: dict[str, uuid.UUID] = Field(default_factory=dict, max_length=4)
     profile_bindings: dict[str, uuid.UUID] = Field(default_factory=dict, max_length=100)
 
 
@@ -105,12 +109,15 @@ class ConfigListItem(BaseModel):
     created_by_name: str
     created_at: str
     updated_at: str
+    model_key: str | None = None
     source_url: str | None
     source_revision: str | None
     source_sha256: str | None
     approved_by: str | None
     approval_status: str
     items: dict[str, dict]
+    model_asset_id: uuid.UUID | None = None
+    standard_inputs: dict[str, uuid.UUID] = Field(default_factory=dict)
     profile_bindings: dict[str, str]
 
 
@@ -209,6 +216,8 @@ async def list_configs(
     offset: int = 0,
     limit: int = 100,
     config_id: uuid.UUID | None = None,
+    model_asset_id: uuid.UUID | None = None,
+    config_key: str | None = None,
     include_test: bool = False,
     mine: bool = False,
     principal: Principal = USER_GUARD,
@@ -237,6 +246,12 @@ async def list_configs(
                     )
                     .where(TestConfigVersion.id == config_id if config_id else True)
                     .where(
+                        TestConfigVersion.model_asset_id == model_asset_id
+                        if model_asset_id
+                        else True
+                    )
+                    .where(TestConfigVersion.config_key == config_key if config_key else True)
+                    .where(
                         owner_condition(TestConfigVersion.created_by, principal) if mine else True
                     )
                     .order_by(TestConfigVersion.created_at.desc(), TestConfigVersion.id.desc())
@@ -255,9 +270,22 @@ async def list_configs(
                 if ids
                 else []
             )
+            model_ids = {v.model_asset_id for v, _ in versions if v.model_asset_id}
+            model_keys = (
+                dict(
+                    (
+                        await session.execute(
+                            select(Asset.id, Asset.asset_key).where(Asset.id.in_(model_ids))
+                        )
+                    ).all()
+                )
+                if model_ids
+                else {}
+            )
             data = [
                 {
                     "id": str(v.id),
+                    "model_key": model_keys.get(v.model_asset_id),
                     "config_key": v.config_key,
                     "display_name": v.display_name,
                     "version": v.version,
@@ -275,6 +303,12 @@ async def list_configs(
                     "source_sha256": v.source_sha256,
                     "approved_by": v.approved_by,
                     "approval_status": "not_required",
+                    "model_asset_id": v.model_asset_id,
+                    "standard_inputs": {
+                        i.dataset_key: i.standard_input_id
+                        for i in items
+                        if i.config_version_id == v.id and i.standard_input_id
+                    },
                     "items": {
                         i.dataset_key: i.parameter_values
                         for i in items
@@ -314,6 +348,130 @@ async def list_configs(
     }
 
 
+class StandardOption(BaseModel):
+    id: uuid.UUID
+    source_model: str
+    benchmark: str
+    revision: str
+
+
+def version_sources(model=None):
+    from autoeval.catalog.standard_inputs import (
+        STANDARD_REPO,
+        StandardInputCompilation,
+        StandardInputVersion,
+        directory_model_expression,
+    )
+    from autoeval.planning.standard_selection import model_names
+
+    name = directory_model_expression()
+    query = select(StandardInputVersion, name).where(
+        StandardInputVersion.repository == STANDARD_REPO
+    )
+    if model is not None:
+        names = model_names(model.asset_key) | model_names(model.name)
+        query = query.where(
+            or_(
+                func.lower(name).in_(names),
+                StandardInputVersion.id.in_(
+                    select(StandardInputCompilation.input_id).where(
+                        StandardInputCompilation.model_id == model.id
+                    )
+                ),
+            )
+        )
+    return query
+
+
+@router.get("/standard-options", response_model=PageEnvelope[StandardOption])
+async def standard_options(
+    request: Request,
+    model_asset_id: uuid.UUID | None = None,
+    offset: int = 0,
+    limit: int = 100,
+    principal: Principal = USER_GUARD,
+):
+    from autoeval.catalog.standard_inputs import StandardInputVersion, directory_model_expression
+
+    if offset < 0 or not 1 <= limit <= 200:
+        raise HTTPException(422, "Invalid pagination")
+    async with request.app.state.sessions() as session:
+        model = await session.get(Asset, model_asset_id) if model_asset_id else None
+        if model_asset_id and (not model or model.kind != "model"):
+            raise HTTPException(422, "模型不存在")
+        query = version_sources(model).with_only_columns(
+            StandardInputVersion.id,
+            directory_model_expression().label("source_model"),
+            StandardInputVersion.benchmark,
+            StandardInputVersion.revision,
+        )
+        rows = (
+            (
+                await session.execute(
+                    query.order_by(StandardInputVersion.created_at.desc(), StandardInputVersion.id)
+                    .offset(offset)
+                    .limit(limit + 1)
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return {
+            "data": rows[:limit],
+            "next_offset": offset + limit if len(rows) > limit else None,
+            "request_id": request.state.request_id,
+        }
+
+
+async def validate_runnable_item(session, request, body, dataset, params, profile, manifest):
+    from autoeval.catalog.custom_parameters import parameter_overlay
+    from autoeval.catalog.standard_compilation import BENCHMARKS, read_repository_config
+    from autoeval.catalog.standard_inputs import StandardInputCompilation, StandardInputVersion
+    from autoeval.evaluation.inputs import manifest_dataset_matches
+
+    model = await session.get(Asset, body.model_asset_id)
+    if not model or model.kind != "model":
+        raise HTTPException(422, "模型不存在")
+    source = await session.scalar(
+        version_sources(model).where(StandardInputVersion.id == body.standard_inputs[dataset])
+    )
+    if not source or BENCHMARKS.get(source.benchmark, (None,))[0] != dataset:
+        raise HTTPException(422, f"{dataset} 的标准输入与所选模型或数据集不匹配")
+    if profile.compilation_id:
+        parent = await session.get(StandardInputCompilation, profile.compilation_id)
+        if not parent or parent.input_id != source.id or parent.model_id != model.id:
+            raise HTTPException(422, f"{dataset} 的专用执行规则不属于该模型和标准版本")
+    full = await session.get(DatasetManifest, profile.full_manifest_id)
+    if (
+        not full
+        or not manifest
+        or full.scope != "full"
+        or (
+            manifest.id != full.id
+            and (
+                manifest.parent_id != full.id
+                or manifest.scope != "lite"
+                or manifest.dataset_version_id != full.dataset_version_id
+            )
+        )
+    ):
+        raise HTTPException(422, f"{dataset} 的样本清单或父清单不匹配")
+    asset = await session.scalar(
+        select(Asset).join(AssetVersion).where(AssetVersion.id == full.dataset_version_id)
+    )
+    if not asset or not manifest_dataset_matches(dataset, asset.asset_key):
+        raise HTTPException(422, f"{dataset} 与清单数据集不匹配")
+    if {manifest.id, full.id} & set(request.app.state.settings.archived_manifest_ids):
+        raise HTTPException(422, f"{dataset} 的清单已归档")
+    standard_file = source.payload.get("files", {}).get("standard_config.json")
+    if not standard_file:
+        raise HTTPException(422, "缺少标准参数原文")
+    try:
+        parameter_overlay(read_repository_config(standard_file), params)
+    except ValueError as exc:
+        raise HTTPException(422, f"{dataset} · {exc}") from exc
+
+
 @router.post("", status_code=201, response_model=Envelope[CreatedConfig])
 async def create_version(body: CreateConfig, request: Request, principal: Principal = USER_GUARD):
     # The first configuration API writes custom revisions only. Standard source
@@ -323,6 +481,12 @@ async def create_version(body: CreateConfig, request: Request, principal: Princi
         k not in {"GPQA", "GPQA_Diamond", "MMMU-Pro", "DeepSWE", "AutomationBench"} for k in values
     ):
         raise HTTPException(422, "Unknown dataset")
+    if (body.model_asset_id or body.standard_inputs) and (
+        not body.model_asset_id
+        or values.keys() != body.standard_inputs.keys()
+        or values.keys() != body.profile_bindings.keys()
+    ):
+        raise HTTPException(422, "请选择模型，并为每个数据集绑定标准输入和执行规则")
     if body.profile_bindings and body.profile_bindings.keys() != values.keys():
         raise HTTPException(422, "Profile bindings must cover every configured dataset")
     digest = hashlib.sha256(
@@ -343,6 +507,10 @@ async def create_version(body: CreateConfig, request: Request, principal: Princi
                 if manifest_id is None:
                     raise HTTPException(422, "Lite manifest is not configured")
                 manifest = await session.get(DatasetManifest, manifest_id)
+                if body.model_asset_id:
+                    await validate_runnable_item(
+                        session, request, body, dataset, values[dataset], profile, manifest
+                    )
                 bindings[dataset] = {
                     "profile_id": str(profile.id),
                     "profile_sha256": profile.sha256,
@@ -352,7 +520,20 @@ async def create_version(body: CreateConfig, request: Request, principal: Princi
             if bindings:
                 digest = hashlib.sha256(
                     json.dumps(
-                        {"parameters": values, "bindings": bindings},
+                        {
+                            "parameters": values,
+                            "bindings": bindings,
+                            **(
+                                {
+                                    "model_asset_id": str(body.model_asset_id),
+                                    "standard_inputs": {
+                                        k: str(v) for k, v in body.standard_inputs.items()
+                                    },
+                                }
+                                if body.model_asset_id
+                                else {}
+                            ),
+                        },
                         sort_keys=True,
                         separators=(",", ":"),
                         ensure_ascii=False,
@@ -367,6 +548,8 @@ async def create_version(body: CreateConfig, request: Request, principal: Princi
             )
             if latest and latest.kind == "standard":
                 raise HTTPException(403, "Standard configurations are read-only")
+            if latest and latest.model_asset_id and not body.model_asset_id:
+                raise HTTPException(409, "请在配置维护中保留模型和标准输入绑定")
             if latest and not body.profile_bindings:
                 has_binding = await session.scalar(
                     select(ConfigDatasetBinding.id)
@@ -387,6 +570,7 @@ async def create_version(body: CreateConfig, request: Request, principal: Princi
                 version=body.expected_version + 1,
                 version_label=body.version_label,
                 kind="custom",
+                model_asset_id=body.model_asset_id,
                 content_hash=digest,
                 created_by=actor_label(principal),
             )
@@ -394,7 +578,10 @@ async def create_version(body: CreateConfig, request: Request, principal: Princi
             await session.flush()
             for dataset, params in values.items():
                 item = TestConfigItem(
-                    config_version_id=version.id, dataset_key=dataset, parameter_values=params
+                    config_version_id=version.id,
+                    dataset_key=dataset,
+                    parameter_values=params,
+                    standard_input_id=body.standard_inputs.get(dataset),
                 )
                 session.add(item)
                 await session.flush()
