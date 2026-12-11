@@ -296,6 +296,9 @@ async def archive_output(
             pending.append((case, evidence, evidence_sha))
         key = f"unified-results/{run_id}/{sha}.json"
         await asyncio.to_thread(write_manifest, settings, key, raw)
+        from autoeval_runtime.answer_quality import agent_output_total, archived_replies
+
+        agent = json.loads(raw).get("subcommand") == "harbor_agent"
         for case, evidence, evidence_sha in pending:
             identifier = uuid.uuid4()
             evidence_key = f"case-evidence/{run_id}/{identifier}/{evidence_sha}.json"
@@ -320,7 +323,12 @@ async def archive_output(
                     error_code=None
                     if case["status"] == "success"
                     else case.get("error_code", "UPSTREAM_EXECUTION_FAILURE"),
-                    tool_metadata={k: v for k, v in case.items() if k != "raw"},
+                    tool_metadata={
+                        **{k: v for k, v in case.items() if k != "raw"},
+                        "quality_replies": archived_replies(case["raw"], agent),
+                        "quality_trial": (case["raw"].get("trial_name") or case["raw"].get("trial_dir")) if agent else None,
+                        "quality_attempt_tokens": agent_output_total(case["raw"]) if agent else None,
+                    },
                 )
             )
             if json.loads(raw).get("subcommand") == "harbor_agent":

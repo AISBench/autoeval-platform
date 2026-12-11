@@ -376,6 +376,12 @@ async def save_observation(sessions, settings, binding_id, task, source, observe
                 "diagnostics",
             ]
         )
+        if task.get("answer_observations") or latest.get("answer_observations"):
+            from autoeval.evaluation.reply_quality import merge_observations
+
+            projection["answer_observations"] = merge_observations(
+                latest.get("answer_observations", []), task.get("answer_observations", []), observed_at
+            )
         if changed:
             raw = canonical_manifest(
                 {

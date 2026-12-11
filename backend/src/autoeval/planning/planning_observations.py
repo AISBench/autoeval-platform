@@ -129,6 +129,11 @@ async def publish(sessions, settings, run_id, child, progress):
             for sample in child.payload["samples"]
             if sample.get("tool_case_id") in finished
         ]
+    if progress.get("answer_observations"):
+        allowed = {s["sample_id"] for s in child.payload["samples"]}
+        task["answer_observations"] = [
+            item for item in progress["answer_observations"] if item.get("sample") in allowed
+        ]
     accepted = await save_observation(
         sessions,
         settings,

@@ -8,9 +8,26 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 from sqlalchemy import String, case, cast, func, or_, select
 
+from autoeval.evaluation.configuration_review import (
+    DatasetConfigDetail,
+    ExecutionBinding,
+    FrozenConfigurationReview,
+    RoundDatasetConfig,
+    configuration_review,
+    dataset_selection,
+    generation_fields,
+    public_parameters,
+)
 from autoeval.evaluation.execution_outcomes import public_outcome
 from autoeval.evaluation.models import EvaluationReport, ExecutionRound, ExecutionShard
 from autoeval.evaluation.orchestration import child_view
+from autoeval.evaluation.reply_quality import (
+    QualityView,
+    ReplyPage,
+    jobs_by_round,
+    overview,
+    quality_rows,
+)
 from autoeval.evaluation.resume_preview import preview_scope
 from autoeval.evaluation.resume_submission import submit_follow_up
 from autoeval.evaluation.sample_progress import planned_sample_count, with_terminal_progress
@@ -36,9 +53,12 @@ from autoeval.infrastructure.responses import (
     Envelope,
     SubmittedRun,
     TaskListEnvelope,
+    TotalPageEnvelope,
     envelope,
 )
 from autoeval.planning.schemas import PerformanceTask, PlanInput, ResourceRef, TaskInput
+from autoeval.reporting.case_history import CaseExecutionItem, attempt_items
+from autoeval.reporting.models import CaseExecutionRecord
 
 
 class TaskSelection(TaskInput):
@@ -480,6 +500,7 @@ class TaskDatasetView(BaseModel):
 
 
 class TaskDetailView(TaskEnvironmentFields):
+    configuration_review: FrozenConfigurationReview | None = None
     job_retry_enabled: bool = False
     single_error_case: CaseTarget | None = None
     datasets: list[TaskDatasetView] = Field(default_factory=list)
@@ -492,7 +513,7 @@ class TaskRoundsView(BaseModel):
 @router.get(
     "/{run_id}", response_model=Envelope[TaskDetailView], response_model_exclude_unset=True
 )
-async def task_detail(run_id: uuid.UUID, request: Request):
+async def task_detail(run_id: uuid.UUID, request: Request, include_tool_parameters: bool = True):
     sessions = request.app.state.sessions
     async with sessions() as session:
         row = await session.get(EvaluationRun, run_id)
@@ -539,7 +560,9 @@ async def task_detail(run_id: uuid.UUID, request: Request):
                             "tool",
                         )
                     },
-                    "config": t.get("compilation", {}).get("config"),
+                    "config": public_parameters(t.get("compilation", {}).get("config"))
+                    if include_tool_parameters or frozen.canonical_body.get("task_type") == "performance"
+                    else {"subcommand": (t.get("compilation", {}).get("config") or {}).get("subcommand")},
                 }
                 for t in tasks
             ]
@@ -880,3 +903,242 @@ async def task_budget(run_id: uuid.UUID, request: Request):
             },
             request,
         )
+
+async def review_run(session, run_id):
+    run = await session.get(EvaluationRun, run_id)
+    if not run or run.trigger_scope not in READ_SCOPES:
+        raise HTTPException(404, "Evaluation task not found")
+    return run
+
+
+@router.get("/{run_id}/answer-quality", response_model=Envelope[QualityView])
+async def answer_quality(
+    run_id: uuid.UUID, request: Request, basis: Literal["latest", "all"] = "latest"
+):
+    async with request.app.state.sessions() as session:
+        run = await review_run(session, run_id)
+        rows = await quality_rows(session, request.app.state.settings, run, basis)
+    return envelope(overview(rows), request)
+
+
+@router.get("/{run_id}/answer-quality/replies", response_model=Envelope[ReplyPage])
+async def quality_replies(
+    run_id: uuid.UUID,
+    request: Request,
+    dataset: str,
+    metric: Literal["all", "empty", "truncated"] = "all",
+    sample_id: str | None = None,
+    attempt_no: Annotated[int | None, Query(ge=1)] = None,
+    round_no: Annotated[int | None, Query(ge=1)] = None,
+    case_execution_id: uuid.UUID | None = None,
+    basis: Literal["latest", "all"] = "latest",
+    offset: int = Query(0, ge=0),
+    limit: int = Query(25, ge=1, le=100),
+):
+    async with request.app.state.sessions() as session:
+        run = await review_run(session, run_id)
+        rows = await quality_rows(
+            session, request.app.state.settings, run, basis, dataset_key=dataset, sample_id=sample_id
+        )
+        matches = [
+            r
+            for r in rows
+            if (attempt_no is None or r.attempt == attempt_no)
+            and (round_no is None or r.round == round_no)
+            and (case_execution_id is None or r.execution_id == str(case_execution_id))
+            and (metric == "all" or getattr(r, metric) is True)
+        ]
+    return envelope(ReplyPage(items=matches[offset : offset + limit], total=len(matches)), request)
+
+
+class QualityAttempt(CaseExecutionItem):
+    round_no: int
+    created_at: str | None
+    reply_count: int
+    observed_only: bool = False
+
+
+@router.get("/{run_id}/answer-quality/attempts", response_model=TotalPageEnvelope[QualityAttempt])
+async def quality_attempts(
+    run_id: uuid.UUID,
+    request: Request,
+    dataset_key: str,
+    sample_id: str | None = None,
+    metric: Literal["all", "empty", "truncated"] = "all",
+    basis: Literal["latest", "all"] = "latest",
+    offset: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=200),
+):
+    """Page by case attempt, including observations already visible before case archival."""
+    async with request.app.state.sessions() as session:
+        run = await review_run(session, run_id)
+        groups = {}
+        rows = await quality_rows(
+            session,
+            request.app.state.settings,
+            run,
+            basis,
+            dataset_key=dataset_key,
+            sample_id=sample_id,
+        )
+        for row in rows:
+            if metric != "all" and getattr(row, metric) is not True:
+                continue
+            key = row.sample, row.attempt, row.round, row.execution_id
+            groups[key] = groups.get(key, 0) + int(row.number is not None)
+        keys = list(groups)[offset : offset + limit]
+        items = []
+        ids = [uuid.UUID(key[3]) for key in keys if key[3] is not None]
+        archived = {}
+        if ids:
+            records = list(
+                await session.scalars(
+                    select(CaseExecutionRecord).where(
+                        CaseExecutionRecord.run_id == run_id, CaseExecutionRecord.id.in_(ids)
+                    )
+                )
+            )
+            archived = {
+                item["id"]: item
+                for item in await attempt_items(session, request, run_id, records, "current")
+            }
+        for key in keys:
+            sample, attempt, round_no, execution_id = key
+            item = archived.get(execution_id)
+            if item is None:
+                item = {
+                    "id": f"live:{dataset_key}:{sample}:{round_no}:{attempt}",
+                    "dataset_key": dataset_key,
+                    "sample_id": sample,
+                    "attempt_no": attempt,
+                    "state": "observed",
+                    "observed_only": True,
+                    "evidence_available": False,
+                    "evidence_sha256": None,
+                    "created_at": None,
+                    "finished_at": None,
+                    "tool_metadata": None,
+                    "trace_status": "pending",
+                    "trace_id": None,
+                    "trace_url": None,
+                    "error_code": None,
+                }
+            items.append({**item, "round_no": round_no, "reply_count": groups[key]})
+    return {
+        **envelope(items, request),
+        "total": len(groups),
+        "next_offset": offset + limit if offset + limit < len(groups) else None,
+    }
+
+
+@router.get("/{run_id}/configuration", response_model=Envelope[DatasetConfigDetail])
+async def dataset_configuration(run_id: uuid.UUID, request: Request, dataset: str):
+    from autoeval.catalog.custom_parameters import custom_conditions
+
+    async with request.app.state.sessions() as session:
+        await review_run(session, run_id)
+        snap = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
+        if not snap:
+            raise HTTPException(404, "Configuration snapshot not found")
+        body = snap.canonical_body
+        tasks = (body.get("inputs") or {}).get("tasks")
+        review = await configuration_review(session, snap)
+        selection = next((r for r in review.datasets if (r.dataset or "") == dataset), None)
+        if selection is None:
+            raise HTTPException(404, "Dataset not found")
+        task = next((t for t in tasks or [] if t.get("dataset") == dataset), {})
+        source = task.get("standard_baseline_source") or {}
+        binding = ExecutionBinding(
+            **selection.model_dump(
+                include={
+                    "config_name",
+                    "version_label",
+                    "version_id",
+                    "manifest_name",
+                    "manifest_id",
+                    "sample_count",
+                }
+            ),
+            service_name=review.service_name,
+            service_version=review.target_version_id,
+            remote_model=review.remote_model,
+            standard_input=" / ".join(
+                filter(None, (source.get("source_model"), source.get("benchmark")))
+            )
+            or None,
+            standard_revision=source.get("revision"),
+        )
+        if tasks is None:
+            params = body.get("parameters") or {}
+            return envelope(
+                {
+                    "fields": {
+                        **{k: params.get(k) for k in ("concurrency", "temperature", "top_p")},
+                        "output_limit": params.get("output"),
+                        "revision": (body.get("tool") or {}).get("revision"),
+                    },
+                    "binding": binding,
+                    "parameters": public_parameters(params),
+                    "differences": [],
+                },
+                request,
+            )
+        diff = (custom_conditions(task) or {}).get("differences", [])
+        return envelope(
+            {
+                "binding": binding,
+                "fields": generation_fields(task),
+                "parameters": public_parameters(
+                    (task.get("compilation") or {}).get("config") or {}
+                ),
+                "differences": diff,
+            },
+            request,
+        )
+
+
+@router.get(
+    "/{run_id}/rounds/{number}/configuration", response_model=Envelope[list[RoundDatasetConfig]]
+)
+async def round_configuration(run_id: uuid.UUID, number: int, request: Request):
+    async with request.app.state.sessions() as session:
+        await review_run(session, run_id)
+        snap = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
+        labels = (snap.canonical_body if snap else {}).get("dataset_display_labels", {})
+        result = []
+        jobs = [
+            (job.payload, job.state, job.summary or {})
+            for n, job in await jobs_by_round(session, run_id)
+            if n == number
+        ]
+        if number == 1 and snap:
+            recorded = {task["dataset"] for task, _, _ in jobs}
+            jobs.extend(
+                (task, "pending", {})
+                for task in (snap.canonical_body.get("inputs") or {}).get("tasks", [])
+                if task["dataset"] not in recorded
+            )
+        for task, state, summary in jobs:
+            selection = dataset_selection(task, labels.get(task["dataset"], {}))
+            ids = [s["sample_id"] for s in task.get("samples", [])]
+            if "confirmed_not_dispatched" in summary:
+                pending = set(summary["confirmed_not_dispatched"])
+                dispatched = [i for i in ids if i not in pending]
+                status = "已核对"
+            elif (summary.get("execution_receipt") or {}).get("archive_complete"):
+                dispatched, status = ids, "已派发"
+            elif state == "pending" or summary.get("reason") == "cancelled_before_launch":
+                dispatched, status = [], "待派发" if state == "pending" else "未派发"
+            else:
+                dispatched, status = None, "待核对"
+            result.append(
+                {
+                    "dataset": selection.dataset,
+                    "name": selection.config_name,
+                    "version": selection.version_label or selection.version_id,
+                    "selected": ids,
+                    "dispatched": dispatched,
+                    "status": status,
+                }
+            )
+        return envelope(result, request)

@@ -24,6 +24,7 @@ def execution_compilation(compilation):
     import copy
 
     value = copy.deepcopy(compilation)
+    value.pop("custom_version", None)
     for field in ("resource_ids", "manifest_ids"):
         value.get("runtime_config", {}).pop(field, None)
     return value

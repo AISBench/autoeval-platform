@@ -61,6 +61,7 @@ class ReportView(BaseModel):
     remote_model: Any
     config_version_id: Any = None
     manifest_id: Any = None
+    custom_configurations: list[dict] = Field(default_factory=list)
     nomination_conditions: dict
     execution_origin: str
     gate_status: str

@@ -106,6 +106,9 @@ class ConfigDatasetBinding(Record, Base):
 
 class TestConfigVersion(Record, Base):
     __tablename__ = "test_config_version"
+    model_asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("asset.id", ondelete="RESTRICT"), index=True
+    )
     config_key: Mapped[str] = mapped_column(String(128))
     display_name: Mapped[str] = mapped_column(String(256))
     version: Mapped[int] = mapped_column(Integer)
@@ -141,6 +144,9 @@ class TestConfigVersion(Record, Base):
 
 class TestConfigItem(Record, Base):
     __tablename__ = "test_config_item"
+    standard_input_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("standard_input_version.id", ondelete="RESTRICT")
+    )
     config_version_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("test_config_version.id", ondelete="RESTRICT")
     )

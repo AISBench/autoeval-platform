@@ -6,6 +6,8 @@ export type { Param };
 export type Config = components["schemas"]["ConfigListItem"];
 
 export type Target = {
+  model_id?: string;
+  service_version_id?: string;
   service_kind?: "local" | "official" | null;
   service_name?: string;
   id: string;
@@ -21,6 +23,23 @@ export type NodeRegistration = Pick<components["schemas"]["SSHNodeView"],
   "display_name" | "legacy_ids" | "shared_image" | "datasets">;
 export type Resource = NodeRegistration & { id: string; binding_key: string; username?: string; host?: string; port?: number; fingerprint?: string; auth_kind?: string; native_tool_root?: string | null };
 
+export type VersionBinding = {
+  modelId: string;
+  modelKey?: string;
+  standards: Record<string, string>;
+  profiles: Record<string, string>;
+};
+
+export type ConfigLaunch = {
+  versionId: string;
+  name: string;
+  versionLabel: string;
+  modelId: string;
+  datasets: string[];
+  scopes: Record<string, string>;
+  label?: string; // Combined display label in older console history entries.
+};
+
 export type Profile = {
   provenance?: Record<string, { url?: string | null; revision?: string | null; sha256?: string | null }>;
   persistedVersion?: number;
@@ -32,7 +51,7 @@ export type Profile = {
   official: boolean;
   versions: string[];
   items: string[];
-  versionMeta?: Record<string, { createdBy: string; createdAt: string; updatedAt: string }>;
+  versionMeta?: Record<string, { id?: string; createdBy: string; createdAt: string; updatedAt: string; binding?: VersionBinding }>;
   data?: Record<string, Record<string, Param>>;
 };
 
@@ -91,6 +110,7 @@ export type DatasetResult = {
 };
 
 export type RunDetail = Pick<Run, "id" | "state" | "created_at" | "outcome"> & {
+  configuration_review?: components["schemas"]["FrozenConfigurationReview"] | null;
   single_error_case?: components["schemas"]["CaseTarget"] | null;
   follow_up_enabled?: boolean;
   job_retry_enabled?: boolean;

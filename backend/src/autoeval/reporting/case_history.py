@@ -120,6 +120,11 @@ async def finish_attempt(sessions, settings, identifier: uuid.UUID, evidence: At
         row.state, row.error_code = evidence.state, evidence.error_code
         row.finished_at = datetime.now(UTC)
         row.object_key, row.sha256 = key, digest
+        from autoeval_runtime.answer_quality import reply
+
+        row.tool_metadata = {**(row.tool_metadata or {}), "quality_replies": [
+            reply(evidence.model_dump(), evidence.state == "succeeded")
+        ]}
 
 
 class CaseExecutionItem(BaseModel):
@@ -143,6 +148,42 @@ class CaseExecutionItem(BaseModel):
 
 
 router = APIRouter(prefix="/api/autoeval/v1", tags=["case execution history"])
+
+
+async def attempt_items(session, request, run_id, rows, evidence_version):
+    from autoeval.reporting.langfuse_integration import TraceImport, trace_view
+
+    imports = (
+        await session.scalars(
+            select(TraceImport).where(TraceImport.attempt_id.in_([r.id for r in rows]))
+        )
+    ).all()
+    trace_rows = {r.attempt_id: r for r in imports}
+    from autoeval.reporting.case_metrics import current_metrics
+
+    metrics = (
+        await current_metrics(session, request.app.state.settings, run_id, rows)
+        if evidence_version == "current"
+        else {r.id: (r.tool_metadata, None) for r in rows}
+    )
+    return [
+        {
+            **trace_view(trace_rows.get(r.id), request.app.state.settings),
+            "id": str(r.id),
+            "dataset_key": r.dataset_key,
+            "sample_id": r.sample_id,
+            "attempt_no": r.attempt_no,
+            "state": r.state,
+            "error_code": r.error_code,
+            "evidence_sha256": r.sha256,
+            "evidence_available": r.sha256 is not None,
+            "created_at": r.created_at.isoformat(),
+            "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+            "tool_metadata": metrics[r.id][0],
+            "metadata_provenance": metrics[r.id][1],
+        }
+        for r in rows
+    ]
 
 
 @router.get("/runs/{run_id}/case-executions", response_model=TotalPageEnvelope[CaseExecutionItem])
@@ -205,40 +246,8 @@ async def history(
                     .limit(limit + 1)
                 )
             ).all()
-            from autoeval.reporting.langfuse_integration import TraceImport, trace_view
-
-            imports = (
-                await session.scalars(
-                    select(TraceImport).where(TraceImport.attempt_id.in_([r.id for r in rows]))
-                )
-            ).all()
-            trace_rows = {r.attempt_id: r for r in imports}
-            from autoeval.reporting.case_metrics import current_metrics
-
-            metrics = (
-                await current_metrics(session, request.app.state.settings, run_id, rows[:limit])
-                if evidence_version == "current"
-                else {r.id: (r.tool_metadata, None) for r in rows[:limit]}
-            )
             return {
-                "data": [
-                    {
-                        **trace_view(trace_rows.get(r.id), request.app.state.settings),
-                        "id": str(r.id),
-                        "dataset_key": r.dataset_key,
-                        "sample_id": r.sample_id,
-                        "attempt_no": r.attempt_no,
-                        "state": r.state,
-                        "error_code": r.error_code,
-                        "evidence_sha256": r.sha256,
-                        "evidence_available": r.sha256 is not None,
-                        "created_at": r.created_at.isoformat(),
-                        "finished_at": r.finished_at.isoformat() if r.finished_at else None,
-                        "tool_metadata": metrics[r.id][0],
-                        "metadata_provenance": metrics[r.id][1],
-                    }
-                    for r in rows[:limit]
-                ],
+                "data": await attempt_items(session, request, run_id, rows[:limit], evidence_version),
                 "next_offset": offset + limit if len(rows) > limit else None,
                 "total": total or 0,
                 "request_id": request.state.request_id,
