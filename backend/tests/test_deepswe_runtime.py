@@ -59,6 +59,8 @@ def test_harbor_adaptor_receives_model_and_offline_env(
     monkeypatch.setitem(sys.modules, "native_predictions", native_predictions)
     monkeypatch.delenv("LITELLM_LOCAL_MODEL_COST_MAP", raising=False)
     monkeypatch.setattr(planning_runtime, "verify_tool", lambda _: None)
+    monkeypatch.setattr(planning_runtime, "package_available", lambda _: True)
+    monkeypatch.setattr(planning_runtime, "tool_available", lambda _: (None, [], []))
     monkeypatch.setattr(
         planning_runtime, "installed_revision", lambda _: revision
     )
@@ -122,6 +124,8 @@ def test_terminal_collection_preserves_valid_scores_only(tmp_path, monkeypatch, 
     (tmp_path / "credential.json").write_text('{"value":"fixture-only"}')
     monkeypatch.setitem(sys.modules, "native_predictions", native_predictions)
     monkeypatch.setattr(rt, "verify_tool", lambda _: None)
+    monkeypatch.setattr(rt, "package_available", lambda _: True)
+    monkeypatch.setattr(rt, "tool_available", lambda _: (None, [], []))
     monkeypatch.setattr(rt, "installed_revision", lambda _: rt.ADAPTOR_REVISION)
     monkeypatch.setattr(rt, "scope_harbor_compose", lambda *_: None)
     params = {"ais_bench_root": str(tmp_path), "api_base": "http://model.invalid:8000/v1",
@@ -157,3 +161,25 @@ def test_terminal_collection_preserves_valid_scores_only(tmp_path, monkeypatch, 
         assert result["unified_result"]["total_score"] == 0
         assert result["collection_errors"] == [warning]
     assert not (tmp_path / "private-config.json").exists()
+
+
+def test_harbor_capability_checks_scorer_and_registered_revision(tmp_path, monkeypatch):
+    rt = planning_runtime
+    scorer = tmp_path / "scorer.py"
+    scorer.write_text("value = 1\n")
+    spec = {
+        "compilation": {
+            "config": {"subcommand": "harbor_agent", "params": {"ais_bench_root": str(tmp_path)}}
+        },
+        "tool": {"revision": "aisbench-commit", "scorer_reference": "scorer.py"},
+        "harbor_revision": "harbor-commit",
+    }
+    monkeypatch.setattr(rt, "harbor_available", lambda _: True)
+    monkeypatch.setattr(rt, "harbor_actual_revision", lambda _: "harbor-commit")
+    assert rt.tool_available(spec) == ("harbor-commit", [], [])
+    spec["harbor_revision"] = "other"
+    assert rt.tool_available(spec)[2] == ["harbor_version_differs"]
+    scorer.unlink()
+    assert rt.tool_available(spec)[1] == ["scorer_unavailable"]
+    spec["tool"].pop("scorer_reference")
+    assert rt.tool_available(spec)[1] == ["scorer_reference_missing"]

@@ -3,7 +3,12 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from autoeval.resources.targets import probe_model_list, service_kind, validate_url
+from autoeval.resources.targets import (
+    probe_model_list,
+    service_kind,
+    validate_target_url,
+    validate_url,
+)
 
 
 @pytest.mark.parametrize(
@@ -18,6 +23,14 @@ from autoeval.resources.targets import probe_model_list, service_kind, validate_
 def test_endpoint_must_be_explicitly_allowed(url):
     with pytest.raises(ValueError):
         validate_url(url, ["api.deepseek.com"])
+
+
+def test_registered_target_uses_its_own_host_as_effective_allowlist():
+    settings = SimpleNamespace(allowed_model_hosts=["api.deepseek.com"])
+    official = SimpleNamespace(base_url="https://model.internal", service_kind="official")
+    local = SimpleNamespace(base_url="http://10.0.0.8:8000/v1", service_kind="local")
+    assert validate_target_url(official, settings) == "https://model.internal"
+    assert validate_target_url(local, settings) == "http://10.0.0.8:8000/v1"
 
 
 async def test_model_list_does_not_generate_and_errors_do_not_echo_secret():
@@ -135,13 +148,11 @@ def test_node_probe_requests_only_model_list(monkeypatch, code, raw, expected):
     assert "placeholder" not in repr(details)
 
 
-def test_http_execution_requires_local_binding_and_explicit_host():
+def test_http_execution_requires_local_binding():
     from autoeval.resources.targets import execution_url
 
     target = SimpleNamespace(service_kind="local", base_url="http://model.internal:8123/v1")
-    assert execution_url(target, ["model.internal"]) == target.base_url
-    with pytest.raises(ValueError):
-        execution_url(target, [])
+    assert execution_url(target, []) == target.base_url
     target.service_kind = "official"
     with pytest.raises(ValueError):
         execution_url(target, ["model.internal"])

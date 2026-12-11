@@ -79,14 +79,22 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
         compilation = await session.get(StandardInputCompilation, spec.compilation_id)
         manifest = await session.get(DatasetManifest, spec.manifest_id)
         if not compilation or not manifest:
-            raise HTTPException(404, "Compilation or manifest not found")
+            raise HTTPException(
+                404,
+                "Compilation or manifest not found. "
+                "请先为该数据集登记样本清单与评分规则后再提交。",
+            )
         version = await session.get(AssetVersion, manifest.dataset_version_id)
         asset_row = await session.get(Asset, version.asset_id)
         if not manifest_dataset_matches(spec.dataset, asset_row.asset_key):
             raise HTTPException(422, "Manifest dataset identity mismatch")
         profile = await resolve_profile(session, spec.dataset, manifest.id, spec.compilation_id)
         if not profile:
-            raise HTTPException(422, "Versioned tool/scorer profile required for selected manifest")
+            raise HTTPException(
+                422,
+                "Versioned tool/scorer profile required for selected manifest. "
+                "请先为该数据集登记评分规则（Profile）后再提交。",
+            )
         compiled = copy.deepcopy(compilation.payload)
         resource_ids = compiled.get("runtime_config", {}).get("resource_ids")
         from autoeval.evaluation.resource_allocation import allocate_resource
@@ -98,11 +106,13 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
             )
             if not (preflight or preview):
                 allocate_resource(candidates, resource_ids)
-        if (
-            not compiled.get("input_ready")
-            or compiled.get("adaptor_revision") not in EXECUTION_ADAPTORS
-        ):
-            raise HTTPException(422, "Compilation is blocked or uses an unsupported adaptor")
+        if not compiled.get("input_ready"):
+            raise HTTPException(422, "Compilation is blocked or incomplete")
+        if compiled.get("adaptor_revision") not in EXECUTION_ADAPTORS:
+            raise HTTPException(
+                422,
+                "Compilation uses an unsupported adaptor revision. 请重新生成该数据集的执行配置。",
+            )
         binding = compiled.get("credential_binding") or {}
         if binding.get("target_id") != str(body.target_id):
             raise HTTPException(422, "Compilation belongs to another target")

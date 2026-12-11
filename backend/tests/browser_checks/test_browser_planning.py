@@ -34,6 +34,7 @@ def test_planning_duration_apply_and_stale_input_invalidation():
     }
     calls = []
     submitted = []
+    configured = []
 
     def api(route):
         request = route.request
@@ -60,6 +61,29 @@ def test_planning_duration_apply_and_stale_input_invalidation():
             data = [{"id": "resource", "binding_key": "TEST-executor", "host": "fixture.invalid", "port": 22}]
         elif path == "/planning/active-probe":
             data = None
+        elif path == "/planning/standard-configs":
+            data = [
+                {
+                    "input_id": "standard",
+                    "revision": "d" * 40,
+                    "version_name": "2026-RP0",
+                    "source_model": "TEST-model",
+                    "benchmark": "GPQA_Diamond",
+                    "dataset": "GPQA",
+                    "has_standard_config": True,
+                    "created_at": "2026-11-01T00:00:00Z",
+                }
+            ]
+        elif path == "/planning/batch-configure":
+            configured.append(request.post_data_json)
+            data = [
+                {
+                    "dataset": "GPQA",
+                    "compilation_id": "compilation",
+                    "display_name": "2026-RP0",
+                    "blocking_reasons": [],
+                }
+            ]
         elif path == "/planning/options":
             data = {
                 "compilations": [
@@ -154,8 +178,11 @@ def test_planning_duration_apply_and_stale_input_invalidation():
         panel.get_by_label("规划模型服务", exact=True).click()
         panel.get_by_text("TEST-model", exact=True).click()
         panel.get_by_role("checkbox", name="启用 GPQA", exact=True).check()
-        panel.get_by_label("GPQA 执行配置").select_option("compilation")
+        panel.get_by_label("GPQA 执行配置").select_option("standard")
         panel.get_by_label("GPQA 样本范围").select_option("manifest")
+        # Bulk refresh must not pin a revision; the backend picks the newest standard.
+        panel.get_by_role("button", name="重新生成全部", exact=True).click()
+        panel.get_by_text("已选用 2026-RP0", exact=True).wait_for()
         # No curve or probe is necessary to submit the current configuration.
         panel.get_by_role("button", name="环境检查").click()
         summary.get_by_text("1/1 通过", exact=True).wait_for()
@@ -212,6 +239,7 @@ def test_planning_duration_apply_and_stale_input_invalidation():
         assert len(submitted) == 1
         assert set(submitted[0]) == {"target_id", "resource_id", "resource_kind", "resource_ids", "tasks", "dataset_concurrency", "ignore_budget"}
         assert submitted[0]["tasks"][0]["concurrency"] == 2
+        assert configured and all("revision" not in body for body in configured)
         assert not any(path == "/planning/runs" or path.endswith("/apply") for _, path in calls)
         context.close()
         browser.close()

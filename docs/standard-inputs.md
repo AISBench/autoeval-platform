@@ -1,6 +1,6 @@
 # 标准仓输入接入
 
-编译 DeepSWE、AutomationBench 的 Harbor 配置时，平台从模型目标的 `api_base` 提取主机名或 IP，并追加到 `params.extra_allowed_hosts`。已有条目保留，主机名忽略大小写去重。标准仓锁定该列表时，若缺少目标主机，编译会报告冲突。启用预算网关时，执行副本将原模型主机替换为网关主机。
+编译 DeepSWE、AutomationBench 的 Harbor 配置时，平台从模型目标的 `api_base` 提取主机名或 IP，并追加到 `params.extra_allowed_hosts`。已有条目保留，主机名忽略大小写去重。标准仓锁定该列表时，若缺少目标主机，编译会报告冲突。启用预算网关时，执行副本将原模型主机替换为网关主机。注册后的目标在提交和执行时自动使用自身主机作为有效 allow_hosts；`AE_ALLOWED_MODEL_HOSTS` 仅限制官方 API 注册，不再作为执行门槛。
 
 更新：新版默认输入契约已升级为适配器 `955089a`，Docker 参数移至 `runtime_config`，不再生成 `--no-template`；下文旧版本说明保留为历史输入契约参考。统一输出新增能力及尚未开放的远程执行边界见[新版接入说明](./unified-output-integration.md)。
 
@@ -51,11 +51,15 @@ uv run python -m autoeval.catalog.import_standard_inputs --directory '<离线标
 
 测评配置页默认展示标准仓输入版本，详情直接展示嵌套的 `tool/subcommand/params` 原文，锁定字段路径仅用于校验，不替代配置格式。自定义启动模板同样使用此结构，经编译接口校验后追加快照；旧版五项参数配置保留在历史标准配置、历史通用自定义配置页签，不自动转换、不覆盖历史任务。
 
-在控制台选择模型服务，勾选数据集后点击“一键配置”。平台按最新已导入的固定提交逐行生成或复用快照，自动选中成功行并保留兼容的样本清单。每行单独显示缺项，可以在“配置标准”详情中调整目录或未锁定的工具参数。
+在控制台选择模型服务、勾选数据集并选择服务器后，平台自动按最新已导入的固定提交生成或复用快照，自动选中成功行并保留兼容的样本清单。每行单独显示缺项，可以在“配置标准”详情中调整目录或未锁定的工具参数。
 
-控制台调用 `POST /api/autoeval/v1/planning/batch-configure`，传入 `target_id`、`datasets` 和可选的 `resource_ids`、固定提交 `revision`。每行返回 `dataset`、`compilation_id`、`display_name` 和 `blocking_reasons`。相同输入重复提交会复用快照。名称优先显示手动命名，其次使用保存时与提交匹配的标准 Tag（多 Tag 按名称排序取首个），无可确认的 Tag 时使用提交号前 12 位。原始完整提交和标准锁定参数随快照保存。
+“重新生成全部”用于把所有已勾选数据集批量切换到最新导入标准 revision 的配置（按导入时间选择，不按 Tag 名称排序），不是正常流程的必需步骤。控制台“执行配置”下拉按当前模型服务列出标准仓中该数据集在多个 revision/tag 下的配置；单个数据集可改选其他 revision/tag，此时只重新编译该数据集，其余行保持原有选择。模型在标准仓没有对应数据集配置时，下拉提示“该模型在标准仓没有此数据集配置”。
+
+控制台调用 `POST /api/autoeval/v1/planning/batch-configure`，传入 `target_id`、`datasets` 和可选的 `resource_ids`、固定提交 `revision`、`input_ids`。`input_ids` 是数据集到标准输入 ID 的映射，用于显式改选某个数据集的 revision/tag，只重新编译显式指定的数据集；省略时按最新 revision 自动选择。控制台通过 `GET /api/autoeval/v1/planning/standard-configs?target_id=…&dataset=…` 获取该模型在各 revision 下的候选。每行返回 `dataset`、`compilation_id`、`display_name` 和 `blocking_reasons`。相同输入重复提交会复用快照。名称优先显示手动命名，其次使用保存时与提交匹配的标准 Tag（多 Tag 按名称排序取首个），无可确认的 Tag 时使用提交号前 12 位。原始完整提交和标准锁定参数随快照保存。
 
 标准仓有 `benchmark_config.json` 时优先使用。仅有 `standard_config.json` 时，精度与 Agent 基准分别使用匹配的内置启动模板。模板采用单工作进程和单批次或单试验并发，最终参数以标准锁定值为准。服务来自所选绑定，目录来自标准文件、统一镜像与数据挂载，或同数据集、相同运行方式的已绑定旧资源记录。目录有歧义时，选择资源或在详情中指定。输入详情的预览和保存共用同一套规则。
+
+选定服务器后，编译以该服务器登记的镜像源码目录和数据集挂载路径为准；这些环境字段与标准锁定值不同时记录为覆盖项并保留在快照中，不再作为锁定冲突。未选服务器时，沿用从已登记资源推导源码目录和挂载路径的行为。
 
 编译顺序为仓库启动配置 → 平台模板及用户调整 → 标准递归覆盖 → 平台环境参数。对象逐键合并，数组和标量整体替换。最终锁定字段再次检查；`model_overrides` 和非空 `extra_cli_args` 禁用，避免绕过锁定。标准仓的 ais_bench / harbor_agent 配置兼容双参数形式 `["--ak", "config=<JSON 对象>"]`：平台保留来源文件原文，预览和编译时将该对象映射为 `params.agent_kwargs.config`，按结构化字段锁定。与已有 config 冲突或包含其他命令行参数时拒绝导入。端点、执行方式、容器标识及作业目录不允许在用户调整中注入。容器名和目录由输入内容确定，**仅是配置准备标识，尚不具备运行提交键及资源所有权语义**。
 
