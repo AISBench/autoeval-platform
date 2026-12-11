@@ -1,3 +1,4 @@
+import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { CaseReplies, metricLabels } from "../evaluation/AnswerQuality";
 import type { ReplyFilter } from "../evaluation/AnswerQuality";
 import { ReportHint } from "./ReportHint";
@@ -317,7 +318,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
                   {row.observed_only && onBatchRetry ? <td/> : selectionCell(row)}
                   {sampleCell(row)}
                   <td>{row.round_no != null && `第 ${row.round_no} 轮 · `}第 {row.attempt_no} 次
-                    {replyDetails && !revision && <small className="case-cell-note"><button className="link" aria-expanded={open}
+                    {replyDetails && !revision && <small className="case-cell-note"><button className="link" aria-haspopup="dialog" aria-expanded={open}
                       onClick={() => setExpanded(open ? null : identity)}>{open ? "收起回复" : row.reply_count === 0 ? "查看尝试汇总" : "查看回复"}{row.reply_count != null && row.reply_count > 0 && `（${row.reply_count}）`}</button></small>}
                   </td>
                   <td>
@@ -337,12 +338,12 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
                   </td>
                   {onRetry && <td>{!row.observed_only && <button type="button" onClick={() => onRetry(row.dataset_key, row.sample_id)}>重试此 Case</button>}</td>}
                 </tr>
-                {open && <tr className="case-replies-row"><td colSpan={6 + Number(!!onBatchRetry) + Number(!!onRetry)}>
+                {open && <ManagementDrawer title="回复明细" open hideTrigger onOpenChange={value => { if (!value) setExpanded(null); }}>
                   <CaseReplies key={JSON.stringify([identity,replyFilter])} runId={initialRun} live={live}
                     dataset={row.dataset_key} sample={row.sample_id} attempt={row.attempt_no} round={row.round_no}
                     executionId={row.observed_only || row.state === "started" ? undefined : row.id}
                     metric={replyFilter?.metric ?? "all"} basis={replyFilter?.basis ?? "all"}/>
-                </td></tr>}
+                </ManagementDrawer>}
               </Fragment>;
             })}
             {pendingPage.map(row => <tr key={caseKey(row)}>

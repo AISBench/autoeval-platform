@@ -82,7 +82,7 @@ def test_reply_quality_drilldown_switches_basis_and_survives_archive(browser_pag
     expect(row).to_contain_text("7 / 14")
     row.get_by_role("button", name="50%（1/2）").last.click()
     cases = page.get_by_test_id("case-detail")
-    detail = cases.get_by_role("region", name="回答明细")
+    detail = page.get_by_role("dialog", name="回复明细")
     expect(panel.get_by_role("region", name="回答明细")).to_have_count(0)
     expect(detail).to_contain_text("sample-42 · 第 2 次尝试 · 空答回复")
     detail.locator("summary").click()
@@ -91,6 +91,8 @@ def test_reply_quality_drilldown_switches_basis_and_survives_archive(browser_pag
         "metric": "empty", "basis": "all", "offset": "0", "case_execution_id": "a2", "round_no": "2",
     }
     expect(detail).to_contain_text("结束原因 length")
+    page.keyboard.press("Escape")
+    expect(detail).to_have_count(0)
     row.get_by_role("button",name="配置详情").click()
     expect(page.get_by_role("dialog", name="配置详情")).to_contain_text("样本并发")
     binding = page.get_by_role("dialog", name="配置详情").locator(".frozen-binding")
@@ -101,7 +103,9 @@ def test_reply_quality_drilldown_switches_basis_and_survives_archive(browser_pag
     expect(panel.locator(".quality-summary")).to_contain_text("已归档", timeout=10000)
     page.set_viewport_size({"width":390,"height":844})
     assert panel.evaluate("e=>e.scrollWidth <= e.clientWidth + 1")
+    cases.get_by_role("button", name="查看回复").click()
     expect(detail).to_contain_text("已归档")
+    detail.get_by_role("button", name="关闭回复明细").click()
     cases.get_by_role("button", name="清除筛选").click()
     expect(detail).to_have_count(0)
     first = cases.get_by_role("row").filter(has_text="第 1 次")
@@ -109,6 +113,7 @@ def test_reply_quality_drilldown_switches_basis_and_survives_archive(browser_pag
     expect(detail).to_contain_text("case-1 · 第 1 次尝试")
     assert page.evaluate("window.replyQuery.attempt_no") == "1"
     assert page.evaluate("window.replyQuery.metric") == "all"
+    page.keyboard.press("Escape")
     panel.get_by_label("统计口径").select_option("latest")
     expect(cases.get_by_role("row").filter(has_text="第 2 次")).to_be_visible()
 

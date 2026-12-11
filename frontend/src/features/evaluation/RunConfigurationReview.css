@@ -21,7 +21,6 @@
 .quality-summary small { color: var(--muted); }
 .frozen-review summary { cursor: pointer; color: var(--primary); }
 .frozen-review h4 { margin: 12px 0; }
-.case-replies-row > td { background: var(--accent-hover); }
 .quality-replies { padding: 4px 12px; border-inline-start: 2px solid var(--accent-border); }
 .quality-replies > strong { display: block; padding-bottom: 8px; }
 .quality-replies summary { cursor: pointer; color: var(--primary); font-variant-numeric: tabular-nums; }
