@@ -8508,6 +8508,20 @@
             ],
             "title": "Display Name"
           },
+          "manifest_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Ids"
+          },
           "blocking_reasons": {
             "items": {
               "type": "string"

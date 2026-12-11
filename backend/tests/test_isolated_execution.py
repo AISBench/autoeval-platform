@@ -117,6 +117,73 @@ def test_deepswe_candidate_rejects_mounts_over_image_code(tmp_path, target):
         execution_template(settings, node, task)
 
 
+def test_exact_harbor_template_wins_over_host_socket_fallback(tmp_path):
+    import json
+
+    node = str(uuid4())
+    exact = {"revision": "rev", "image_id": "sha256:" + "1" * 64, "private_docker": True}
+    host = {
+        "revision": "other",
+        "image_id": "sha256:" + "2" * 64,
+        "host_docker_helper": "/opt/autoeval/socket-helper",
+    }
+    path = tmp_path / "nodes.json"
+    path.write_text(
+        json.dumps({node: {"executors": {"harbor@rev": exact, "deepswe_host_socket": host}}})
+    )
+    settings = SimpleNamespace(planning_container_config=str(path))
+    task = {"dataset": "DeepSWE", "tool": {"revision": "rev"}, "compilation": {"config": {}}}
+    selected = execution_template(settings, node, task)
+    assert selected["image_id"] == exact["image_id"]
+    assert "host_docker_helper" not in selected
+    fallback = execution_template(settings, node, {**task, "tool": {"revision": "missing"}})
+    assert fallback["image_id"] == host["image_id"]
+    assert fallback["host_docker_helper"] == host["host_docker_helper"]
+
+
+def test_legacy_harbor_template_keeps_recorded_revision(tmp_path):
+    import json
+
+    node = str(uuid4())
+    aisbench, harbor = "a" * 40, "b" * 40
+    image = "sha256:" + "3" * 64
+    mounts = ["/data/deep-swe/tasks"]
+    runtime = {
+        "version": "v1",
+        "image_id": image,
+        "aisbench_revision": aisbench,
+        "harbor_revision": harbor,
+        "tool_root": "/benchmark",
+    }
+    path = tmp_path / "nodes.json"
+    path.write_text(
+        json.dumps(
+            {
+                "aisbench_runtime": runtime,
+                node: {"datasets": {"DeepSWE": mounts}, "harbor": {"private_docker": True}},
+            }
+        )
+    )
+    settings = SimpleNamespace(planning_container_config=str(path))
+    task = {
+        "dataset": "DeepSWE",
+        "tool": {"revision": harbor},
+        "compilation": {
+            "config": {"subcommand": "harbor_agent", "params": {"path": mounts[0]}}
+        },
+    }
+    frozen = {
+        "family": "harbor",
+        "revision": aisbench,
+        "image_id": image,
+        "readonly_mounts": mounts,
+        "environment": {},
+        "shared_image": runtime,
+    }
+    assert execution_template(settings, node, task)["revision"] == harbor
+    assert execution_template(settings, node, {**task, "execution_template": frozen}) == frozen
+
+
 def test_container_identity_must_match_owner_even_when_name_and_image_match():
     import json
 

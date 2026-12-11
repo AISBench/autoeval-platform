@@ -69,12 +69,9 @@ def repository_environment(entry, body, settings, registered, history=(), *, aut
         # historical local or other execution modes.
         bindings = [binding for binding in bindings if binding.get("execution") == "docker"][:1]
     else:
-        modes = {binding.get("execution") for binding in bindings}
+        # A manually selected execution mode must not be overridden by unrelated history.
+        bindings = [binding for binding in bindings if binding.get("execution") == execution]
         using_legacy = not roots and bool(bindings)
-        if using_legacy and len(modes) > 1:
-            raise ValueError("已绑定资源有多种运行方式，请在配置详情选择运行方式")
-        if using_legacy and len(modes) == 1:
-            execution = next(iter(modes))
     for binding in bindings:
         if binding.get("execution") == execution:
             if binding.get("ais_bench_root"):

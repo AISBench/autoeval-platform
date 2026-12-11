@@ -101,6 +101,61 @@ def test_registered_paths_require_unique_directory(tmp_path, monkeypatch):
     )
 
 
+def test_manual_execution_mode_ignores_other_history(tmp_path, monkeypatch):
+    from autoeval.catalog.standard_environment import repository_environment
+
+    entry = next(
+        row
+        for row in discover(
+            Bundle.model_validate_json(
+                (Path(__file__).parent / "fixtures/standard_inputs/upstream.json").read_bytes()
+            )
+        )
+        if row["benchmark"] == "GPQA_Diamond"
+    )
+    node = uuid.uuid4()
+    path = tmp_path / "inventory.json"
+    path.write_text(
+        json.dumps(
+            {
+                str(node): {
+                    "executors": {
+                        "aisbench": {"revision": "1" * 40, "image_id": "sha256:" + "1" * 64}
+                    }
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("AE_PLANNING_CONTAINER_CONFIG", str(path))
+    history = [
+        {
+            "runtime_config": {"resource_ids": [str(node)], "execution": "local"},
+            "config": {"params": {}},
+        },
+        {
+            "runtime_config": {"resource_ids": [str(node)], "execution": "docker"},
+            "config": {"params": {}},
+        },
+    ]
+    settings = SimpleNamespace()
+    docker = repository_environment(
+        entry,
+        CompileInput(input_policy="repository", execution="docker"),
+        settings,
+        [node],
+        history,
+    )
+    assert docker.execution == "docker"
+    local = repository_environment(
+        entry,
+        CompileInput(input_policy="repository", execution="local"),
+        settings,
+        [node],
+        history,
+    )
+    assert local.execution == "local"
+
+
 def test_selected_shared_image_prefers_server_tool_root_and_mount(tmp_path, monkeypatch):
     from autoeval.catalog.standard_environment import repository_environment
 

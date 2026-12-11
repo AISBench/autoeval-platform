@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from autoeval.catalog.adaptor_versions import LEGACY_ADAPTOR
 from autoeval.catalog.registry import Asset, AssetVersion
 from autoeval.entrypoints.api import create_app
 from autoeval.evaluation.evaluation_tasks import SubmitTask
@@ -310,14 +311,17 @@ def _patch_adaptor_resolution(monkeypatch):
     return resolve_inputs
 
 
-async def test_unknown_adaptor_revision_does_not_block_submission(monkeypatch):
+async def test_unknown_adaptor_revision_blocks_submission(monkeypatch):
+    from fastapi import HTTPException
+
     body = _adaptor_body()
-    compiled = _adaptor_compiled(body.target_id, adaptor_revision="0" * 40)
+    compiled = _adaptor_compiled(body.target_id, adaptor_revision=LEGACY_ADAPTOR)
     resolve_inputs = _patch_adaptor_resolution(monkeypatch)
-    result = await resolve_inputs(
-        _adaptor_session(compiled), get_settings(), body, preview=True
-    )
-    assert len(result["tasks"]) == 1
+    with pytest.raises(HTTPException, match="adaptor revision") as exc:
+        await resolve_inputs(
+            _adaptor_session(compiled), get_settings(), body, preview=True
+        )
+    assert exc.value.status_code == 422
 
 
 async def test_missing_adaptor_revision_still_blocks_submission(monkeypatch):

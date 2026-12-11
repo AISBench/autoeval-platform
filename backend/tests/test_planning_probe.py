@@ -114,10 +114,11 @@ def test_preflight_blocks_when_tool_scorer_or_dataset_is_missing(tmp_path, monke
 
 
 def test_preflight_passes_when_harbor_revision_differs(tmp_path, monkeypatch):
+    (tmp_path / "scorer.py").write_text("VALUE = 1\n")
     task = {
         "task_id": "deepswe",
         "dataset": "DeepSWE",
-        "tool": {"revision": "a" * 40},
+        "tool": {"revision": "a" * 40, "scorer_reference": "scorer.py"},
         "compilation": {
             "config": {
                 "subcommand": "harbor_agent",
@@ -160,7 +161,7 @@ def test_harbor_preflight_reports_invalid_selection_before_acceptance(tmp_path, 
     task = {
         "task_id": "deepswe",
         "dataset": "DeepSWE",
-        "tool": {"revision": "a" * 40},
+        "tool": {"revision": "a" * 40, "scorer_reference": "scorer.py"},
         "compilation": {
             "config": {
                 "subcommand": "harbor_agent",
@@ -168,6 +169,7 @@ def test_harbor_preflight_reports_invalid_selection_before_acceptance(tmp_path, 
             },
         },
     }
+    (tmp_path / "scorer.py").write_text("VALUE = 1\n")
 
     checked = inspect_dataset(task, networks=networks, validated=set())
 

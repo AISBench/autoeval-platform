@@ -15,15 +15,17 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
 from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR, DEEPSWE_ADAPTOR
 from autoeval.catalog.import_standard_inputs import read_directory
 from autoeval.catalog.standard_inputs import (
     ADAPTOR_REVISION,
+    STANDARD_REPO,
     Bundle,
     CompileInput,
+    StandardInputVersion,
     compile_config,
     digest,
     discover,
@@ -797,4 +799,22 @@ async def test_standard_configs_lists_revisions_and_input_ids_selects_exact_inpu
                 json={**body, "input_ids": {"DeepSWE": str(uuid.uuid4())}},
             )
             assert missing.json()["data"][0]["blocking_reasons"]
+            async with app.state.sessions() as session:
+                other_model_input = await session.scalar(
+                    select(StandardInputVersion)
+                    .where(
+                        StandardInputVersion.repository == STANDARD_REPO,
+                        StandardInputVersion.benchmark == "DeepSWE",
+                        ~StandardInputVersion.source_model.startswith("DeepSeek"),
+                    )
+                    .limit(1)
+                )
+            assert other_model_input is not None
+            mismatched = await client.post(
+                "/api/autoeval/v1/planning/batch-configure",
+                json={**body, "input_ids": {"DeepSWE": str(other_model_input.id)}},
+            )
+            assert mismatched.json()["data"][0]["blocking_reasons"] == [
+                "所选标准输入不适用于该数据集或当前模型"
+            ]
         await transaction.rollback()

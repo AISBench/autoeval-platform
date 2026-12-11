@@ -3,6 +3,7 @@ import copy
 
 from fastapi import HTTPException
 
+from autoeval.catalog.adaptor_versions import EXECUTION_ADAPTORS
 from autoeval.catalog.datasets import DatasetManifest, read_manifest
 from autoeval.catalog.standard_inputs import StandardInputCompilation, StandardInputVersion
 from autoeval.planning.planning_engine import PLANNER_REVISION, apply_concurrency, selected_samples
@@ -107,10 +108,10 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                 allocate_resource(candidates, resource_ids)
         if not compiled.get("input_ready"):
             raise HTTPException(422, "Compilation is blocked or incomplete")
-        if not compiled.get("adaptor_revision"):
+        if compiled.get("adaptor_revision") not in EXECUTION_ADAPTORS:
             raise HTTPException(
                 422,
-                "Compilation is missing its adaptor revision. 请重新生成该数据集的执行配置。",
+                "Compilation uses an unsupported adaptor revision. 请重新生成该数据集的执行配置。",
             )
         binding = compiled.get("credential_binding") or {}
         if binding.get("target_id") != str(body.target_id):

@@ -44,6 +44,7 @@ class ConfiguredDataset(Strict):
     dataset: DatasetName
     compilation_id: uuid.UUID | None = None
     display_name: str | None = None
+    manifest_ids: list[str] | None = None
     blocking_reasons: list[str] = Field(default_factory=list)
 
 
@@ -165,8 +166,9 @@ async def configure_selection(body: ConfigureSelection, request: Request):
                     or row.repository != STANDARD_REPO
                     or row.source_model.startswith("TEST-")
                     or mapped != dataset
+                    or row not in matches
                 ):
-                    item.blocking_reasons = ["所选标准输入不适用于该数据集"]
+                    item.blocking_reasons = ["所选标准输入不适用于该数据集或当前模型"]
                     continue
             else:
                 inputs = [
@@ -210,6 +212,7 @@ async def configure_selection(body: ConfigureSelection, request: Request):
                 item.blocking_reasons = ["此执行配置已归档，请在配置详情选择其他运行环境"]
                 continue
             item.compilation_id = saved.id
+            item.manifest_ids = (saved.payload.get("runtime_config") or {}).get("manifest_ids")
             custom = await session.get(CompilationDisplayName, saved.id)
             item.display_name = (
                 custom.name

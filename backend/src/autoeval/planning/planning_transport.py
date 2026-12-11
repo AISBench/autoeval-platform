@@ -1008,6 +1008,11 @@ def shared_execution_entry(runtime, node, family, task):
     ):
         return None
     revision = runtime.harbor_revision if family == "harbor" else runtime.aisbench_revision
+    frozen = task.get("execution_template") or {}
+    if family == "harbor" and frozen.get("revision") == runtime.aisbench_revision:
+        # Legacy Harbor snapshots stored the AISBench commit as the template revision.
+        # Keep that identity so queued tasks are not reported as template changes.
+        revision = frozen["revision"]
     return {
         **(node.get("harbor", {}) if family == "harbor" else {}),
         "image_id": runtime.image_id, "revision": revision, "readonly_mounts": mounts,
@@ -1061,9 +1066,11 @@ def execution_template(settings, resource_id, task):
         entry = shared_execution_entry(runtime, node, family, task)
     else:
         entry = family_execution_entry(entries, family, revision)
+    # An exact revision template wins; the host-socket helper is only a fallback.
+    exact_entry = entries.get(f"{family}@{revision}")
     host_socket = (
         family == "harbor" and task.get("dataset") == "DeepSWE"
-        and not registration and "deepswe_host_socket" in entries
+        and not registration and exact_entry is None and "deepswe_host_socket" in entries
         and (frozen is None or bool(frozen.get("host_docker_helper")))
     )
     if host_socket:

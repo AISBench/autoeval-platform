@@ -191,14 +191,21 @@ def tool_available(spec):
         if not harbor_available(params):
             return None, ["harbor_unavailable"], warnings
         revision = harbor_actual_revision(params)
-        if revision and expected and revision != expected:
+        expected_harbor = spec.get("harbor_revision") or expected
+        if revision and expected_harbor and revision != expected_harbor:
             warnings.append("harbor_version_differs")
+        _check_scorer(spec, tool, reasons, warnings)
         return revision, reasons, warnings
     revision = _git_revision(root)
     if revision and expected and revision != expected:
         warnings.append("tool_version_differs")
     if not _module_importable(params, "ais_bench", root):
         reasons.append("ais_bench_entry_unavailable")
+    _check_scorer(spec, tool, reasons, warnings)
+    return revision, reasons, warnings
+
+
+def _check_scorer(spec, tool, reasons, warnings):
     scorer = scorer_path(spec)
     if scorer is None:
         reasons.append("scorer_reference_missing")
@@ -211,7 +218,6 @@ def tool_available(spec):
             digest = None
         if digest and digest != tool["scorer_sha256"]:
             warnings.append("scorer_hash_differs")
-    return revision, reasons, warnings
 
 
 
