@@ -2611,6 +2611,8 @@ export interface components {
             compilation_id?: string | null;
             /** Display Name */
             display_name?: string | null;
+            /** Input Id */
+            input_id?: string | null;
             /** Manifest Ids */
             manifest_ids?: string[] | null;
             /** Blocking Reasons */

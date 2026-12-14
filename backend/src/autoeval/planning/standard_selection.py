@@ -47,6 +47,7 @@ class ConfiguredDataset(Strict):
     dataset: DatasetName
     compilation_id: uuid.UUID | None = None
     display_name: str | None = None
+    input_id: uuid.UUID | None = None
     manifest_ids: list[str] | None = None
     blocking_reasons: list[str] = Field(default_factory=list)
 
@@ -210,6 +211,9 @@ async def configure_selection(body: ConfigureSelection, request: Request):
                     ]
                     continue
                 row = inputs[0]
+            # Report the standard actually resolved for this dataset so the console
+            # displays the backend decision instead of a locally guessed revision.
+            item.input_id = row.id
             if not (row.payload.get("files") or {}).get("standard_config.json"):
                 item.blocking_reasons = ["此记录缺少标准参数原文，请同步标准版本"]
                 continue

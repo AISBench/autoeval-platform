@@ -187,6 +187,18 @@ def test_accuracy_to_review(browser_page):
             data = reads.get(path, [])
         elif path == "/planning/resources/preview":
             data = []
+        elif path == "/planning/batch-configure":
+            # Automatic configuration resolves the standard on the backend.
+            data = [
+                {
+                    "dataset": "GPQA",
+                    "compilation_id": config["id"],
+                    "display_name": config["display_name"],
+                    "input_id": "standard-input",
+                    "manifest_ids": [manifest],
+                    "blocking_reasons": [],
+                }
+            ]
         elif path == "/planning/resources/preflight":
             data = {
                 "id": "check",

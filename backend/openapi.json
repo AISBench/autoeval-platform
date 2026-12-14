@@ -8506,6 +8506,18 @@
             ],
             "title": "Display Name"
           },
+          "input_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Id"
+          },
           "manifest_ids": {
             "anyOf": [
               {

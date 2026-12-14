@@ -176,7 +176,8 @@ def tool_available(spec):
     """Capability check: tool files exist and the entry can be imported.
 
     Version and scorer hash differences are reported as warnings; only missing
-    executables, sources or scorers block. Returns ``(revision, reasons, warnings)``.
+    executables, sources or scorers block. Returns ``(revision, reasons, warnings)``
+    so the observed identity can be recorded next to the produced result.
     """
     config = spec["compilation"]["config"]
     params = config.get("params", {})
@@ -203,6 +204,15 @@ def tool_available(spec):
         reasons.append("ais_bench_entry_unavailable")
     _check_scorer(spec, tool, reasons, warnings)
     return revision, reasons, warnings
+
+
+def tool_identity(spec, revision, warnings):
+    """Record the expected and observed tool identity beside the produced result."""
+    return {
+        "expected": spec.get("tool", {}).get("revision"),
+        "actual": revision,
+        "warnings": list(warnings),
+    }
 
 
 def _check_scorer(spec, tool, reasons, warnings):
@@ -1434,15 +1444,21 @@ def execute(folder, spec):
         if config["subcommand"] in {"agentx", "llm_perf"} and config["params"].get("kind") in {"agentx", "inference"}:
             if not performance_adapter_available():
                 raise ValueError("Performance adapter unavailable")
-            _, reasons, _ = tool_available(spec)
+            revision, reasons, warnings = tool_available(spec)
             if reasons:
                 raise ValueError("Tool unavailable: " + reasons[0])
-            return performance_adapter.execute(config["params"], folder, key)
+            return {
+                **performance_adapter.execute(config["params"], folder, key),
+                # The performance result cannot encode its own tool identity; keep the
+                # observed version beside it instead of only the contracted one.
+                "tool_identity": tool_identity(spec, revision, warnings),
+            }
         if not package_available("autoeval-benchmark-adaptor"):
             raise ValueError("Adaptor unavailable")
-        _, reasons, _ = tool_available(spec)
+        revision, reasons, warnings = tool_available(spec)
         if reasons:
             raise ValueError("Tool unavailable: " + reasons[0])
+        identity = tool_identity(spec, revision, warnings)
         config = json.loads(json.dumps(spec["compilation"]["config"]))
         config["params"]["api_key"] = key
         if spec.get("skip_aisbench_warmup"):
@@ -1655,6 +1671,7 @@ def execute(folder, spec):
             "case_contract": contract,
             "tool_exit_code": completed.returncode,
             "diagnostic": result_diagnostic,
+            "tool_identity": identity,
         }
     except Exception:
         # A tool can leave completed trials without producing a valid unified result.

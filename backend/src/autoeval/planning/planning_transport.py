@@ -1053,20 +1053,21 @@ def execution_template(settings, resource_id, task):
     runtime = None
     # Persisted legacy tasks must still resolve against their original template.
     registration = shared_node(config, resource_id) if family in {"aisbench", "harbor"} else None
-    if registration and (frozen is None or "shared_image" in frozen):
+    # A frozen task keeps the execution method it was validated with; only new tasks
+    # prefer an exact revision template over the host-socket helper.
+    frozen_helper = bool(frozen and frozen.get("host_docker_helper"))
+    host_socket = (
+        family == "harbor" and task.get("dataset") == "DeepSWE"
+        and not registration and "deepswe_host_socket" in entries
+        and (frozen_helper or (frozen is None and entries.get(f"{family}@{revision}") is None))
+    )
+    if host_socket:
+        entry = entries["deepswe_host_socket"]
+    elif registration and (frozen is None or "shared_image" in frozen):
         runtime, node = registration
         entry = shared_execution_entry(runtime, node, family, task)
     else:
         entry = family_execution_entry(entries, family, revision)
-    # An exact revision template wins; the host-socket helper is only a fallback.
-    exact_entry = entries.get(f"{family}@{revision}")
-    host_socket = (
-        family == "harbor" and task.get("dataset") == "DeepSWE"
-        and not registration and exact_entry is None and "deepswe_host_socket" in entries
-        and (frozen is None or bool(frozen.get("host_docker_helper")))
-    )
-    if host_socket:
-        entry = entries["deepswe_host_socket"]
     if not entry:
         return None
     if host_socket:
@@ -1129,15 +1130,33 @@ def execution_template(settings, resource_id, task):
     return template
 
 
+def template_revision_matches(task, template):
+    """True when a template keeps the task's contracted or frozen tool revision."""
+    frozen = task.get("execution_template") or {}
+    return template.get("revision") in {
+        task.get("tool", {}).get("revision"),
+        frozen.get("revision"),
+    }
+
+
 def select_execution_template(settings, candidates, supported, task):
-    for candidate in candidates:
-        resource_id = str(candidate)
-        if supported is not None and resource_id not in supported:
-            continue
+    eligible = [
+        str(candidate)
+        for candidate in candidates
+        if supported is None or str(candidate) in supported
+    ]
+    fallback = None
+    # A drifted fallback on an earlier candidate must never outrank an exact template
+    # registered later, so exact matches are resolved across all candidates first.
+    for resource_id in eligible:
         template = execution_template(settings, resource_id, task)
-        if template is not None:
+        if template is None:
+            continue
+        if template_revision_matches(task, template):
             return resource_id, template
-    return None
+        if fallback is None:
+            fallback = (resource_id, template)
+    return fallback
 
 
 async def isolated_transport(session, settings, resource_id, owner, template, *, container_id=None):

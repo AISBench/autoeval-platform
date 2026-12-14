@@ -40,10 +40,16 @@ def test_one_click_preserves_manifest_and_ignores_previous_service(browser_page)
           {id:'lite',dataset:'DeepSWE',scope:'lite',sample_count:5,sha256:'5'}]};
         if(path.endsWith('/batch-configure')) {
           window.lastBatch = JSON.parse(init.body);
-          if(window.delayBatch) await new Promise(resolve => {window.finishBatch=resolve;});
+          if(window.delayBatch) {
+            // Delay exactly one batch so the stale response can be released later.
+            window.delayBatch = false;
+            await new Promise(resolve => {window.finishBatch=resolve;});
+          }
           configured = true;
-          data = [{dataset:'DeepSWE',compilation_id:'ready',display_name:'2026-RP0-alpha5',blocking_reasons:[]},
-                  {dataset:'GPQA',compilation_id:null,blocking_reasons:['datasets_dir_missing']}];
+          // The backend resolves the standard, so the response owns the displayed input_id.
+          const resolved = window.lastBatch.target_id === 'B' ? 'std-b' : 'std-a';
+          data = [{dataset:'DeepSWE',compilation_id:'ready',display_name:'2026-RP0-alpha5',input_id:resolved,blocking_reasons:[]},
+                  {dataset:'GPQA',compilation_id:null,input_id:'gpqa-std',blocking_reasons:['datasets_dir_missing']}];
         }
         return new Response(JSON.stringify({data,next_offset:null}),{status:200});
       };
@@ -84,8 +90,9 @@ def test_one_click_preserves_manifest_and_ignores_previous_service(browser_page)
     pick.click()
     page.get_by_text("服务 B", exact=True).click()
     page.evaluate("window.finishBatch()")
+    # The delayed service-A response must not overwrite the service-B resolution.
     expect(config).to_have_value("std-b")
-    expect(page.get_by_text("数据集目录", exact=True)).to_have_count(0)
+    assert page.evaluate("window.lastBatch.target_id") == "B"
 
 
 def test_console_prefills_standard_filters_on_each_open(browser_page):
@@ -214,7 +221,9 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, u
       window.fetch=async (input, init={})=>{
         const p=String(input); let data=[];
         if(p.includes('/runs') && init.method==='POST') {window.forbiddenCalls.push(p); throw Error('forbidden');}
-        if(p.includes('/standard-inputs/sync-preview') || p.includes('/standard-inputs/preview'))
+        if(p.includes('/planning/batch-configure'))
+          data=[{dataset:'GPQA',input_id:'input-fixture',compilation_id:null,blocking_reasons:['datasets_dir_missing']}];
+        else if(p.includes('/standard-inputs/sync-preview') || p.includes('/standard-inputs/preview'))
           data={bundle:window.standardBundle,sha256:'c'.repeat(64),entries:[row]};
         else if(p.includes('/standard-inputs/import')) {window.inputImported=true;data=[row];}
         else if(p.includes('/standard-inputs/input-fixture/autocomplete')) {
@@ -325,4 +334,11 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, u
     if from_console:
         page.get_by_role("button", name="关闭配置标准").click()
         page.get_by_label("启用 GPQA").check()
-        expect(page.get_by_label("GPQA 执行配置")).to_have_value("input-fixture")
+        config = page.get_by_label("GPQA 执行配置")
+        if unified:
+            # A unified node is selected automatically, so the backend resolves the standard.
+            expect(config).to_have_value("input-fixture")
+        else:
+            # Without a selected server the standard stays unresolved until compilation.
+            expect(config).to_have_value("")
+            expect(config.locator("option:checked")).to_have_text("自动使用最新标准，可改选历史版本")

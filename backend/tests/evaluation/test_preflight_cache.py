@@ -8,7 +8,7 @@ import pytest
 
 from autoeval.planning import planning_worker, preflight_cache
 from autoeval.planning.artifacts import current_preflight
-from autoeval.planning.planning_transport import execution_template
+from autoeval.planning.planning_transport import execution_template, select_execution_template
 from autoeval_runtime import planning_runtime
 
 
@@ -132,6 +132,56 @@ def test_exact_harbor_template_precedes_host_socket_fallback(tmp_path):
     fallback = execution_template(settings, node, task)
     assert fallback["revision"] == host["revision"]
     assert fallback["host_docker_helper"] == host["host_docker_helper"]
+
+
+def test_exact_template_beats_drifted_fallback_across_candidates(tmp_path):
+    drifted, exact = str(uuid4()), str(uuid4())
+    inventory = {
+        drifted: {"executors": {"harbor": {
+            "revision": "old-rev", "image_id": "sha256:" + "1" * 64, "private_docker": True}}},
+        exact: {"executors": {"harbor@rev": {
+            "revision": "rev", "image_id": "sha256:" + "2" * 64, "private_docker": True}}},
+    }
+    path = tmp_path / "inventory.json"
+    path.write_text(json.dumps(inventory))
+    settings = SimpleNamespace(planning_container_config=str(path))
+    task = {"dataset": "DeepSWE", "tool": {"revision": "rev"}, "compilation": {"config": {}}}
+    # Registration order must not decide between a drifted fallback and an exact template.
+    for candidates in ([drifted, exact], [exact, drifted]):
+        resource_id, template = select_execution_template(settings, candidates, None, task)
+        assert resource_id == exact
+        assert template["image_id"] == "sha256:" + "2" * 64
+    task["tool"]["revision"] = "unregistered"
+    resource_id, template = select_execution_template(settings, [drifted, exact], None, task)
+    assert resource_id == drifted and template["revision"] == "old-rev"
+
+
+def test_frozen_deepswe_host_socket_keeps_its_execution_method(tmp_path):
+    node = str(uuid4())
+    socket_image = "sha256:" + "2" * 64
+    inventory = {node: {"executors": {
+        "harbor@rev": {"revision": "rev", "image_id": "sha256:" + "1" * 64, "private_docker": True},
+        "deepswe_host_socket": {
+            "revision": "host-rev", "image_id": socket_image,
+            "host_docker_helper": "/opt/autoeval/socket-helper"},
+    }}}
+    path = tmp_path / "inventory.json"
+    path.write_text(json.dumps(inventory))
+    settings = SimpleNamespace(planning_container_config=str(path))
+    task = {
+        "dataset": "DeepSWE",
+        "tool": {"revision": "rev"},
+        "compilation": {"config": {}},
+        "execution_template": {
+            "revision": "host-rev", "image_id": socket_image,
+            "host_docker_helper": "/opt/autoeval/socket-helper",
+        },
+    }
+    # A queued task validated against the host-socket helper must not switch to the
+    # exact revision template that appeared after an upgrade.
+    selected = execution_template(settings, node, task)
+    assert selected["image_id"] == socket_image
+    assert selected["host_docker_helper"] == "/opt/autoeval/socket-helper"
 
 
 def test_shared_image_fallback_still_checks_dataset_mount(tmp_path):

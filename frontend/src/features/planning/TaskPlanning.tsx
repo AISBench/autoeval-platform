@@ -184,6 +184,8 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const [resource, setResource] = useState("");
   const manualNodeSelection = useRef(false);
   const manualSnapshots = useRef(new Set<string>());
+  // Datasets whose standard version the user picked explicitly; only these send input_ids.
+  const explicitStandards = useRef(new Set<string>());
   const [resourceIds, setResourceIds] = useState<string[]>([]);
   const [loadedOptions, setOptions] = useState<Options>({ compilations: [], manifests: [], curves: [] });
   const options = useMemo(() => {
@@ -206,14 +208,17 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const standardConfigs = standardCatalog.target === target ? standardCatalog.rows : [];
   const [standardError, setStandardError] = useState("");
   const standardGeneration = useRef(0);
-  // Backend already sorts by creation time; keep a local sort so "latest" stays stable offline.
-  const latestStandard = (dataset: string) => standardConfigs
-    .filter(config => config.dataset === dataset)
-    .sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""))[0];
+  const autoManifest = (manifests: Options["manifests"]) => {
+    // The sample range decides the score: only a unique full manifest may be implicit.
+    const full = manifests.filter(manifest => manifest.scope === "full");
+    return full.length === 1 ? full[0].id : "";
+  };
   useEffect(() => {
     setSelection({});
     setStandardCatalog({ target, rows: [] });
     setStandardError("");
+    explicitStandards.current.clear();
+    manualSnapshots.current.clear();
     const generation = ++standardGeneration.current;
     if (!target) return;
     void apiGet<StandardConfig[]>(`/planning/standard-configs?target_id=${encodeURIComponent(target)}`)
@@ -400,22 +405,27 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const checking = !!preflight && ["pending", "running"].includes(preflight.state);
   const preflightLabel = !preflight ? (checkError ? "请求失败" : checkExpired ? "已过期" : "未检查") : ({ pending: "排队中", running: "检查中", completed: preflight.result?.execution_ready ? "检查通过" : "存在阻塞", failed: "检查失败", cancelled: "已取消" } as Record<string, string>)[preflight.state] || "状态待确认";
   const preflightTone = checking ? "checking" : preflight?.result?.execution_ready ? "passed" : "blocked";
+  const configGeneration = useRef(0);
+  const autoCompiled = useRef(new Set<string>());
   const autoFillDataset = (dataset: string, active: boolean) => {
     setEnabled(rows => active ? [...new Set([...rows, dataset])] : rows.filter(row => row !== dataset));
+    explicitStandards.current.delete(dataset);
+    // Re-enabling must compile again instead of reusing the previous attempt record.
+    for (const key of [...autoCompiled.current]) {
+      if (key.startsWith(`${target}|${resource}|${dataset}|`)) autoCompiled.current.delete(key);
+    }
     if (!active) { manualSnapshots.current.delete(dataset); setSelection(rows => ({ ...rows, [dataset]: { standard: "", compilation: "", manifest: "" } })); return; }
-    // Selecting a dataset only seeds the newest standard revision; compilation stays explicit.
-    const full = options.manifests.filter(m => m.dataset === dataset && m.scope === "full");
+    // Selecting a dataset defers the standard to the backend; compilation stays explicit.
+    const manifests = options.manifests.filter(manifest => manifest.dataset === dataset);
     setSelection(rows => ({ ...rows, [dataset]: {
-      standard: latestStandard(dataset)?.input_id || "",
+      standard: "",
       compilation: "",
-      manifest: full[0]?.id || "",
+      manifest: autoManifest(manifests),
     } }));
   };
   const [configuring, setConfiguring] = useState(false);
   const [configFeedback, setConfigFeedback] = useState<Record<string, string>>({});
   const [configError, setConfigError] = useState("");
-  const configGeneration = useRef(0);
-  const autoCompiled = useRef(new Set<string>());
   const configContext = JSON.stringify([target, enabled, manualNodeSelection.current ? resourceIds : []]);
   useEffect(() => {
     setConfiguring(false); setConfigFeedback({}); setConfigError("");
@@ -425,13 +435,16 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const compileSelection = async (datasetsToConfigure: string[], inputIds?: Record<string, string>) => {
     if (!target || !datasetsToConfigure.length) return;
     const generation = ++configGeneration.current;
+    // Only an explicit standard choice is sent; automatic resolution belongs to the backend,
+    // which applies the newest revision to every dataset of one task.
     const requested = Object.fromEntries(datasetsToConfigure.map(dataset =>
-      [dataset, inputIds?.[dataset] ?? latestStandard(dataset)?.input_id ?? ""]));
+      [dataset, inputIds?.[dataset] ?? ""]));
     const startingSelection = Object.fromEntries(datasetsToConfigure.map(dataset => [dataset, selection[dataset]]));
     if (!inputIds) for (const dataset of datasetsToConfigure) manualSnapshots.current.delete(dataset);
     for (const dataset of datasetsToConfigure) {
-      const standard = requested[dataset];
-      if (standard) autoCompiled.current.add(`${target}|${resource}|${dataset}|${standard}`);
+      // Remember the attempt so a blocked dataset is not retried on every render.
+      const standard = requested[dataset] || selection[dataset]?.standard || "";
+      autoCompiled.current.add(`${target}|${resource}|${dataset}|${standard}`);
     }
     setConfiguring(true); setConfigError(""); setConfigFeedback({});
     try {
@@ -458,16 +471,16 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
           // A late response must not overwrite a newer standard or saved snapshot choice.
           const starting = startingSelection[row.dataset];
           if (previous.standard !== (starting?.standard || "") || manualSnapshots.current.has(row.dataset)) continue;
-          const standard = requestedStandard || previous.standard;
+          const standard = requestedStandard || row.input_id || previous.standard;
           const allowed = row.manifest_ids;
           const manifests = options.manifests.filter(manifest => manifest.dataset === row.dataset);
           const eligible = Array.isArray(allowed)
             ? manifests.filter(manifest => allowed.includes(manifest.id))
             : manifests;
+          // Keep an explicit choice that is still eligible; otherwise only a unique full
+          // manifest is implicit, so the sample range is never narrowed without the user.
           const manifest = eligible.find(item => item.id === previous.manifest)?.id
-            ?? eligible.find(item => item.scope === "full")?.id
-            ?? eligible[0]?.id
-            ?? "";
+            ?? autoManifest(eligible);
           next[row.dataset] = { standard, compilation: row.compilation_id || "", manifest };
         }
         return next;
@@ -485,19 +498,23 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     if (!target || !resource || configuring) return;
     const pending = enabled.filter(dataset => {
       if (manualSnapshots.current.has(dataset)) return false;
-      const standard = selection[dataset]?.standard;
-      if (!standard) return false;
       const compilation = options.compilations.find(c => c.id === selection[dataset]?.compilation);
       const bound = compilation?.runtime_config?.resource_ids;
       const needsCompile = !compilation || compilation.runtime_config?.execution !== "docker"
         || !Array.isArray(bound) || !selectedResourceIds.every(id => bound.includes(id));
+      const standard = selection[dataset]?.standard || "";
       return needsCompile && !autoCompiled.current.has(`${target}|${resource}|${dataset}|${standard}`);
     });
     if (!pending.length) return;
     for (const dataset of pending) {
-      autoCompiled.current.add(`${target}|${resource}|${dataset}|${selection[dataset].standard}`);
+      autoCompiled.current.add(`${target}|${resource}|${dataset}|${selection[dataset]?.standard || ""}`);
     }
-    void compileSelection(pending, Object.fromEntries(pending.map(dataset => [dataset, selection[dataset].standard])));
+    // Only a standard the user picked explicitly is sent; everything else is resolved
+    // by the backend so one task never mixes the newest revision with a historical one.
+    const explicit = Object.fromEntries(pending
+      .filter(dataset => explicitStandards.current.has(dataset) && selection[dataset]?.standard)
+      .map(dataset => [dataset, selection[dataset].standard]));
+    void compileSelection(pending, Object.keys(explicit).length ? explicit : undefined);
   }, [target, resource, enabled, selection, options.compilations, configuring, selectedResourceIds]);
   const allDatasetsEnabled = datasets.every(dataset => enabled.includes(dataset));
   const toggleAllDatasets = () => {
@@ -516,31 +533,25 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     const next = { ...selection };
     const boundIds = new Set(resourceIds);
     for (const dataset of enabled) {
-      // A chosen standard version owns this row. Compilation is generated automatically once
-      // target, dataset and server are known; this effect only reuses an existing compatible snapshot.
+      // A resolved standard owns this row; without one the backend resolves the newest
+      // revision during compilation instead of reusing a historical snapshot here.
       if (selection[dataset]?.standard) continue;
-      const standard = latestStandard(dataset)?.input_id || "";
-      if (standard && !manualSnapshots.current.has(dataset)) {
-        next[dataset] = { standard, compilation: "", manifest: selection[dataset]?.manifest || "" };
-        changed = true;
-        continue;
-      }
-      const candidates = options.compilations.filter(c => c.target_id === target && c.input_ready && c.dataset === dataset && (!Array.isArray(c.runtime_config?.resource_ids) || (c.runtime_config.resource_ids as string[]).some(id => resources.rows.some(r => r.id === id))));
-      const current = candidates.find(c => c.id === selection[dataset]?.compilation);
-      const chosen = current ?? candidates[0];
-      if (!chosen) {
-        if (!selection[dataset] || selection[dataset].standard !== standard) {
-          next[dataset] = { standard, compilation: selection[dataset]?.compilation || "", manifest: selection[dataset]?.manifest || "" };
-          changed = true;
-        }
-        continue;
-      }
-      const allowed = chosen.runtime_config?.manifest_ids;
+      // Only an explicit snapshot choice is kept; it is never replaced silently.
+      if (!manualSnapshots.current.has(dataset)) continue;
+      const current = options.compilations.find(c => c.id === selection[dataset]?.compilation
+        && c.target_id === target && c.input_ready && c.dataset === dataset
+        && (!Array.isArray(c.runtime_config?.resource_ids) || (c.runtime_config.resource_ids as string[]).some(id => resources.rows.some(r => r.id === id))));
+      if (!current) continue;
+      const allowed = current.runtime_config?.manifest_ids;
       const manifests = options.manifests.filter(m => m.dataset === dataset && (!Array.isArray(allowed) || allowed.includes(m.id)));
-      const full = manifests.filter(m => m.scope === "full");
-      const manifest = manifests.some(m => m.id === selection[dataset]?.manifest) ? selection[dataset].manifest : full[0]?.id || "";
-      if (selection[dataset]?.compilation !== chosen.id || selection[dataset]?.manifest !== manifest || selection[dataset]?.standard !== standard) { next[dataset] = { standard, compilation: chosen.id, manifest }; changed = true; }
-      const ids = chosen.runtime_config?.resource_ids;
+      const manifest = manifests.some(m => m.id === selection[dataset]?.manifest)
+        ? selection[dataset].manifest
+        : autoManifest(manifests);
+      if (selection[dataset]?.compilation !== current.id || selection[dataset]?.manifest !== manifest) {
+        next[dataset] = { standard: selection[dataset]?.standard || "", compilation: current.id, manifest };
+        changed = true;
+      }
+      const ids = current.runtime_config?.resource_ids;
       if (!manualNodeSelection.current && Array.isArray(ids)) for (const id of ids) if (typeof id === "string" && resources.rows.some(r => r.id === id)) boundIds.add(id);
     }
     if (changed) setSelection(next);
@@ -677,10 +688,12 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
         <td data-label="执行配置">
           <DatasetSelect label={`${d} 执行配置`} disabled={!active || !target}
             value={selection[d]?.standard || ""}
-            placeholder={!target ? "先选择模型服务" : !standards.length ? "该模型在标准仓没有此数据集配置" : "请选择执行配置"}
+            placeholder={!target ? "先选择模型服务" : !standards.length ? "该模型在标准仓没有此数据集配置" : "自动使用最新标准，可改选历史版本"}
             options={standards.map(config => ({ id: config.input_id, label: `${config.version_name} · ${config.source_model}${(versionCounts.get(config.version_name) || 0) > 1 ? ` · ${config.revision.slice(0, 8)}` : ""}` }))}
             onChange={standard => {
               manualSnapshots.current.delete(d);
+              if (standard) explicitStandards.current.add(d);
+              else explicitStandards.current.delete(d);
               setSelection(rows => ({ ...rows, [d]: { standard, compilation: "", manifest: standard ? rows[d]?.manifest || "" : "" } }));
             }} />
           <DatasetSelect label={`${d} 已保存执行快照`} disabled={!active || !snapshots.length}
@@ -698,9 +711,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
                 manifest.dataset === d && (!Array.isArray(allowed) || allowed.includes(manifest.id)));
               setSelection(rows => ({ ...rows, [d]: { ...rows[d], compilation,
                 manifest: manifests.find(manifest => manifest.id === rows[d]?.manifest)?.id
-                  ?? manifests.find(manifest => manifest.scope === "full")?.id
-                  ?? manifests[0]?.id
-                  ?? "" } }));
+                  ?? autoManifest(manifests) } }));
             }} />
           {active && configFeedback[d] && <small role="status">{configFeedback[d]}</small>}
           {active && planned && <small>{hostNames.get(planned.assigned_resource_id)} · {planned.execution_mode}
