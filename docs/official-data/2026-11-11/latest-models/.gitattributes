@@ -2,3 +2,6 @@
 *.md -text
 *.json -text
 *.png -text
+*.raw -text whitespace=-blank-at-eol
+figures/logo.svg -text
+deepseek/LICENSE -text whitespace=trailing-space,space-before-tab,cr-at-eol

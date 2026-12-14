@@ -100,6 +100,13 @@ def benchmark(label):
 
 def capture():
     OUT.mkdir(parents=True, exist_ok=True)
+    evidence_file = OUT / "evidence.json"
+    recorded_hashes = {}
+    if evidence_file.is_file():
+        recorded_hashes = {
+            row["source_file"]: row["sha256"]
+            for row in json.loads(evidence_file.read_text(encoding="utf-8"))
+        }
     metadata = json.loads((OUT.parent / "deepswe/model-metadata.json").read_text(encoding="utf-8"))[
         "metadata"
     ]
@@ -111,16 +118,24 @@ def capture():
     }
     entries, evidence, identities = [], [], {}
     for hf, model, index, header in SPECS:
-        # Capture once; reruns use immutable bytes, not a moving main branch.
+        # A link-corrected reading copy has a separate byte-for-byte source snapshot.
         card = OUT / (hf.replace("/", "--") + ".md")
-        if not card.exists():
-            card.write_bytes(
-                urllib.request.urlopen(
-                    f"https://huggingface.co/{hf}/raw/main/README.md", timeout=30
-                ).read()
-            )
-        raw = card.read_bytes()
+        snapshot = card.with_suffix(".md.raw")
+        expected_sha = recorded_hashes.get(snapshot.name, recorded_hashes.get(card.name))
+        if snapshot.name in recorded_hashes or snapshot.is_file():
+            card = snapshot
+        if card.is_file():
+            raw = card.read_bytes()
+        else:
+            with urllib.request.urlopen(
+                f"https://huggingface.co/{hf}/raw/main/README.md", timeout=30
+            ) as response:
+                raw = response.read()
         sha = hashlib.sha256(raw).hexdigest()
+        if expected_sha is not None and sha != expected_sha:
+            raise ValueError(f"SHA-256 mismatch for archived model card: {card.name}")
+        if not card.exists():
+            card.write_bytes(raw)
         ms_file = OUT / (model.replace("/", "--") + ".identity.json")
         if not ms_file.exists():
             ms_file.write_bytes(

@@ -19,7 +19,7 @@ FastAPI 提供接口，Temporal 执行工作流与活动，PostgreSQL 保存业�
 | `AE_PLANNING_CONTAINER_CONFIG` | 客户 SSH 执行资源到固定容器、镜像及可选共享 runtime_root 的保护映射 |
 | `AE_LANGFUSE_*` | 内部导入地址、浏览器地址、项目与后端项目密钥 |
 
-配置示例中的 S3 9000 端口不代表持久化保证。真实证据使用[恢复指南](../docs/development-recovery.md)中的持久化配置；Moto 仅用于协议测试，不保存正式历史产物。
+配置示例中的 S3 9000 端口不代表持久化保证。真实证据使用[恢复指南](../docs/operations/development-recovery.md)中的持久化配置；Moto 仅用于协议测试，不保存正式历史产物。
 
 ### 生产 OAuth 与诊断接口
 
@@ -45,12 +45,10 @@ FastAPI 提供接口，Temporal 执行工作流与活动，PostgreSQL 保存业�
 `AE_AUTH_MODE=aiclusterhub` 用于作为 AiClusterHub 子应用运行：对接层注入 `X-AE-Auth-Token`
 与 `X-AE-User-*` 后自动建立普通用户，前端跳过登录页；管理员仍可从原生入口使用用户名密码登录。
 该模式必须配置 `AE_AICLUSTERHUB_TOKEN`，并与对接层的 `AE_AUTH_TOKEN` 保持一致。
-完整配置、部署、验证与回滚步骤见 [AiClusterHub 认证模式部署指南](../docs/aiclusterhub-auth-mode.md)。
+完整配置、部署、验证与回滚步骤见 [AiClusterHub 认证模式部署指南](../docs/operations/aiclusterhub-auth-mode.md)。
 
 
-身份和权限数据库专项使用 `AE_INFRA_TEST=1` 和 `AE_INFRA_DATABASE_URL`。
-先将 `AE_DATABASE_URL` 指向同一隔离 PostgreSQL 并在 `backend/` 执行
-`uv run alembic upgrade head`。报告证据专项还需可写的测试用 S3 桶。
+开发验证使用独立 PostgreSQL。核心数据库用例与 S3、Temporal 专项的环境条件见[测试指南](tests/README.md)。
 
 ## 安装、迁移与 API
 
@@ -101,7 +99,7 @@ SSH 隔离预检使用 `GET /api/autoeval/v1/planning/probes/{job_id}` 查询进
 
 统一测评使用冻结的配置、工具版本、清单及资源身份。SSH 校验固定主机指纹；受控 runtime 独立下发到执行环境，不回退到任意宿主命令。工具依赖与工具镜像需要单独安装，修改本机源代码不等于远端已发布。
 
-Harbor 通过宿主 Docker socket 执行时，日志与任务目录需要宿主机和 runner 的同绝对路径共享挂载。`planning-container.json` 的可选 `runtime_root` 只存在于后端受保护配置中。详情见 [Langfuse / AutomationBench 环境说明](../docs/langfuse-integration.md)。
+Harbor 通过宿主 Docker socket 执行时，日志与任务目录需要宿主机和 runner 的同绝对路径共享挂载。`planning-container.json` 的可选 `runtime_root` 只存在于后端受保护配置中。详情见 [Langfuse / AutomationBench 环境说明](../docs/integrations/langfuse/langfuse-integration.md)。
 
 结果归档保留原生输出和每次尝试。执行状态、评分完整性与当前证据状态分别判断；缺测不补零，结果未知不重复发送模型请求，清理无法确认时保留资源占用与失败历史。
 
@@ -122,7 +120,7 @@ Harbor 轨迹导入失败不修改测评成绩。只有确认导入成功才提�
 
 API、Worker、Dispatcher 和 Reconciler 命令位于 `autoeval.entrypoints`，规划协调位于 `autoeval.planning.planning_worker`。
 
-接口输入输出、ORM 注册与实体外键见[数据契约与实体关系](../docs/backend-data-model.md)。
+接口输入输出、ORM 注册与实体外键见[数据契约与实体关系](../docs/platform/architecture/backend-data-model.md)。
 
 Harbor 运行中的任务详情通过 `summary.progress` 返回样本进度。`total_count` 来自本次子作业冻结的样本集合，`finish_count` 按已写出终态结果的样本去重，同一样本的多个 trial 只计一次。
 
@@ -143,16 +141,14 @@ uv run ruff check .
 uv export --frozen --no-dev --no-emit-project --format requirements-txt --output-file requirements.lock.txt
 ```
 
-默认测试不触发真实模型调用。`AE_INFRA_TEST`、`AE_SSH_SIM_TEST`、`AE_BROWSER_TEST` 等专项需要相应真实依赖；跳过不代表通过。PostgreSQL 的 JSONB、并发锁及约束不使用 SQLite 替代验收。浏览器操作、环境变量和证据目录见[浏览器检查说明](tests/browser_checks/README.md)。
+PR 在已迁移的临时 PostgreSQL 上启用 `AE_CORE_POSTGRES_TEST=1`，验证标准配置导入、任务提交与去重、轮次确认和榜单评审。固定产物、浏览器与真实服务的运行入口见[核心业务回归](tests/README.md)。
 
 ## 接入、部署与验收入口
 
-- [统一测评任务](../docs/unified-evaluation-tasks.md)、[任务规划](../docs/task-planning.md)、[标准输入](../docs/standard-inputs.md)、[统一输出](../docs/unified-output-integration.md)。
-- [AISBench](../docs/aisbench-integration.md)、[AutomationBench](../docs/automationbench-integration.md)、[Harbor 安装](../docs/harbor-adapter-install-2026-11-16.md)、[Langfuse](../docs/langfuse-integration.md)。
-- [GPQA 20 题真实验收](../docs/live-e2e-gpqa20-2026-11-16.md)、[AutomationBench 真实轨迹验收](../docs/automationbench-langfuse-acceptance-2026-11-17.md)。
-- [存储与恢复](../docs/development-recovery.md)、[内网发布操作](../deploy/intranet/README.md)。
-
-原按时间追加的模块说明与早期探索命令保留在[后端 README 历史快照](../docs/backend-readme-history-2026-11-17.md)，仅作追溯，不作为当前启动步骤。
+- [统一测评任务](../docs/evaluation/tasks/unified-evaluation-tasks.md)、[任务规划](../docs/planning/task-planning.md)、[标准输入](../docs/catalog/standard-inputs.md)、[统一输出](../docs/integrations/unified-output-integration.md)。
+- [AISBench](../docs/integrations/aisbench/records/aisbench-integration.md)、[AutomationBench](../docs/integrations/automationbench/automationbench-integration.md)、[Harbor 安装](../docs/integrations/automationbench/records/harbor-adapter-install-2026-11-16.md)、[Langfuse](../docs/integrations/langfuse/langfuse-integration.md)。
+- [GPQA 20 题真实验收](../docs/acceptance/live-e2e-gpqa20-2026-11-16.md)、[AutomationBench 真实轨迹验收](../docs/integrations/automationbench/records/automationbench-langfuse-acceptance-2026-11-17.md)。
+- [存储与恢复](../docs/operations/development-recovery.md)、[内网发布操作](../deploy/intranet/README.md)。
 
 ### R13 remote execution templates
 
@@ -209,23 +205,7 @@ PEIR and AgentX currently have tool identifiers and template matching tests.
 Production submission and native output adapters require their tool contracts.
 
 新任务的工作流与活动使用 `autoeval.dataset-containers.v1` 队列。本版 `planning-execution` 同时监听历史活动队列，升级时先启动 Worker 再切换 API。
-同机隔离验收可设置 `AE_ISOLATION_RESOURCE_ID` 为已登记 AISBench 镜像的 SSH 资源 UUID，执行 `uv run pytest -q -s tests/test_dataset_container_ssh.py`。此用例启动三个固定输出容器，使用配置的对象存储保存验收记录并校验回读，模型请求数为零。
-
-The optional lifecycle fixtures in `tests/test_isolated_execution.py` accept
-`AE_ISOLATED_SSH_CONFIG`, a protected JSON file for an approved test node.
-Provide `host`, `port`, `username`, `fingerprint`, `workdir`, `auth_kind`,
-`credential_ref` from the secret store, and the full `image_id` of a preloaded
-Python image. The SSH variants exercise remote Docker and SFTP using fixed
-framework jobs with no model calls.
-
-Use `AE_ISOLATED_NATIVE_SSH_CONFIG` to opt in to the AISBench and Harbor native
-smoke tests. The protected JSON has `aisbench` and `harbor` entries. Each entry
-provides `connection` fields from the SSH fixture above excluding `image_id`,
-the resolved execution `template`, an adaptor `spec` without credentials,
-`model_credential_ref`, `dataset`, and frozen `samples` with `tool_case_id` and `sample_id`. Use a bounded
-AISBench fixture configured for a controlled model response and a Harbor
-fixture configured for a no-model trial. Both tests exercise preflight,
-native execution, SSH result retrieval, and removal on the configured node.
+已有 SSH、容器并发及清理验证的环境和结果见 [R13 验收记录](../docs/acceptance/r13-acceptance.md)。当前自动化回归按[核心流程](tests/README.md)运行。
 
 The AISBench source lock records exact file bytes. For a disposable checkout at
 the locked commit, run `python deploy/executors/aisbench/prepare_r13_aisbench_source.py <checkout>`

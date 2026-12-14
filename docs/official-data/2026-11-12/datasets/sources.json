@@ -11,12 +11,23 @@
   },
   {
     "url": "https://raw.githubusercontent.com/idavidrein/gpqa/main/README.md",
-    "file": "gpqa.txt",
+    "file": "gpqa.txt.raw",
+    "reading_copy": "gpqa.txt",
     "sha256": "0be2cf410fecf82fb811f02e2314ecc5a19decc1515014498e59bae4680d4d81"
   },
   {
     "url": "https://deepswe.datacurve.ai/artifacts/v1.1/leaderboard-live.json",
     "file": "deepswe.txt",
     "sha256": "a7c15d66288fd249c020b9931c017b92d1a3b90e480b3ff34974b752bd030019"
+  },
+  {
+    "url": "https://github.com/zapier/AutomationBench/blob/4a8e1061254004d9dac807054eed33fad7d1ff14/visualizer/README.md",
+    "file": "visualizer/README.md",
+    "sha256": "288b6358047611307dbc3a226c55e8a3593f0732ba3a5a8e797a74f58854cbc1"
+  },
+  {
+    "url": "https://github.com/zapier/AutomationBench/blob/4a8e1061254004d9dac807054eed33fad7d1ff14/LICENSE",
+    "file": "visualizer/LICENSE",
+    "sha256": "c6f9d87aff6d627d5cd78cb09364dafed7d6f1c4bb7a91183d57377157e96ba4"
   }
 ]

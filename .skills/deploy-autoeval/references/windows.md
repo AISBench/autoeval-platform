@@ -53,7 +53,7 @@ docker compose --env-file $composeEnv -f deploy/local/compose.yaml exec -T postg
 docker compose --env-file backend/.env -f deploy/local/compose.storage-durable.yaml ps
 ~~~
 
-两个 Compose 文件分别启动；基础文件的 storage 在 9000 提供 Moto，仅在隔离协议测试需要时单独运行 docker compose --env-file $composeEnv -f deploy/local/compose.yaml up -d storage。业务端使用 9002。历史环境若指向 Moto，先按 docs/development-recovery.md 停写、预览对象迁移和逐对象比对，再切换后端。不要只改 endpoint。Temporal 起不来时核对 temporal-data-init 的退出状态、持久卷和 7233 监听。
+两个 Compose 文件分别启动；基础文件的 storage 在 9000 提供 Moto，仅在隔离协议测试需要时单独运行 docker compose --env-file $composeEnv -f deploy/local/compose.yaml up -d storage。业务端使用 9002。历史环境若指向 Moto，先按 docs/operations/development-recovery.md 停写、预览对象迁移和逐对象比对，再切换后端。不要只改 endpoint。Temporal 起不来时核对 temporal-data-init 的退出状态、持久卷和 7233 监听。
 
 ## 应用及后台
 

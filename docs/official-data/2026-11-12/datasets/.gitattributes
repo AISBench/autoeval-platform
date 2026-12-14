@@ -1,2 +1,4 @@
 *.txt -text
 *.json -text
+*.raw -text
+visualizer/* -text

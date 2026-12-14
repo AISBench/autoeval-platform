@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux / Bash, Docker Compose v2. See docs/platform-update.md.
+# Linux / Bash, Docker Compose v2. See docs/operations/platform-update.md.
 set -Eeuo pipefail
 umask 077
 rev=${REV:?full source commit required for build, check and apply}

@@ -30,7 +30,8 @@
 
 ## 来源与口径
 
-- `entries.json` 是补录内容；`evidence.json` 记录模卡行、列索引或图片区域及 SHA-256；原始模卡和 ModelScope 身份响应保存在同目录。
+- [补录成绩](entries.json)与[来源证据](evidence.json)按 `source_key` 对应。复核 SHA-256 时读取证据中 `source_file` 指定的文件。两份 DeepSeek 和两份 GLM 模卡的 `.md` 供阅读，同名 `.md.raw` 保留采集时的字节，供导入和复核使用。
+- DeepSeek 两个版本共用的[许可证](deepseek/LICENSE)、[编码说明](deepseek/encoding/README.md)和[推理说明](deepseek/inference/README.md)在各自的发布仓中摘要相同。Flash 的[评测说明](deepseek/evaluation/README.md)、两张配图以及 Kimi、MiniMax 的标志图按对应 ModelScope 发布文件的 SHA-256 核对。
 - 原始量表保持为厂商公布值，统一标记 publisher_reported_score / points，不假称为同条件复现。
 - Terminal-Bench 2.1、3.0、4.0 分开；AutomationBench-AA 独立；MMMU-Pro 的无工具和 Python 工具成绩分别留存，不能平均。
 - 未公开的评测时间保持缺失；Kimi K3.1 Pro 日期使用官方 Kimi Code 完整上线日期，保留日期口径。其他未知字段显示 -。
