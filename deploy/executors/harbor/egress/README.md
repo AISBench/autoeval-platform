@@ -22,7 +22,7 @@ docker save -o harbor-egress-timeouts-v1-amd64.tar autoeval/harbor-egress:timeou
 
 脚本先检查基础镜像 ID，再校验构建结果并赋予新标签。跨网部署可将归档传入目标节点，执行 `docker load -i harbor-egress-timeouts-v1-amd64.tar`。平台预置 helper 会按完整 ID 校验目标节点上的镜像。
 
-DeepSWE 使用[原生构建流程](../../../../docs/deepswe-task-deployment.md#原生-deepswe-构建)。通用 Runner 内含本目录的 egress 集成，派生镜像继承该配置。
+DeepSWE 使用[原生构建流程](../../../../docs/integrations/deepswe/deepswe-task-deployment.md#原生-deepswe-构建)。通用 Runner 内含本目录的 egress 集成，派生镜像继承该配置。
 
 ## 切换与回退
 

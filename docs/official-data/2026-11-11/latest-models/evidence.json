@@ -1,7 +1,7 @@
 [
   {
     "source_key": "latest-official-f1cc74e377bb0989aa25938f6775784a",
-    "source_file": "zai-org--GLM-5.2.md",
+    "source_file": "zai-org--GLM-5.2.md.raw",
     "sha256": "7ba22185651d8f69fbf6227ee718eb680fd834ec8e79ba78df6fa54896614b3d",
     "column_index": 1,
     "column_header": "GLM-5.2",
@@ -20,7 +20,7 @@
   },
   {
     "source_key": "latest-official-e99d7372cd53f2e035a93b067dff8363",
-    "source_file": "zai-org--GLM-5.2.md",
+    "source_file": "zai-org--GLM-5.2.md.raw",
     "sha256": "7ba22185651d8f69fbf6227ee718eb680fd834ec8e79ba78df6fa54896614b3d",
     "column_index": 1,
     "column_header": "GLM-5.2",
@@ -39,7 +39,7 @@
   },
   {
     "source_key": "latest-official-7ea55e64ce561052dbc3bb9aa86f0164",
-    "source_file": "zai-org--GLM-5.2.md",
+    "source_file": "zai-org--GLM-5.2.md.raw",
     "sha256": "7ba22185651d8f69fbf6227ee718eb680fd834ec8e79ba78df6fa54896614b3d",
     "column_index": 1,
     "column_header": "GLM-5.2",
@@ -58,7 +58,7 @@
   },
   {
     "source_key": "latest-official-85f0b7dd7e198d564e026d7ded5e743b",
-    "source_file": "zai-org--GLM-5.2.md",
+    "source_file": "zai-org--GLM-5.2.md.raw",
     "sha256": "7ba22185651d8f69fbf6227ee718eb680fd834ec8e79ba78df6fa54896614b3d",
     "column_index": 1,
     "column_header": "GLM-5.2",
@@ -77,7 +77,7 @@
   },
   {
     "source_key": "latest-official-b085fa227d8cc24d3bab5ea7c22557f1",
-    "source_file": "zai-org--GLM-5.3.md",
+    "source_file": "zai-org--GLM-5.3.md.raw",
     "sha256": "ed1c0a4563c437a32f8953d637a1db9bd831de1b24bd3062a5ace9e04340b1cf",
     "column_index": 1,
     "column_header": "GLM-5.3",
@@ -96,7 +96,7 @@
   },
   {
     "source_key": "latest-official-ec92807b2ef27583a5210aa86c0bade9",
-    "source_file": "zai-org--GLM-5.3.md",
+    "source_file": "zai-org--GLM-5.3.md.raw",
     "sha256": "ed1c0a4563c437a32f8953d637a1db9bd831de1b24bd3062a5ace9e04340b1cf",
     "column_index": 1,
     "column_header": "GLM-5.3",
@@ -115,7 +115,7 @@
   },
   {
     "source_key": "latest-official-acc0dad6f39617924d6d1c3febbb44ff",
-    "source_file": "zai-org--GLM-5.3.md",
+    "source_file": "zai-org--GLM-5.3.md.raw",
     "sha256": "ed1c0a4563c437a32f8953d637a1db9bd831de1b24bd3062a5ace9e04340b1cf",
     "column_index": 1,
     "column_header": "GLM-5.3",
@@ -134,7 +134,7 @@
   },
   {
     "source_key": "latest-official-2ec3f54ac30e2b5e02aeb8c69accdfd4",
-    "source_file": "zai-org--GLM-5.3.md",
+    "source_file": "zai-org--GLM-5.3.md.raw",
     "sha256": "ed1c0a4563c437a32f8953d637a1db9bd831de1b24bd3062a5ace9e04340b1cf",
     "column_index": 1,
     "column_header": "GLM-5.3",
@@ -411,7 +411,7 @@
   },
   {
     "source_key": "latest-official-2d57266c7c89598816090031cb873221",
-    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash.md",
+    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash.md.raw",
     "sha256": "347c9db4e5506acb531cbc3b724407ab88e9af8781679152f0823d7bac16d251",
     "column_index": 7,
     "column_header": "DS-V4.1-Flash",
@@ -429,7 +429,7 @@
   },
   {
     "source_key": "latest-official-a27cf28141338033e240effeba7c1f9a",
-    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash.md",
+    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash.md.raw",
     "sha256": "347c9db4e5506acb531cbc3b724407ab88e9af8781679152f0823d7bac16d251",
     "column_index": 7,
     "column_header": "DS-V4.1-Flash",
@@ -447,7 +447,7 @@
   },
   {
     "source_key": "latest-official-60fb27d906a0f40c17cc64b69c1c370d",
-    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash.md",
+    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash.md.raw",
     "sha256": "347c9db4e5506acb531cbc3b724407ab88e9af8781679152f0823d7bac16d251",
     "column_index": 7,
     "column_header": "DS-V4.1-Flash",
@@ -465,7 +465,7 @@
   },
   {
     "source_key": "latest-official-e9957010ef2cc45814ff6b9cc6411420",
-    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash.md",
+    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash.md.raw",
     "sha256": "347c9db4e5506acb531cbc3b724407ab88e9af8781679152f0823d7bac16d251",
     "column_index": 7,
     "column_header": "DS-V4.1-Flash",
@@ -483,7 +483,7 @@
   },
   {
     "source_key": "latest-official-b52f1e1f4cd3cc758a2cbb1253b135a0",
-    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash.md",
+    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash.md.raw",
     "sha256": "347c9db4e5506acb531cbc3b724407ab88e9af8781679152f0823d7bac16d251",
     "column_index": 7,
     "column_header": "DS-V4.1-Flash",
@@ -501,7 +501,7 @@
   },
   {
     "source_key": "latest-official-51deb6549d5b384f7473b5836ad550f6",
-    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash.md",
+    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash.md.raw",
     "sha256": "347c9db4e5506acb531cbc3b724407ab88e9af8781679152f0823d7bac16d251",
     "column_index": 7,
     "column_header": "DS-V4.1-Flash",
@@ -519,7 +519,7 @@
   },
   {
     "source_key": "latest-official-6e28dce5b6c1b8e6496b26859c63a5e4",
-    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash-1017.md",
+    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash-1017.md.raw",
     "sha256": "b72b796e4f4c739eca5d0ad360a7679b39118ca7eb64891f7151a527b292c42a",
     "column_index": 1,
     "column_header": "DS-V4.1-Flash-1017",
@@ -536,7 +536,7 @@
   },
   {
     "source_key": "latest-official-02b2f16de7e164581d7efb04201c6508",
-    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash-1017.md",
+    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash-1017.md.raw",
     "sha256": "b72b796e4f4c739eca5d0ad360a7679b39118ca7eb64891f7151a527b292c42a",
     "column_index": 1,
     "column_header": "DS-V4.1-Flash-1017",
@@ -553,7 +553,7 @@
   },
   {
     "source_key": "latest-official-442385c593dedc35b3116406f8fdebfc",
-    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash-1017.md",
+    "source_file": "deepseek-ai--DeepSeek-V4.1-Flash-1017.md.raw",
     "sha256": "b72b796e4f4c739eca5d0ad360a7679b39118ca7eb64891f7151a527b292c42a",
     "column_index": 1,
     "column_header": "DS-V4.1-Flash-1017",

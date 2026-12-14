@@ -19,6 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
+      AE_CORE_POSTGRES_TEST: '1'
       AE_DATABASE_URL: postgresql+asyncpg://autoeval:ci-only@127.0.0.1:5432/autoeval
     services:
       postgres:
