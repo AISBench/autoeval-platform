@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR, LEGACY_ADAPTOR
 from autoeval.catalog.registry import Asset, AssetVersion
 from autoeval.entrypoints.api import create_app
 from autoeval.evaluation.evaluation_tasks import SubmitTask
@@ -160,15 +161,28 @@ def test_submit_contract_has_only_final_parameters():
     assert SubmitTask(**legacy).model_dump(mode="json") == legacy
 
 
-async def test_final_form_concurrency_cannot_override_scoring_lock(monkeypatch):
+@pytest.mark.parametrize(
+    ("failure", "status", "detail"),
+    [
+        ("scoring_lock", 422, "Standard lock conflicts"),
+        ("legacy_adaptor", 422, "adaptor revision"),
+        ("missing_adaptor", 422, "adaptor revision"),
+        ("missing_profile", 422, "登记评分规则"),
+        ("missing_manifest", 404, "登记样本清单"),
+    ],
+)
+async def test_final_form_rejects_invalid_execution_inputs(monkeypatch, failure, status, detail):
     from fastapi import HTTPException
 
     from autoeval.planning import resolve_inputs
 
-    body = PlanInput(**submission(("GPQA",)))
+    payload = submission(("GPQA",))
+    if failure != "scoring_lock":
+        payload["tasks"][0].pop("concurrency")
+    body = PlanInput(**payload)
     compiled = {
         "input_ready": True,
-        "adaptor_revision": "955089ab32ef696c231d628f5ad0d9da28f430c4",
+        "adaptor_revision": CURRENT_ADAPTOR,
         "credential_binding": {"target_id": str(body.target_id)},
         "config": {
             "tool": "ais_bench",
@@ -177,6 +191,10 @@ async def test_final_form_concurrency_cannot_override_scoring_lock(monkeypatch):
         },
         "locked_fields": {"params.batch_size": 1, "params.max_out_len": 100},
     }
+    if failure == "legacy_adaptor":
+        compiled["adaptor_revision"] = LEGACY_ADAPTOR
+    elif failure == "missing_adaptor":
+        compiled.pop("adaptor_revision")
 
     class Session:
         async def get(self, model, key):
@@ -184,22 +202,24 @@ async def test_final_form_concurrency_cannot_override_scoring_lock(monkeypatch):
                 "StandardInputCompilation": SimpleNamespace(
                     payload=compiled, input_id=uuid.uuid4()
                 ),
-                "DatasetManifest": SimpleNamespace(id=key, dataset_version_id=uuid.uuid4()),
+                "DatasetManifest": None
+                if failure == "missing_manifest"
+                else SimpleNamespace(id=key, dataset_version_id=uuid.uuid4()),
                 "AssetVersion": SimpleNamespace(asset_id=uuid.uuid4()),
                 "Asset": SimpleNamespace(asset_key="GPQA"),
                 "StandardInputVersion": SimpleNamespace(benchmark="GPQA_Diamond"),
             }[model.__name__]
 
         async def scalar(self, query):
-            return SimpleNamespace()
+            return None if failure == "missing_profile" else SimpleNamespace()
 
     async def target(*args):
         return {"model": "TEST", "base_url": "https://fixture.invalid"}
 
     monkeypatch.setattr("autoeval.evaluation.inputs.target_data", target)
-    with pytest.raises(HTTPException, match="Standard lock conflicts") as exc:
+    with pytest.raises(HTTPException, match=detail) as exc:
         await resolve_inputs(Session(), get_settings(), body)
-    assert exc.value.status_code == 422
+    assert exc.value.status_code == status
     assert compiled["config"]["params"]["batch_size"] == 1
 
 

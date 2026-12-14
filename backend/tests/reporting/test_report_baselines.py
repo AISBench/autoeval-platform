@@ -57,6 +57,44 @@ def baseline(snapshot_body):
     )
 
 
+def test_report_conditions_record_expected_and_executed_tool_revisions():
+    frozen = snapshot()
+    frozen.canonical_body["resource"] = {
+        "dataset_checks": [
+            {
+                "dataset": "GPQA",
+                "tool_revision": "tool-b",
+                "expected_tool_revision": "tool-a",
+                "warnings": ["dataset_not_validated"],
+            }
+        ]
+    }
+    row = report()
+    row.summary = {
+        "accuracy": 100,
+        "tool_identity": {
+            "expected": "tool-a",
+            "actual": "tool-b",
+            "warnings": ["tool_version_differs"],
+        },
+    }
+    run = SimpleNamespace(run_mode="exploration")
+    conditions = report_data(row, run, frozen, [], evidence_status="verified")[
+        "nomination_conditions"
+    ]
+    assert conditions["tool_revision"] == "tool-a"
+    assert conditions["executed_tool_revision"] == "tool-b"
+    assert conditions["tool_version_warnings"] == "dataset_not_validated, tool_version_differs"
+
+    performance = report()
+    performance.summary = {"performance": {"tool_identity": {"actual": "tool-c"}}}
+    conditions = report_data(performance, run, snapshot(), [], evidence_status="verified")[
+        "nomination_conditions"
+    ]
+    assert conditions["executed_tool_revision"] == "tool-c"
+    assert conditions["tool_version_warnings"] is None
+
+
 def test_report_data_includes_only_condition_exact_baseline_difference():
     frozen = snapshot()
     run = SimpleNamespace(run_mode="exploration")
