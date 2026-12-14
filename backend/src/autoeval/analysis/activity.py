@@ -28,7 +28,7 @@ from autoeval.infrastructure.secrets import FileSecretStore
 from autoeval.reporting.case_history import CaseExecutionRecord
 from autoeval.resources import ResourceBinding, inspect_executor
 from autoeval.resources.native_smoke import invoke
-from autoeval.resources.targets import TargetBinding, execution_url
+from autoeval.resources.targets import TargetBinding, execution_url, target_allowed_hosts
 
 SAFE_ERROR = re.compile(r"^[A-Z0-9_]{1,64}$")
 
@@ -289,7 +289,7 @@ async def execute_report_analysis(analysis_id: str, retry_count: int = 0):
                 "max_tokens": settings.analysis_max_output_tokens,
                 "api_key": budget_route["api_key"] if budget_route else credential,
                 "local_service": getattr(target, "service_kind", None) == "local",
-                "allowed_hosts": settings.allowed_model_hosts,
+                "allowed_hosts": target_allowed_hosts(target, settings.allowed_model_hosts),
             },
         )
         result_body = build_analysis_result(

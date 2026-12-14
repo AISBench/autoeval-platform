@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -5,8 +6,10 @@ from uuid import uuid4
 
 import pytest
 
-from autoeval.planning import preflight_cache
+from autoeval.planning import planning_worker, preflight_cache
 from autoeval.planning.artifacts import current_preflight
+from autoeval.planning.planning_transport import execution_template
+from autoeval_runtime import planning_runtime
 
 
 @pytest.mark.asyncio
@@ -106,3 +109,129 @@ async def test_new_resource_snapshot_cannot_extend_expired_dataset_evidence():
     rows.all.return_value = [latest]
     session.scalars.return_value = rows
     assert await current_preflight(session, inputs) is None
+
+
+def test_exact_harbor_template_precedes_host_socket_fallback(tmp_path):
+    node = str(uuid4())
+    exact = {"revision": "rev", "image_id": "sha256:" + "1" * 64, "private_docker": True}
+    host = {
+        "revision": "other",
+        "image_id": "sha256:" + "2" * 64,
+        "host_docker_helper": "/opt/autoeval/socket-helper",
+    }
+    inventory = {node: {"executors": {"harbor@rev": exact, "deepswe_host_socket": host}}}
+    path = tmp_path / "inventory.json"
+    path.write_text(json.dumps(inventory))
+    settings = SimpleNamespace(planning_container_config=str(path))
+    task = {"dataset": "DeepSWE", "tool": {"revision": "rev"}, "compilation": {"config": {}}}
+    selected = execution_template(settings, node, task)
+    assert selected["image_id"] == exact["image_id"]
+    assert "host_docker_helper" not in selected
+
+    task["tool"]["revision"] = "missing"
+    fallback = execution_template(settings, node, task)
+    assert fallback["revision"] == host["revision"]
+    assert fallback["host_docker_helper"] == host["host_docker_helper"]
+
+
+def test_shared_image_fallback_still_checks_dataset_mount(tmp_path):
+    node = str(uuid4())
+    runtime = {
+        "version": "fixture",
+        "image_id": "sha256:" + "a" * 64,
+        "aisbench_revision": "b" * 40,
+        "harbor_revision": "c" * 40,
+        "tool_root": "/benchmark",
+    }
+    mounts = ["/data/GPQA"]
+    path = tmp_path / "inventory.json"
+    path.write_text(json.dumps({"aisbench_runtime": runtime, node: {"datasets": {"GPQA": mounts}}}))
+    settings = SimpleNamespace(planning_container_config=str(path))
+    paths = {"datasets_dir": mounts[0]}
+    task = {
+        "dataset": "GPQA",
+        "tool": {"revision": "d" * 40},
+        "compilation": {"config": {"subcommand": "llm_accuracy"}, "runtime_config": paths},
+    }
+    selected = execution_template(settings, node, task)
+    assert selected["image_id"] == runtime["image_id"]
+    assert selected["revision"] == runtime["aisbench_revision"]
+    assert selected["readonly_mounts"] == mounts
+    paths["datasets_dir"] = "/elsewhere/GPQA"
+    assert execution_template(settings, node, task) is None
+
+
+def test_harbor_preflight_warns_on_revision_drift_and_blocks_missing_scorer(tmp_path, monkeypatch):
+    scorer = tmp_path / "scorer.py"
+    scorer.write_text("VALUE = 1\n")
+    task = {
+        "task_id": "deep",
+        "dataset": "DeepSWE",
+        "tool": {"revision": "a" * 40, "scorer_reference": scorer.name},
+        "compilation": {
+            "config": {
+                "subcommand": "harbor_agent",
+                "params": {"ais_bench_root": str(tmp_path), "path": str(tmp_path)},
+            }
+        },
+    }
+    monkeypatch.setattr(planning_runtime, "harbor_available", lambda _: True)
+    monkeypatch.setattr(planning_runtime, "harbor_actual_revision", lambda _: "b" * 40)
+    monkeypatch.setattr(planning_runtime, "check_tool_environment", lambda _: True)
+    monkeypatch.setattr(planning_runtime, "check_task_selection", lambda *_: True)
+    checked = planning_runtime.inspect_dataset(task, networks=1, validated={"DeepSWE"})
+    assert checked["blocking_reasons"] == []
+    assert checked["tool_revision"] == "b" * 40
+    assert "harbor_version_differs" in checked["warnings"]
+
+    scorer.unlink()
+    blocked = planning_runtime.inspect_dataset(task, networks=1, validated={"DeepSWE"})
+    assert blocked["blocking_reasons"] == ["scorer_unavailable"]
+    (detail,) = blocked["blocking_details"]
+    assert detail["code"] == "scorer_unavailable"
+    assert detail["title"] and detail["action"]
+    assert str(scorer) in detail["detail"]
+
+
+def test_aisbench_preflight_warns_on_revision_and_scorer_hash_drift(tmp_path, monkeypatch):
+    scorer = tmp_path / "scorer.py"
+    scorer.write_text("VALUE = 1\n")
+    task = {
+        "task_id": "gpqa",
+        "dataset": "GPQA",
+        "tool": {
+            "revision": "a" * 40,
+            "scorer_reference": scorer.name,
+            "scorer_sha256": "0" * 64,
+        },
+        "compilation": {
+            "config": {"subcommand": "llm_accuracy", "params": {"ais_bench_root": str(tmp_path)}},
+            "runtime_config": {"datasets_dir": str(tmp_path)},
+        },
+    }
+    monkeypatch.setattr(planning_runtime, "_git_revision", lambda _: "b" * 40)
+    monkeypatch.setattr(planning_runtime, "_module_importable", lambda *_: True)
+    checked = planning_runtime.inspect_dataset(task, networks=None, validated={"GPQA"})
+    assert checked["blocking_reasons"] == checked["blocking_details"] == []
+    assert checked["tool_revision"] == "b" * 40
+    assert {"tool_version_differs", "scorer_hash_differs"} <= set(checked["warnings"])
+
+
+def test_template_blocking_details_are_excluded_from_persisted_snapshot():
+    item = {
+        "task_id": "gpqa",
+        "dataset": "GPQA",
+        "assigned_resource_id": "node",
+        "compilation": {"config": {"subcommand": "llm_accuracy", "params": {}}},
+        "tool": {"revision": "b" * 40},
+    }
+    result = planning_worker.blocked_dataset(item, "ssh_execution_template_changed")
+    (detail,) = result["blocking_details"]
+    assert detail["code"] == "ssh_execution_template_changed"
+    assert detail["title"] and detail["detail"] and detail["action"]
+    assert result["dataset_checks"][0]["blocking_details"] == [detail]
+    persisted = planning_worker.without_blocking_details(result)
+    assert "blocking_details" not in persisted
+    assert "blocking_details" not in persisted["dataset_checks"][0]
+    assert persisted["blocking_reasons"] == [detail["code"]]
+    assert result["blocking_details"] == [detail]
