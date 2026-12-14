@@ -12,7 +12,8 @@ def test_one_click_preserves_manifest_and_ignores_previous_service(browser_page)
     page.add_init_script("""(() => {
       let configured = false;
       const mkConfig = (id, target) => ({id, dataset:'DeepSWE', target_id:target, input_ready:true,
-        sha256:id, config:{subcommand:'harbor_agent',params:{}}, runtime_config:{},
+        sha256:id, config:{subcommand:'harbor_agent',params:{}},
+        runtime_config:{execution:'docker',resource_ids:['resource']},
         display_name:id === 'ready' ? '2026-RP0-alpha5' : '原配置'});
       window.fetch = async (input, init={}) => {
         const path = new URL(input, location.href).pathname;
@@ -20,6 +21,7 @@ def test_one_click_preserves_manifest_and_ignores_previous_service(browser_page)
         if(path.endsWith('/auth/me')) data = {id:'user',role:'admin',login:'tester',display_name:'Tester',provider:'local'};
         if(path.endsWith('/target-bindings')) data = ['A','B'].map(id => ({
           id, model_id:id, remote_model:'deepseek-flash', service_name:'服务 '+id}));
+        if(path.endsWith('/ssh-resources')) data = [{id:'resource',binding_key:'fixture',host:'fixture.invalid',port:22}];
         if(path.endsWith('/planning/standard-configs')) {
           const target = new URL(input, location.href).searchParams.get('target_id');
           const mkStandard = (id, name, created) => ({input_id:id, revision:(id === 'std-a' ? 'a' : 'b').repeat(40),
