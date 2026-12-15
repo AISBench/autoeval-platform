@@ -83,10 +83,13 @@ def test_repeated_submission_and_sample_filter(browser_page, theme):
                 "state": "completed",
                 "run_mode": "exploration",
                 "datasets": tasks,
+                "configuration_review": {"datasets": tasks, "service_name": "test"},
                 "snapshot": {"parameters": {}, "sample_count": 15},
                 "cleanup": {"state": "cleaned", "attempt_count": 0},
                 "report": None,
             }
+        elif path.endswith("/answer-quality"):
+            data = {"datasets": {"GPQA#2": {"average": 42, "maximum": 43}}}
         elif path.endswith("/monitor"):
             data = {"collection_status": "not_collected", "stale": False}
         elif path == "/planning/active-probe":
@@ -137,6 +140,10 @@ def test_repeated_submission_and_sample_filter(browser_page, theme):
     with page.expect_request("**/case-executions?*repeat_index=2*") as cases:
         rows.nth(1).get_by_text("查看样本", exact=True).click()
     assert parse_qs(urlsplit(cases.value.url).query)["dataset_key"] == ["GPQA"]
+    with page.expect_request("**/answer-quality/attempts?*") as attempts:
+        page.get_by_role("button", name="42 / 43", exact=True).click()
+    query = parse_qs(urlsplit(attempts.value.url).query)
+    assert query["dataset_key"] == ["GPQA"] and query["repeat_index"] == ["2"]
 
 
 def test_independent_scores_and_report_drilldown(browser_page):
@@ -156,6 +163,10 @@ def test_independent_scores_and_report_drilldown(browser_page):
             output_tokens_known_sum: 0
           }}
         }));
+        report.custom_configurations = report.dataset_results.map(row => ({
+          dataset: "GPQA", repeat_index: row.repeat_index, repeat_count: 3,
+          name: "fixture", version_label: "v1", differences: []
+        }));
         report.summary.accuracy = null;
         const original = window.fetch;
         window.fetch = async url => {
@@ -172,6 +183,7 @@ def test_independent_scores_and_report_drilldown(browser_page):
         """
     )
     page.goto(url + "/#report/chart-fixture")
+    expect(page.get_by_text("GPQA · 第 2 次 · 自定义配置 fixture · v1")).to_be_visible()
     page.get_by_role("tab", name="数据集结果").click()
     rows = page.locator(".report-datasets-tab tbody tr")
     expect(rows).to_have_count(3)

@@ -1,0 +1,11 @@
+.task-scope-summary { display: grid; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+.task-scope-summary small { display: block; color: var(--muted); font-size: 12px; }
+.scope-group { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.scope-group header, .scope-group li { padding: 8px 12px; }
+.scope-group header, .scope-dataset { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 8px; }
+.scope-group header { background: var(--accent-hover); }
+.planning-summary .scope-group h3 { font-size: 14px; line-height: 1.4; margin: 0; }
+.scope-version { color: var(--primary); font-size: 12px; font-weight: 600; }
+.scope-group ul { list-style: none; margin: 0; padding: 0; }
+.scope-group li + li { border-top: 1px solid var(--border); }
+.scope-dataset { font-size: 13px; }
