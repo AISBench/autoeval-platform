@@ -610,11 +610,22 @@ def inspect_dataset(task, *, networks, validated):
         reasons.extend(tool_reasons)
     except (KeyError, OSError, ValueError, subprocess.SubprocessError):
         reasons.append("tool_check_unavailable")
-    if not reasons and task.get("accuracy_mounts"):
+    accuracy_roots = task.get("accuracy_mounts")
+    # Legacy GPQA images may have a datasets directory containing only synthetic data.
+    # Resolve the selected config just as for shared images, before any model request.
+    if (
+        not accuracy_roots
+        and task["dataset"] == "GPQA"
+        and config["subcommand"] == "llm_accuracy"
+        and params.get("datasets")
+        and data_path
+    ):
+        accuracy_roots = [data_path]
+    if not reasons and accuracy_roots:
         try:
-            if not check_accuracy_mounts(params, task["accuracy_mounts"]):
+            if not check_accuracy_mounts(params, accuracy_roots):
                 reasons.append("dataset_mount_content_mismatch")
-        except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        except (ImportError, KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             reasons.append("dataset_mount_content_mismatch")
     if not reasons and config.get("subcommand") == "harbor_agent":
         try:

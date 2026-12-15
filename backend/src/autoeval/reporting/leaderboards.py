@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from autoeval.catalog.dataset_identity import report_dataset
 from autoeval.catalog.datasets import canonical_manifest
 from autoeval.evaluation.models import EvaluationReport
+from autoeval.evaluation.repetitions import repetition_fields
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.infrastructure.responses import LeaderboardEnvelope
 from autoeval.reporting.report_integrity import verified_report_body
@@ -20,6 +21,8 @@ router = APIRouter(prefix="/api/autoeval/v1/leaderboard", tags=["internal leader
 
 
 class LeaderboardEntry(BaseModel):
+    repeat_index: int = 1
+    repeat_count: int = 1
     report_id: str
     run_id: str
     remote_model: str
@@ -75,6 +78,7 @@ def rank_leaderboard(rows, *, dataset_key: str, metric_name: str):
         group["entries"].append(
             {
                 "report_id": row["report_id"],
+                **repetition_fields(row),
                 "run_id": row["run_id"],
                 "remote_model": row["remote_model"],
                 "created_at": row["created_at"],
@@ -153,6 +157,7 @@ async def leaderboard(
                     entries.append(
                         {
                             "report_id": str(report.id),
+                            **repetition_fields(d),
                             "run_id": str(run.id),
                             "remote_model": context["remote_model"],
                             "created_at": report.created_at.isoformat(),

@@ -24,6 +24,7 @@ from autoeval.evaluation.models import (
     ExecutionRound,
     ExecutionShard,
 )
+from autoeval.evaluation.repetitions import section_key
 from autoeval.evaluation.task_monitor import MonitorBinding, MonitorSnapshot
 from autoeval.infrastructure.config import get_settings
 from autoeval.infrastructure.db import create_database
@@ -147,14 +148,14 @@ async def rebuild_through(session, settings, snapshot, report, records, *, body=
         first_state = run.state
     tasks = frozen["inputs"]["tasks"]
     manifests = {
-        task["dataset"]: {s["sample_id"]: s for s in task["samples"]} for task in tasks
+        section_key(task): {s["sample_id"]: s for s in task["samples"]} for task in tasks
     }
 
     async def checked_jobs(jobs, number):
         result = []
         for job in jobs:
             samples = job.payload["samples"]
-            expected = manifests[job.payload["dataset"]]
+            expected = manifests[section_key(job.payload)]
             ids = {s["sample_id"] for s in samples}
             if (
                 len(ids) != len(samples)

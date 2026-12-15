@@ -3,6 +3,7 @@
 import copy
 import ipaddress
 import json
+from collections import Counter
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -14,12 +15,14 @@ def authorized_scope(config, snapshot):
     concurrency = config.get("expected_concurrency", 24)
     subset = config.get("expected_subset_scope", "full")
     tasks = snapshot.get("inputs", {}).get("tasks", [])
+    scope = Counter()
+    for task in tasks:
+        scope[task["dataset"]] += len(task.get("samples", []))
     return (
         type(concurrency) is int
         and concurrency >= 1
         and subset in {"lite", "full"}
-        and len(tasks) == len(expected)
-        and {task["dataset"]: len(task.get("samples", [])) for task in tasks} == expected
+        and dict(scope) == expected
         and all(
             task.get("concurrency") == concurrency and task.get("subset_scope") == subset
             for task in tasks

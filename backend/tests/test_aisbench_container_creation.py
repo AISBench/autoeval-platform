@@ -5,11 +5,15 @@ from unittest.mock import Mock
 import pytest
 
 from autoeval.planning.output_mount import job_output_path, probe_output_path
-from autoeval.planning.planning_transport import IsolatedPlanningContainer
+from autoeval.planning.planning_transport import (
+    IsolatedPlanningContainer,
+    NodeEnvironmentUnavailable,
+)
 
 
 @pytest.mark.parametrize("probe", [False, True])
-def test_preflight_and_job_create_with_resolvable_user_and_writable_bfcl_root(probe):
+@pytest.mark.parametrize("writable", [False, True])
+def test_preflight_and_job_create_with_writable_runner_directories(probe, writable):
     owner = uuid.uuid4()
     path = probe_output_path(owner) if probe else job_output_path(uuid.uuid4(), owner)
     image = "sha256:" + "a" * 64
@@ -33,13 +37,26 @@ def test_preflight_and_job_create_with_resolvable_user_and_writable_bfcl_root(pr
         b"",
         b"",
         b"",
+        b"" if writable else RuntimeError("Permission denied"),
         b"",
     ]
-    assert adapter._ensure() == "task"
+    if writable:
+        assert adapter._ensure() == "task"
+    else:
+        with pytest.raises(NodeEnvironmentUnavailable, match="/benchmark/tmp"):
+            adapter._ensure()
     commands = [call.args[1] for call in adapter.control.command.call_args_list]
     create = next(cmd for cmd in commands if cmd[:2] == ["docker", "create"])
     assert create[create.index("--user") + 1] == "2731:4082"
+    assert create[create.index("--tmpfs") + 1] == (
+        "/benchmark/tmp:rw,nosuid,nodev,noexec,mode=0700,uid=2731,gid=4082"
+    )
     assert "BFCL_PROJECT_ROOT=/tmp/autoeval-bfcl" in create
     for db in ("passwd", "group"):
         assert f"type=bind,src=/private/accounts/{db},dst=/etc/{db},readonly" in create
-    assert any("pwd.getpwuid" in arg and "grp.getgrgid" in arg for arg in commands[-2])
+    assert "pwd.getpwuid" in commands[5][-1] and "grp.getgrgid" in commands[5][-1]
+    check = commands[6]
+    assert check[:4] == ["docker", "exec", "task", "python3"]
+    assert "os.chdir('/benchmark')" in check[-1] and "NamedTemporaryFile(dir='tmp'" in check[-1]
+    compile(check[-1], "<scratch-check>", "exec")
+    assert len(commands) == (8 if writable else 7)

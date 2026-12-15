@@ -20,6 +20,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from autoeval.catalog.dataset_identity import report_dataset
 from autoeval.catalog.datasets import canonical_manifest, read_manifest
 from autoeval.evaluation.models import EvaluationReport
+from autoeval.evaluation.repetitions import repetition_fields
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.reporting.models import CaseExecutionRecord
 from autoeval.reporting.report_integrity import verified_report_body
@@ -200,12 +201,13 @@ def missing_case():
     }
 
 
-async def latest_records(session, run_id, sample_ids, dataset_keys=None):
+async def latest_records(session, run_id, sample_ids, dataset_keys=None, repeat_index=1):
     if not sample_ids:
         return {}
     query = select(CaseExecutionRecord).where(
         CaseExecutionRecord.run_id == run_id,
         CaseExecutionRecord.sample_id.in_(sample_ids),
+        CaseExecutionRecord.repeat_index == repeat_index,
     )
     if dataset_keys:
         query = query.where(CaseExecutionRecord.dataset_key.in_(sorted(dataset_keys)))
@@ -240,7 +242,7 @@ async def dataset_cases(session, settings, run_id, context, archive, dataset_key
     except (ValueError, KeyError, TypeError, OSError):
         cases, from_archive = {}, False
     records = await latest_records(
-        session, run_id, sample_ids, dataset_keys_for(dataset_key)
+        session, run_id, sample_ids, dataset_keys_for(dataset_key), (section_task(context) or {}).get("repeat_index", 1)
     )
     statuses = await trace_statuses(session, list(records.values()))
     result = {}
@@ -593,6 +595,7 @@ async def comparison(session, settings, run_id):
         datasets.append(
             {
                 "dataset_key": dataset_key,
+                **repetition_fields(section_task(context) or {}),
                 "config": {**config, "signature_sha256": config_signature(config)},
                 "history": {
                     "approved_reports": len(set(history_reports)),
@@ -628,7 +631,7 @@ async def comparison(session, settings, run_id):
 async def _fallback_cases(session, run_id, context, dataset_key):
     sample_ids = section_samples(context)
     records = await latest_records(
-        session, run_id, sample_ids, dataset_keys_for(dataset_key)
+        session, run_id, sample_ids, dataset_keys_for(dataset_key), (section_task(context) or {}).get("repeat_index", 1)
     )
     statuses = await trace_statuses(session, list(records.values()))
     cases = {}
@@ -637,7 +640,7 @@ async def _fallback_cases(session, run_id, context, dataset_key):
     return cases, False
 
 
-async def report_case(session, settings, run_id, dataset_key, sample_id, attempt_no=None):
+async def report_case(session, settings, run_id, dataset_key, sample_id, attempt_no=None, repeat_index=1):
     """Load one normalized case (including its raw inference payload) for export."""
     report = await session.scalar(select(EvaluationReport).where(EvaluationReport.run_id == run_id))
     if report is None:
@@ -650,7 +653,7 @@ async def report_case(session, settings, run_id, dataset_key, sample_id, attempt
     if status != "verified" or body is None:
         return None
     for section in report_sections(report, snapshot, body):
-        if canonical_dataset(section["context"]) != dataset_key:
+        if section.get("repeat_index", 1) != repeat_index or canonical_dataset(section["context"]) != dataset_key:
             continue
         try:
             cases, _ = await _section_cases_async(

@@ -147,6 +147,25 @@ def test_terminal_progress_uses_archived_samples(observed, total):
     }
 
 
+def test_repeat_contract_and_independent_jobs():
+    from autoeval.evaluation.repetitions import expand_tasks
+
+    body = submission()
+    old = copy.deepcopy(body)
+    body["tasks"][0]["repeat_count"] = 1
+    assert SubmitTask(**body).model_dump(mode="json") == old
+    for invalid in (0, -1, 11, True, 1.5, "2", None):
+        body["tasks"][0]["repeat_count"] = invalid
+        with pytest.raises(ValidationError):
+            SubmitTask(**body)
+    body["tasks"][0]["repeat_count"] = 10
+    body["tasks"][1].update(task_id="repeat_1_1", repeat_count=2)
+    jobs = list(expand_tasks(SubmitTask(**body).model_dump(mode="json")["tasks"]))
+    assert len({job["task_id"] for job in jobs}) == 12
+    assert [job["repeat_index"] for job in jobs] == [*range(1, 11), 1, 2]
+    assert [job["dataset"] for job in jobs] == ["GPQA"] * 10 + ["MMMU-Pro"] * 2
+
+
 def test_submit_contract_has_only_final_parameters():
     body = submission()
     assert len(SubmitTask(**body).tasks) == 2
@@ -435,6 +454,20 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                 assert {row["resource_id"] for row in environments} == {resource_id}
                 assert {row["container_id"] for row in environments} == {"1" * 12, "2" * 12}
                 assert {row["state"] for row in environments} == {"cleanup_pending"}
+
+                repeated = submission(("GPQA",))
+                repeated.update(target_id=target_id, resource_id=resource_id, dataset_concurrency=2)
+                repeated["tasks"][0]["repeat_count"] = 3
+                a, b = await asyncio.gather(*(send("repeat", repeated) for _ in range(2)))
+                assert a.status_code == b.status_code == 202
+                run_id = a.json()["data"]["run_id"]
+                assert run_id == b.json()["data"]["run_id"]
+                repeated["tasks"][0]["repeat_count"] = 2
+                assert (await send("repeat", repeated)).status_code == 409
+                detail = (await c.get(f"/api/autoeval/v1/evaluation-tasks/{run_id}")).json()["data"]
+                assert [d["repeat_index"] for d in detail["datasets"]] == [1, 2, 3]
+                assert len({d["id"] for d in detail["datasets"]}) == 3
+                assert detail["snapshot"]["sample_count"] == 3
     finally:
         await admin.execute(f'DROP DATABASE "{database}"')
         await admin.close()

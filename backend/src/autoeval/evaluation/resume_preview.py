@@ -19,6 +19,7 @@ from autoeval.evaluation.models import (
     ExecutionShard,
     ExecutionShardEnvironment,
 )
+from autoeval.evaluation.repetitions import record_key, repetition_fields, section_key
 from autoeval.evaluation.resource_allocation import resource_for_task
 from autoeval.evaluation.resume_budget import (
     follow_up_budget_blocker,
@@ -76,7 +77,7 @@ async def preview_scope(session, settings, run, operation, target):
     for job in jobs:
         for sample in job.payload.get("samples") or []:
             if isinstance(sample, dict) and sample.get("sample_id") and job.payload.get("dataset"):
-                latest_jobs[(job.payload["dataset"], sample["sample_id"])] = (job, sample)
+                latest_jobs[(section_key(job.payload), sample["sample_id"])] = (job, sample)
 
     attempts = defaultdict(list)
     for record in await session.scalars(
@@ -84,7 +85,7 @@ async def preview_scope(session, settings, run, operation, target):
         .where(CaseExecutionRecord.run_id == run.id)
         .order_by(CaseExecutionRecord.attempt_no)
     ):
-        attempts[(record.dataset_key, record.sample_id)].append(record)
+        attempts[(record_key(record), record.sample_id)].append(record)
 
     blockers = []
     if run.state not in {"completed", "failed", "cancelled"}:
@@ -128,6 +129,7 @@ async def preview_scope(session, settings, run, operation, target):
                 (r.number for r in rounds if r.id == getattr(replay, "round_id", None)), 1
             ),
             "dataset": task.get("dataset", ""),
+            **repetition_fields(task),
             "tool_revision": (task.get("tool") or {}).get("revision", ""),
             "payload_sha256": digest(task),
             "metered": bool((snapshot.canonical_body.get("model_budget") or {}).get("budget_id")),
@@ -151,7 +153,13 @@ async def preview_scope(session, settings, run, operation, target):
         ):
             blockers.append("frozen_inputs_missing")
     cases = [] if replay else target.get("cases", [target]) if target else []
-    requested = {(case["dataset_key"], case["sample_id"]) for case in cases}
+    for case in cases:
+        if "repeat_index" not in case and any(
+            t["dataset"] == case["dataset_key"] and t.get("repeat_count", 1) > 1
+            for t in snapshot.canonical_body["inputs"]["tasks"]
+        ):
+            raise HTTPException(422, "重复测评必须指定测评序号")
+    requested = {(section_key(case), case["sample_id"]) for case in cases}
     requested_datasets = {dataset for dataset, _ in requested}
     template_hashes = {}
     warnings = []
@@ -180,7 +188,7 @@ async def preview_scope(session, settings, run, operation, target):
     for task in tasks:
         selected = set()
         for sample in task["samples"]:
-            identity = (task["dataset"], sample["sample_id"])
+            identity = (section_key(task), sample["sample_id"])
             if requested and identity not in requested:
                 continue
             job, job_sample = latest_jobs.get(identity, (None, {}))
@@ -236,7 +244,8 @@ async def preview_scope(session, settings, run, operation, target):
             )
             rows.append(
                 {
-                    "dataset_key": identity[0],
+                    "dataset_key": task["dataset"],
+                    **repetition_fields(task),
                     "sample_id": identity[1],
                     "sample_sha256": sample["sha256"],
                     "has_attempts": bool(history),
@@ -260,7 +269,7 @@ async def preview_scope(session, settings, run, operation, target):
             elif replay or manual_retry or decision.category != "reusable":
                 selected.add(identity[1])
         if task.get("execution_template") and (
-            replay or selected or task["dataset"] in requested_datasets
+            replay or selected or section_key(task) in requested_datasets
         ):
             try:
                 current = execution_template(settings, task["assigned_resource_id"], task)
@@ -288,7 +297,7 @@ async def preview_scope(session, settings, run, operation, target):
                     blockers.append("resource_changed")
         if replay and not task.get("execution_template"):
             inputs = snapshot.canonical_body["inputs"]
-            resource = resource_for_task(snapshot.canonical_body["resource"], task["task_id"])
+            resource = resource_for_task(snapshot.canonical_body["resource"], task.get("source_task_id", task["task_id"]))
             try:
                 adapter = await transport(
                     session,
@@ -311,7 +320,7 @@ async def preview_scope(session, settings, run, operation, target):
             shards.append(task)
         else:
             shards.extend(remaining_payloads(task, selected))
-    if requested and {(row["dataset_key"], row["sample_id"]) for row in rows} != requested:
+    if requested and {(section_key(row), row["sample_id"]) for row in rows} != requested:
         raise HTTPException(404, "Sample not in frozen selection")
     if shards and not blockers:
         target_blocker = await follow_up_target_blocker(session, settings, snapshot.canonical_body)

@@ -11,6 +11,7 @@ from sqlalchemy import String, case, cast, func, or_, select
 from autoeval.evaluation.execution_outcomes import public_outcome
 from autoeval.evaluation.models import EvaluationReport, ExecutionRound, ExecutionShard
 from autoeval.evaluation.orchestration import child_view
+from autoeval.evaluation.repetitions import repetition_fields, section_key
 from autoeval.evaluation.resume_preview import preview_scope
 from autoeval.evaluation.resume_submission import submit_follow_up
 from autoeval.evaluation.sample_progress import planned_sample_count, with_terminal_progress
@@ -117,6 +118,7 @@ class FollowUpConfirmation(BaseModel):
 
 
 class CaseTarget(BaseModel):
+    repeat_index: int | None = Field(default=None, ge=1, le=10, strict=True)
     model_config = ConfigDict(extra="forbid")
     dataset_key: str = Field(min_length=1, max_length=128)
     sample_id: str = Field(min_length=1, max_length=256)
@@ -131,12 +133,9 @@ class BatchCaseSelection(BaseModel):
     cases: list[CaseTarget] = Field(min_length=1)
 
     def canonical_target(self):
-        identities = sorted({(case.dataset_key, case.sample_id) for case in self.cases})
-        return {
-            "cases": [
-                {"dataset_key": dataset, "sample_id": sample} for dataset, sample in identities
-            ]
-        }
+        identities = {(case.dataset_key, case.repeat_index or 0, case.sample_id): case
+                      for case in self.cases}
+        return {"cases": [identities[key].model_dump(exclude_none=True) for key in sorted(identities)]}
 
 
 class BatchCaseConfirmation(FollowUpConfirmation, BatchCaseSelection):
@@ -144,6 +143,8 @@ class BatchCaseConfirmation(FollowUpConfirmation, BatchCaseSelection):
 
 
 class FollowUpSample(BaseModel):
+    repeat_index: int = 1
+    repeat_count: int = 1
     dataset_key: str
     sample_id: str
     sample_sha256: str
@@ -154,6 +155,8 @@ class FollowUpSample(BaseModel):
 
 
 class ReplayJob(BaseModel):
+    repeat_index: int = 1
+    repeat_count: int = 1
     job_round: int
     dataset: str
     tool_revision: str
@@ -165,7 +168,7 @@ class FollowUpPreview(BaseModel):
     job: ReplayJob | None = None
     source_round: int
     operation: str
-    target: dict[str, str]
+    target: dict[str, str | int]
     samples: list[FollowUpSample]
     blockers: list[str]
     warnings: list[str] = Field(default_factory=list)
@@ -176,7 +179,7 @@ class FollowUpPreview(BaseModel):
 class FollowUpAccepted(BaseModel):
     run_id: str
     round: int
-    target: dict[str, str]
+    target: dict[str, str | int]
 
 
 class BatchCasePreview(FollowUpPreview):
@@ -216,8 +219,11 @@ async def case_retry_preview(
     request: Request,
     dataset_key: str,
     sample_id: str,
+    repeat_index: Annotated[int | None, Query(ge=1, le=10)] = None,
 ):
     target = {"dataset_key": dataset_key, "sample_id": sample_id}
+    if repeat_index is not None:
+        target["repeat_index"] = repeat_index
     return await follow_up_preview(run_id, request, "case_retry", target)
 
 
@@ -279,7 +285,7 @@ async def retry_case(
     body: CaseRetryConfirmation,
     idempotency_key: str = Header(min_length=1, max_length=256),
 ):
-    target = {"dataset_key": body.dataset_key, "sample_id": body.sample_id}
+    target = body.model_dump(include={"dataset_key", "repeat_index", "sample_id"}, exclude_none=True)
     return await confirm_follow_up(run_id, request, body, idempotency_key, "case_retry", target)
 
 
@@ -461,6 +467,8 @@ class ExecutionEnvironmentView(BaseModel):
 
 
 class JobEnvironmentView(BaseModel):
+    repeat_index: int = 1
+    repeat_count: int = 1
     round: int
     job_id: str
     dataset: str
@@ -474,6 +482,8 @@ class TaskEnvironmentFields(BaseModel):
 
 
 class TaskDatasetView(BaseModel):
+    repeat_index: int = 1
+    repeat_count: int = 1
     model_config = ConfigDict(extra="allow")
     state: str
     outcome: ExecutionConclusion | None = None
@@ -539,6 +549,7 @@ async def task_detail(run_id: uuid.UUID, request: Request):
                             "tool",
                         )
                     },
+                    **repetition_fields(t),
                     "config": t.get("compilation", {}).get("config"),
                 }
                 for t in tasks
@@ -581,19 +592,21 @@ async def project_follow_up_detail(session, run_id, data, tasks):
         data["state"] = outcome["task"]["state"]
         if outcome["task"]["case_error_count"] == 1:
             data["single_error_case"] = next(
-                {"dataset_key": name, "sample_id": sample}
-                for name, dataset in outcome["datasets"].items()
+                {"dataset_key": task["dataset"], "sample_id": sample,
+                 **({"repeat_index": task["repeat_index"]} if "repeat_index" in task else {})}
+                for task in tasks
+                for dataset in [outcome["datasets"].get(section_key(task), {"errors": {}})]
                 for sample in dataset["errors"]
             )
     summaries = {
-        dataset["dataset_key"]: dataset["summary"]
+        section_key(dataset): dataset["summary"]
         for dataset in (report.summary.get("dataset_results", []) if report else [])
     }
     original = {dataset["task_id"]: dataset for dataset in data["datasets"]}
     data["datasets"] = [original[task["task_id"]] for task in tasks if task["task_id"] in original]
 
     def project_summary(task):
-        name = task["dataset"]
+        name = section_key(task)
         dataset = original.get(task["task_id"])
         if dataset is None:
             return
@@ -635,7 +648,7 @@ async def project_follow_up_detail(session, run_id, data, tasks):
         )
     )
     for task in tasks:
-        name = task["dataset"]
+        name = section_key(task)
         dataset = original.get(task["task_id"])
         if dataset is None:
             continue
@@ -646,7 +659,7 @@ async def project_follow_up_detail(session, run_id, data, tasks):
         if not children and current.operation != "resume":
             continue
         reused = sum(
-            sample["dataset_key"] == name and sample["category"] == "reusable"
+            section_key(sample) == name and sample["category"] == "reusable"
             for sample in current.selection["samples"]
             if current.operation == "resume"
         )
@@ -675,7 +688,7 @@ async def project_follow_up_detail(session, run_id, data, tasks):
         data["dataset_report"] = {"round": current.number, "report_id": str(report.id)}
 
 
-@router.get("/{run_id}/rounds", response_model=Envelope[TaskRoundsView])
+@router.get("/{run_id}/rounds", response_model=Envelope[TaskRoundsView], response_model_exclude_unset=True)
 async def task_rounds(run_id: uuid.UUID, request: Request):
     async with request.app.state.sessions() as session:
         run = await session.get(EvaluationRun, run_id)

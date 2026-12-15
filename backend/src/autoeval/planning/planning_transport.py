@@ -25,6 +25,17 @@ from autoeval_runtime.planning_runtime import blocking_detail, validate_spec
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = PACKAGE_ROOT.parent / "autoeval_runtime" / "planning_runtime.py"
+AISBENCH_TMP_CHECK = """
+import os
+import tempfile
+
+os.chdir('/benchmark')
+with tempfile.NamedTemporaryFile(dir='tmp', suffix='_params.py') as f:
+    f.write(b'check')
+    f.seek(0)
+    if f.read() != b'check':
+        raise OSError('readback failed')
+"""
 
 
 def runtime_files():
@@ -44,6 +55,7 @@ def runtime_files():
         .with_name("planning_engine.py")
         .read_text(encoding="utf-8")
         .replace("from autoeval.catalog.standard_inputs import", "from planning_contract import")
+        .replace("from autoeval.evaluation.repetitions import", "from repetitions import")
     )
     return {
         "planning_runtime.py": RUNTIME.read_bytes(),
@@ -54,6 +66,7 @@ def runtime_files():
             RUNTIME.parents[2] / "tool-locks" / "planner-package.json"
         ).read_bytes(),
         "planning_calculation.py": engine.encode(),
+        "repetitions.py": (PACKAGE_ROOT / "evaluation" / "repetitions.py").read_bytes(),
         "planning_contract.py": contract.encode(),
         "native_predictions.py": RUNTIME.with_name("native_predictions.py").read_bytes(),
         "aisbench_native.py": RUNTIME.with_name("aisbench_native.py").read_bytes(),
@@ -188,7 +201,10 @@ class PlanningRemoteContainer(ArtifactExecutor):
                     *arguments[index:],
                 ]
             if arguments[-1] == "preflight" and payload and any(
-                t.get("accuracy_mounts") or t.get("harbor_revision") or t.get("compilation", {}).get("config", {}).get("subcommand") in {"agentx", "llm_perf"}
+                t.get("accuracy_mounts")
+                or t.get("harbor_revision")
+                or t.get("dataset") == "GPQA"
+                or t.get("compilation", {}).get("config", {}).get("subcommand") in {"agentx", "llm_perf"}
                 for t in (json.loads(payload) or [])
             ):
                 return self.control.command(client, ["docker", *arguments], payload, timeout=300)
@@ -747,6 +763,13 @@ else:
                         argv += ["--user", identity, "--env", "HOME=/tmp"]
                     if self.template["family"] == "aisbench":
                         argv += self._account_mounts(client, identity, readonly_mounts)
+                        # AISBench writes task configs relative to /benchmark, owned by root.
+                        # Give only this container's execution account a private scratch mount.
+                        uid, gid = uid_gid
+                        argv += [
+                            "--tmpfs",
+                            f"/benchmark/tmp:rw,nosuid,nodev,noexec,mode=0700,uid={uid},gid={gid}",
+                        ]
                         # BFCL creates result/ and score/ while AISBench imports its tasks.
                         environment = {"BFCL_PROJECT_ROOT": "/tmp/autoeval-bfcl", **environment}
                 for source, target in readonly_mounts:
@@ -819,6 +842,16 @@ else:
                         ])
                     except RuntimeError as exc:
                         raise NodeEnvironmentUnavailable("执行容器无法解析运行账号的 UID/GID") from exc
+                    # Use the default container UID for both preflight and actual jobs.
+                    try:
+                        self.control.command(client, [
+                            "docker", "exec", row["Id"], "python3", "-I", "-S", "-c",
+                            AISBENCH_TMP_CHECK,
+                        ])
+                    except RuntimeError as exc:
+                        raise NodeEnvironmentUnavailable(
+                            "AISBench 执行账号无法读写临时目录 /benchmark/tmp"
+                        ) from exc
                 script = ("import os, sys, tempfile; "
                           "f = tempfile.TemporaryFile(dir=sys.argv[1]); "
                           "f.write(b'output'); f.flush(); os.fsync(f.fileno()); "

@@ -5,6 +5,8 @@ import { apiGet } from "../../shared/api";
 
 type Entry = {
   report_id: string;
+  repeat_index?: number;
+  repeat_count?: number;
   run_id: string;
   remote_model: string;
   created_at: string;
@@ -95,7 +97,7 @@ export function RealLeaderboard({ open }: { open: (id: string) => void }) {
                 </thead>
                 <tbody>
                   {group.entries.map((entry) => (
-                    <tr key={entry.report_id} data-testid="leaderboard-entry">
+                    <tr key={`${entry.report_id}-${entry.repeat_index ?? 1}`} data-testid="leaderboard-entry">
                       <td><span className={`rank rank-${entry.rank - 1}`}>{String(entry.rank).padStart(2, "0")}</span></td>
                       <td><b>{entry.remote_model}</b><small>run_id：{entry.run_id}</small></td>
                       <td>
@@ -107,7 +109,7 @@ export function RealLeaderboard({ open }: { open: (id: string) => void }) {
                       <td>{entry.created_at}</td>
                       <td>
                         <button className="outline" onClick={() => open(entry.report_id)}>
-                          来源报告 {entry.report_id.slice(0, 8)}
+                          来源报告 {entry.report_id.slice(0, 8)}{(entry.repeat_count ?? 1) > 1 && ` · 第 ${entry.repeat_index} 次`}
                         </button>
                       </td>
                     </tr>

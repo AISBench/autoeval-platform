@@ -369,7 +369,7 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
             ).all()
             history = [
                 {
-                    "run_id": str(c.run_id),
+                    "run_id": str(c.run_id) if c.repeat_index == 1 else f"{c.run_id}#{c.repeat_index}",
                     "dataset": c.dataset_key,
                     "sample_id": c.sample_id,
                     "attempt": c.attempt_no,

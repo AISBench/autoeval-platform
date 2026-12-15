@@ -1,0 +1,183 @@
+"""Exercise the repeat controls and drilldown without contacting a model."""
+
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from playwright.sync_api import expect
+
+
+@pytest.mark.parametrize("theme", ["紫色", "金黄色"])
+def test_repeated_submission_and_sample_filter(browser_page, theme):
+    page, url, artifacts = browser_page
+    sent = []
+    target = {"id": "target", "remote_model": "fixture", "base_url": "https://fixture.invalid"}
+    tasks = [
+        {
+            "dataset": "GPQA",
+            "repeat_index": i,
+            "repeat_count": 3,
+            "id": str(i),
+            "state": "succeeded",
+            "selected_cases": 5,
+        }
+        for i in range(1, 4)
+    ]
+
+    def mock(route):
+        request = route.request
+        parsed = urlsplit(request.url)
+        path = parsed.path.split("/api/autoeval/v1")[-1]
+        data = []
+        if path == "/auth/me":
+            data = {
+                "id": "user",
+                "login": "user",
+                "display_name": "User",
+                "role": "admin",
+                "provider": "local",
+            }
+        elif path == "/system/capabilities":
+            data = {"evaluation_enabled": True}
+        elif path == "/target-bindings":
+            data = [target]
+        elif path == "/ssh-resources":
+            data = [
+                {"id": "ssh", "binding_key": "fixture-node", "host": "fixture.invalid", "port": 22}
+            ]
+        elif path == "/planning/options":
+            data = {
+                "compilations": [
+                    {
+                        "id": "config",
+                        "target_id": "target",
+                        "dataset": "GPQA",
+                        "input_ready": True,
+                        "sha256": "c" * 64,
+                        "config": {"subcommand": "llm_accuracy", "params": {"batch_size": 1}},
+                    }
+                ],
+                "manifests": [
+                    {"id": "manifest", "dataset": "GPQA", "scope": "lite", "sample_count": 5}
+                ],
+                "curves": [],
+            }
+        elif path == "/planning/resources/preflight":
+            assert len(request.post_data_json["tasks"]) == 1
+            data = {
+                "id": "preflight",
+                "state": "completed",
+                "result": {
+                    "execution_ready": True,
+                    "dataset_checks": [
+                        {"dataset": "GPQA", "task_id": "GPQA", "blocking_reasons": []}
+                    ],
+                },
+            }
+        elif path == "/evaluation-tasks" and request.method == "POST":
+            sent.append(request.post_data_json)
+            data = {"run_id": "repeated", "state": "accepted"}
+        elif path == "/evaluation-tasks/repeated":
+            data = {
+                "id": "repeated",
+                "state": "completed",
+                "run_mode": "exploration",
+                "datasets": tasks,
+                "snapshot": {"parameters": {}, "sample_count": 15},
+                "cleanup": {"state": "cleaned", "attempt_count": 0},
+                "report": None,
+            }
+        elif path.endswith("/monitor"):
+            data = {"collection_status": "not_collected", "stale": False}
+        elif path == "/planning/active-probe":
+            data = None
+        route.fulfill(json={"data": data, "next_offset": None, "total": 0})
+
+    page.route("**/api/autoeval/v1/**", mock)
+    page.goto(url + "/#console")
+    page.get_by_role("button", name="外观设置", exact=True).click()
+    dialog = page.get_by_role("dialog", name="外观设置")
+    dialog.get_by_role("button", name=theme).press("Enter")
+    page.keyboard.press("Escape")
+    page.get_by_label("规划模型服务", exact=True).click()
+    page.locator(".planning-select-options button").filter(has_text="fixture").click()
+    page.get_by_label("启用 GPQA", exact=True).check()
+    page.locator('select[aria-label="GPQA 已保存执行快照"]').select_option("config", force=True)
+    page.locator('select[aria-label="GPQA 样本范围"]').select_option("manifest", force=True)
+    count = page.get_by_label("GPQA 测评次数")
+    expect(count).to_have_value("1")
+    count.fill("11")
+    expect(page.locator(".planning-summary").get_by_text("测评次数须为 1 至 10 的整数。")).to_be_visible()
+    count.fill("3")
+    expect(page.locator(".planning-summary")).to_contain_text("3 个作业 · 15 个样本")
+    strategy = page.locator(".strategy-datasets")
+    strategy.get_by_text("串行执行", exact=True).click()
+    strategy.get_by_text("并行执行", exact=True).click()
+    select = strategy.locator("select")
+    expect(select).to_have_value("3")
+    select.select_option("2")
+    page.get_by_role("button", name="环境检查", exact=True).click()
+    submit = page.get_by_role("button", name="提交测评", exact=True)
+    expect(submit).to_be_enabled()
+    submit.hover()
+    submit.focus()
+    expect(submit).to_be_focused()
+    page.evaluate("window.scrollTo(0, 415)")
+    page.screenshot(
+        path=artifacts / f"repeat-{theme}.png",
+        clip={"x": 250, "y": 0, "width": 1180, "height": 865},
+    )
+    strategy.screenshot(path=artifacts / f"strategy-{theme}.png")
+    submit.click()
+    rows = page.get_by_role("region", name="数据集执行结果").locator("tbody tr")
+    expect(rows).to_have_count(3)
+    assert len(sent) == 1 and sent[0]["dataset_concurrency"] == 2
+    assert len(sent[0]["tasks"]) == 1 and sent[0]["tasks"][0]["repeat_count"] == 3
+    expect(rows.nth(1)).to_contain_text("第 2 次")
+    with page.expect_request("**/case-executions?*repeat_index=2*") as cases:
+        rows.nth(1).get_by_text("查看样本", exact=True).click()
+    assert parse_qs(urlsplit(cases.value.url).query)["dataset_key"] == ["GPQA"]
+
+
+def test_independent_scores_and_report_drilldown(browser_page):
+    page, url, _ = browser_page
+    page.add_init_script(
+        Path(__file__).with_name("charts.js").read_text(encoding="utf-8")
+        + """
+        const report = window.chartReport;
+        report.dataset_results = [0, 75, null].map((accuracy, i) => ({
+          dataset_key: "GPQA", repeat_index: i + 1, repeat_count: 3,
+          actual_duration_sec: 10 + i, evidence_status: i === 2 ? "missing" : "verified",
+          validity: i === 2 ? "failed" : "complete",
+          baseline_comparison: {...report.baseline_comparison,
+            difference: accuracy == null ? null : accuracy - 70},
+          summary: {...report.summary, accuracy, token_coverage: {
+            known_attempts: 4, total_attempts: 4, input_tokens_known_sum: 100 + i,
+            output_tokens_known_sum: 0
+          }}
+        }));
+        report.summary.accuracy = null;
+        const original = window.fetch;
+        window.fetch = async url => {
+          if (String(url).includes("/runs/")) {
+            if (String(url).includes("case-executions")) window.sampleUrl = String(url);
+            return new Response(JSON.stringify({data: [], total: 0, next_offset: null}));
+          }
+          return original(url);
+        };
+        """
+    )
+    page.goto(url + "/#report/chart-fixture")
+    page.get_by_role("tab", name="数据集结果").click()
+    rows = page.locator(".report-datasets-tab tbody tr")
+    expect(rows).to_have_count(3)
+    expect(rows.first.locator("td").nth(2)).to_contain_text("0")
+    expect(rows.nth(1)).to_contain_text("101 / 0")
+    expect(rows.nth(1)).to_contain_text("11.0 秒")
+    expect(rows.last.locator("td").nth(2)).not_to_contain_text("0")
+    rows.nth(1).get_by_role("button", name="查看详情").click()
+    expect(page.get_by_role("heading", name="GPQA · 第 2 次", exact=True)).to_be_visible()
+    page.get_by_role("button", name="样本明细", exact=True).click()
+    page.wait_for_function("window.sampleUrl?.includes('repeat_index=2')")
+    assert "dataset_key=GPQA" in page.evaluate("window.sampleUrl")
+    expect(page.locator(".unified-summary")).to_have_count(0)

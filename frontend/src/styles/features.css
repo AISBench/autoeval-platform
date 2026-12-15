@@ -2258,6 +2258,9 @@ textarea { font: inherit; }
 
 .planning-table th:first-child { width: 80px; }
 .planning-table th:nth-child(2) { width: 150px; }
+.planning-table th:nth-child(5) { width: 98px; }
+.planning-table input[type="number"] { width: 76px; min-width: 0; margin: 0; }
+.planning-table input[type="number"]:invalid { border-color: var(--danger); }
 .planning-table th:last-child { width: 80px; }
 .planning-table select { width: 100%; min-width: 0; margin: 0; text-overflow: ellipsis; white-space: nowrap; }
 .planning-table td { vertical-align: middle; }

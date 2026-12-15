@@ -81,6 +81,7 @@ async def begin_attempt(sessions, body: AttemptInput):
             select(CaseExecutionRecord.id).where(
                 CaseExecutionRecord.run_id == body.run_id,
                 CaseExecutionRecord.dataset_key == body.dataset_key,
+                CaseExecutionRecord.repeat_index == 1,
                 CaseExecutionRecord.sample_id == body.sample_id,
                 CaseExecutionRecord.attempt_no == body.attempt_no,
             )
@@ -123,6 +124,7 @@ async def finish_attempt(sessions, settings, identifier: uuid.UUID, evidence: At
 
 
 class CaseExecutionItem(BaseModel):
+    repeat_index: int = 1
     metadata_provenance: dict | None = None
     trace_status: str
     trace_id: str | None
@@ -150,6 +152,7 @@ async def history(
     run_id: uuid.UUID,
     request: Request,
     dataset_key: str | None = None,
+    repeat_index: int | None = None,
     sample_id: str | None = None,
     state: Literal["started", "succeeded", "failed", "current_errors"] | None = None,
     prioritize_retries: bool = False,
@@ -166,6 +169,8 @@ async def history(
             filters = [CaseExecutionRecord.run_id == run_id]
             if dataset_key is not None:
                 filters.append(CaseExecutionRecord.dataset_key == dataset_key)
+            if repeat_index is not None:
+                filters.append(CaseExecutionRecord.repeat_index == repeat_index)
             if sample_id is not None:
                 filters.append(CaseExecutionRecord.sample_id == sample_id)
             if state == "current_errors":
@@ -226,6 +231,7 @@ async def history(
                         **trace_view(trace_rows.get(r.id), request.app.state.settings),
                         "id": str(r.id),
                         "dataset_key": r.dataset_key,
+                        "repeat_index": r.repeat_index,
                         "sample_id": r.sample_id,
                         "attempt_no": r.attempt_no,
                         "state": r.state,
@@ -300,6 +306,7 @@ async def result_revisions(run_id: uuid.UUID, request: Request):
                 {
                     "id": str(r.id),
                     "dataset_key": r.dataset_key,
+                    "repeat_index": r.repeat_index,
                     "sha256": r.sha256,
                     "created_at": r.created_at.isoformat(),
                     "provenance": r.provenance,
@@ -321,6 +328,7 @@ async def recovered_cases(
     state: str | None = None,
     prioritize_retries: bool = False,
     dataset_key: str | None = None,
+    repeat_index: int | None = None,
 ):
     from autoeval.evaluation.models import ResultArchiveRevision
     from autoeval.reporting.models import UnifiedCollection
@@ -348,6 +356,7 @@ async def recovered_cases(
             c
             for c in cases
             if (not sample_id or c["sample_id"] == sample_id)
+            and (repeat_index is None or getattr(row, "repeat_index", 1) == repeat_index)
             and (not dataset_key or c["dataset_key"] == dataset_key)
             and (not state or ("succeeded" if c["status"] == "success" else "failed") == state)
         ]
@@ -361,6 +370,7 @@ async def recovered_cases(
                 select(CaseExecutionRecord).where(
                     CaseExecutionRecord.run_id == run_id,
                     CaseExecutionRecord.dataset_key == row.dataset_key,
+                    CaseExecutionRecord.repeat_index == getattr(row, "repeat_index", 1),
                     CaseExecutionRecord.sample_id.in_([c["sample_id"] for c in page_cases]),
                 )
             )
@@ -383,6 +393,7 @@ async def recovered_cases(
                 {
                     "id": c["sample_id"] + ":" + str(c["attempt_no"]),
                     "dataset_key": c["dataset_key"],
+                    "repeat_index": getattr(row, "repeat_index", 1),
                     "sample_id": c["sample_id"],
                     "attempt_no": c["attempt_no"],
                     "state": "succeeded" if c["status"] == "success" else "failed",

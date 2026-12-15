@@ -299,13 +299,18 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     if (generation === readGeneration.current) setOptions(collected);
   };
   useEffect(() => { void refresh().catch(() => setMessage("测评选项加载失败，请重试。")); }, []);
-  const maxParallel = Math.max(1, Math.min(enabled.length, 4));
+  const [repeats, setRepeats] = useState<Record<string, string>>({});
+  const repeatCount = (dataset: string) => Number(repeats[dataset] ?? 1);
+  const invalidRepeat = enabled.some(d => !Number.isInteger(repeatCount(d)) || repeatCount(d) < 1 || repeatCount(d) > 10);
+  const jobCount = enabled.reduce((sum, d) => sum + repeatCount(d), 0);
+  const maxParallel = invalidRepeat ? 1 : Math.max(1, Math.min(jobCount, 4));
   const parallel = Math.min(requestedParallel, maxParallel);
-  const allParallel = parallel > 1 && parallel === enabled.length;
+  const allParallel = parallel > 1 && parallel === jobCount;
   const payload = { target_id: target, resource_id: resource, resource_kind: resourceKind,
     resource_ids: resourceIds,
     throughput_profile_id: curve || null, dataset_concurrency: parallel, recommend: false,
     tasks: enabled.filter(d => datasets.includes(d) && selection[d]?.compilation && selection[d]?.manifest).map(d => ({
+      ...(repeatCount(d) > 1 && { repeat_count: repeatCount(d) }),
       task_id: d.replaceAll("-", "_"), dataset: d, concurrency: concurrency[d] ?? null, compilation_id: selection[d].compilation, manifest_id: selection[d].manifest,
       // The switch is per task: only precision datasets may carry it.
       online_badcase: onlineBadcase && (d === "GPQA" || d === "MMMU-Pro"),
@@ -374,7 +379,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const requestBudget = 2 * probeLevels.reduce((sum, n) => sum + Math.max(2, n), 0);
   const incomplete = enabled.some(d => !selection[d]?.compilation || !selection[d]?.manifest);
   const accuracyEnabled = enabled.some(d => d === "GPQA" || d === "MMMU-Pro");
-  const ready = !!target && !!resource && payload.tasks.length > 0 && !incomplete;
+  const ready = !invalidRepeat && !!target && !!resource && payload.tasks.length > 0 && !incomplete;
   const report = job?.state === "completed" ? job.result?.report : undefined;
   const advice = adviceJob?.state === "completed" ? adviceJob.result?.report : undefined;
   const adviceQueued = adviceJob?.state === "pending";
@@ -580,7 +585,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     : !resource ? "请选择 SSH 节点"
     : incomplete ? (configMessage || `请补全 ${enabled.filter(d => !selection[d]?.compilation || !selection[d]?.manifest).join("、")} 的配置或样本范围`)
     : "";
-  const blocker = missingInput || checkError || (checkExpired ? "环境检查已过期，请重新检查。" : blocked ? failureReason : "");
+  const blocker = invalidRepeat ? "测评次数须为 1 至 10 的整数。" : missingInput || checkError || (checkExpired ? "环境检查已过期，请重新检查。" : blocked ? failureReason : "");
   function revealBlocker() {
     const details = checkDetails.current;
     if (!details) return;
@@ -607,7 +612,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     const params = options.compilations.find(c => c.id === selection[d]?.compilation)?.config.params;
     return concurrency[d] ?? Number(params?.batch_size ?? params?.n_concurrent_trials ?? 1);
   };
-  const sampleCount = payload.tasks.reduce((sum, t) => sum + (options.manifests.find(m => m.id === t.manifest_id)?.sample_count || 0), 0);
+  const sampleCount = payload.tasks.reduce((sum, t) => sum + (t.repeat_count ?? 1) * (options.manifests.find(m => m.id === t.manifest_id)?.sample_count || 0), 0);
   useEffect(() => {
     setPreflight(null);
     setCheckExpired(false);
@@ -668,7 +673,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     {configError && <p role="alert">{configError}</p>}
     {standardError && <p role="alert">{standardError}</p>}
     <div className="dataset-select-all-mobile">{selectAllButton}</div>
-    <TableWrap><table className="planning-table"><thead><tr><th scope="col">{selectAllButton}</th><th>数据集</th><th>执行配置</th><th>样本范围</th><th>状态</th></tr></thead><tbody>{datasets.map(d => {
+    <TableWrap><table className="planning-table"><thead><tr><th scope="col">{selectAllButton}</th><th>数据集</th><th>执行配置</th><th>样本范围</th><th>测评次数</th><th>状态</th></tr></thead><tbody>{datasets.map(d => {
       const active = enabled.includes(d);
       const chosenConfig = options.compilations.find(c => c.id === selection[d]?.compilation);
       const allowedManifests = chosenConfig?.runtime_config?.manifest_ids;
@@ -725,6 +730,11 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
             options={availableManifests.map(m => ({ id: m.id, label: `${m.scope === "full" ? "全量" : "Lite"} · ${m.sample_count} 个样本 · ${m.id.slice(0, 8)}` }))}
             onChange={manifest => setSelection(rows => ({ ...rows, [d]: { ...rows[d], manifest } }))} />
         </td>
+        <td data-label="测评次数">
+          <input type="number" aria-label={d + " 测评次数"} disabled={!active} min={1} max={10} step={1}
+            value={repeats[d] ?? "1"} required
+            onChange={event => setRepeats({ ...repeats, [d]: event.target.value })} />
+        </td>
         <td><span className="planning-row-state">{!active ? "未启用" : configuring ? "生成中" : selection[d]?.compilation && selection[d]?.manifest ? "已配置" : !resource ? "待选服务器" : "需处理"}</span></td>
       </tr>;
     })}</tbody></table></TableWrap>
@@ -741,7 +751,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     <p className="muted">执行配置来自标准输入编译；并发仅为默认值，请在下方执行策略中自定义调整。样本清单须绑定已登记的工具与评分规则。</p>
     {incomplete && <p role="alert">请为已启用的数据集补全执行配置和样本范围。</p>}
     <div className="spread"><h2>3. 测评执行资源</h2><button type="button" onClick={() => onManagePool()}>管理 SSH 资源池</button></div>
-    {resources.loading ? <p role="status">正在加载 SSH 节点…</p> : resources.error ? <div className="inline"><p role="alert">{resources.error}</p><button onClick={resources.retry}>重新加载</button></div> : !resources.rows.length ? <div className="notice"><p>资源池暂无可用的 SSH 节点。</p><button type="button" onClick={() => onManagePool(true)}>添加 SSH 节点</button></div> : <ResourceMultiSelect hosts={hosts} showChips={!preflight || (checking && !result?.preflight_progress && !checks.length)} value={resourceIds} onChange={ids => { manualNodeSelection.current = true; setResourceIds(ids); setResource(ids[0] || ""); }} />}
+    {resources.loading ? <p role="status">正在加载 SSH 节点…</p> : resources.error ? <div className="inline"><p role="alert">{resources.error}</p><button onClick={resources.retry}>重新加载</button></div> : !resources.rows.length ? <div className="notice"><p>资源池暂无可用的 SSH 节点。</p><button type="button" onClick={() => onManagePool(true)}>添加 SSH 节点</button></div> : <ResourceMultiSelect allowBindingSelection hosts={hosts} showChips={!preflight || (checking && !result?.preflight_progress && !checks.length)} value={resourceIds} onChange={ids => { manualNodeSelection.current = true; setResourceIds(ids); setResource(ids[0] || ""); }} />}
     <div className="planning-actions">
       <button disabled={busy || !ready || checking} onClick={() => { requestedCheck.current = preflightFingerprint; setCheckRequest(n => n + 1); }}>{checking ? "正在检查…" : preflight || checkExpired || checkError ? "重新检查" : "环境检查"}</button>
       <p className="muted">{!ready ? (Object.values(configFeedback).filter(Boolean).join("；") || blocker || "请先完成数据集配置和服务器选择。") : "仅检查环境，不发起测评。"}</p>
@@ -777,10 +787,10 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     <h2>4. 执行策略</h2>
     <div className="execution-strategy">
       <section className="strategy-card strategy-datasets" aria-label="数据集执行设置">
-        <div className="strategy-card-heading"><h3>数据集之间</h3><span>已选 {enabled.length} 个数据集</span></div>
+        <div className="strategy-card-heading"><h3>测评作业之间</h3><span>共 {invalidRepeat ? "—" : jobCount} 个作业</span></div>
         <div className="strategy-controls">
-          <div><span className="strategy-field-label">执行方式</span><StrategyChoice label="数据集执行策略" parallel={parallel > 1} disabled={enabled.length < 2} onChange={value => setParallel(value ? maxParallel : 1)} /></div>
-          <label>同时运行的数据集上限
+          <div><span className="strategy-field-label">执行方式</span><StrategyChoice label="数据集执行策略" parallel={parallel > 1} disabled={invalidRepeat || jobCount < 2} onChange={value => setParallel(value ? maxParallel : 1)} /></div>
+          <label>同时运行的作业上限
             <select aria-label="数据集同时运行数" value={parallel} disabled={parallel === 1} onChange={e => setParallel(Number(e.target.value))}>
               {parallel === 1 ? <option value={1}>1 个</option> : Array.from({ length: maxParallel - 1 }, (_, index) => index + 2).map(count =>
                 <option key={count} value={count}>{count} 个</option>
@@ -788,7 +798,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
             </select>
           </label>
         </div>
-        <p className="strategy-help">{enabled.length === 0 ? "请先选择数据集。" : enabled.length === 1 ? "当前选择了一个数据集，可单独设置样本并行。" : parallel > 1 ? "实际同时运行数量取决于可用资源。" : "按下方顺序逐个执行。"}</p>
+        <p className="strategy-help">{enabled.length === 0 ? "请先选择数据集。" : jobCount === 1 ? "当前选择了一个数据集，可单独设置样本并行。" : parallel > 1 ? "实际同时运行数量取决于可用资源。" : "按下方顺序逐个执行。"}</p>
         {enabled.length > 1 && <div className="strategy-order">
           <span className="strategy-field-label">{allParallel ? "并行运行计划" : parallel > 1 ? "启动优先级" : "执行顺序"}</span>
           {allParallel ? <ul aria-label="并行数据集">{enabled.map(dataset => <li key={dataset}>{dataset}</li>)}</ul> :
@@ -845,10 +855,10 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     <h2>任务摘要</h2>
     <dl className="planning-checklist">
       <div><dt>模型服务</dt><dd>{targets.rows.find(t => t.id === target)?.remote_model || "待选择"}</dd></div>
-      <div><dt>测评范围</dt><dd>{enabled.length} 个数据集 · {sampleCount.toLocaleString("zh-CN")} 个样本</dd></div>
+      <div><dt>测评范围</dt><dd>{enabled.length} 个数据集 · {invalidRepeat ? "—" : jobCount} 个作业 · {invalidRepeat ? "—" : sampleCount.toLocaleString("zh-CN")} 个样本</dd></div>
       <div><dt>候选主机</dt><dd>{selectedHostCount ? `已选 ${selectedHostCount} 台` : "待选择"}</dd></div>
-      {result?.execution_ready && <div><dt>执行容器</dt><dd>计划启动 {enabled.length} 个独立容器</dd></div>}
-      <div><dt>数据集并行</dt><dd>{enabled.length ? `最多 ${parallel} 个` : "待选择"}</dd></div>
+      {result?.execution_ready && <div><dt>执行容器</dt><dd>计划启动 {invalidRepeat ? "—" : jobCount} 个独立容器</dd></div>}
+      <div><dt>作业并行</dt><dd>{enabled.length ? `最多 ${parallel} 个` : "待选择"}</dd></div>
       {payload.tasks.length > 0 && <div><dt>样本并行</dt><dd>{payload.tasks.map(({ dataset }) => `${dataset} ${currentConcurrency(dataset)}`).join(" · ")}</dd></div>}
       <div><dt>环境检查</dt><dd className="preflight-summary">
         <span role="status" className={`preflight-status ${checkError ? "blocked" : preflight ? preflightTone : "idle"}`}>
@@ -867,7 +877,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     </button></div>
     {report && <details className="estimate-disclosure"><summary>查看当前参数耗时依据</summary><PlanEstimate report={report} /></details>}
     {adviceNotice && <p role="status">{adviceNotice}{adviceJob?.result?.reason && ` · ${adviceJob.result.reason}`}</p>}
-    {advice && <section className="stack"><h3>优化建议（尚未采纳）</h3><details className="estimate-disclosure"><summary>查看优化建议与参数差异</summary><PlanEstimate report={advice} /><p>同时运行数据集 {parallel} → {advice.plan.dataset_concurrency}</p>{advice.tasks.map(t => <p key={t.task_id}>{t.task_id}：case 并发 {currentConcurrency(datasets.find(d => d.replaceAll("-", "_") === t.task_id) || t.task_id)} → {advice.plan.case_concurrency[t.task_id]}</p>)}</details><button disabled={busy || advice.conditional} onClick={() => {
+    {advice && <section className="stack"><h3>优化建议（尚未采纳）</h3><details className="estimate-disclosure"><summary>查看优化建议与参数差异</summary><PlanEstimate report={advice} /><p>同时运行作业 {parallel} → {advice.plan.dataset_concurrency}</p>{advice.plan.dataset_order.map(id => <p key={id}>{id}：样本并发 {currentConcurrency(datasets.find(d => d.replaceAll("-", "_") === id) || id)} → {advice.plan.case_concurrency[id]}</p>)}</details><button disabled={busy || advice.conditional} onClick={() => {
       const proposed: Record<string, number> = {};
       for (const d of datasets) { const id = d.replaceAll("-", "_"); if (advice.plan.case_concurrency[id] != null) proposed[d] = advice.plan.case_concurrency[id]; }
       setConcurrency(proposed); setParallel(advice.plan.dataset_concurrency); setEnabled(advice.plan.dataset_order.map(id => datasets.find(d => d.replaceAll("-", "_") === id) || id));
@@ -878,6 +888,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       {blocked && !missingInput && <button className="link" type="button" onClick={revealBlocker}>查看阻塞项</button>}
     </div>}
     <div className="planning-execution-note">
+      {jobCount > enabled.length && <p className="notice">每次测评都会完整执行所选样本，增加模型调用费用。各次成绩独立记录。</p>}
       <p>提交将调用模型，可能产生费用；平台不设预算上限。</p>
       <details><summary>执行说明</summary>
         <p>测评按所选数据集和样本范围执行。本次测评及其智能分析不受平台预算金额和范围限制，标准参数校验、资源预检和任务超时仍然生效。</p>

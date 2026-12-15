@@ -22,6 +22,7 @@ class CaseExecutionRecord(Record, Base):
     __tablename__ = "case_execution_record"
     run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("evaluation_run.id", ondelete="RESTRICT"))
     dataset_key: Mapped[str] = mapped_column(String(128))
+    repeat_index: Mapped[int] = mapped_column(Integer, server_default="1")
     sample_id: Mapped[str] = mapped_column(String(256))
     attempt_no: Mapped[int]
     operation_key: Mapped[str] = mapped_column(String(256))
@@ -33,13 +34,14 @@ class CaseExecutionRecord(Record, Base):
     tool_metadata: Mapped[dict | None] = mapped_column(JSONB)
     __table_args__ = (
         UniqueConstraint("run_id", "operation_key"),
-        UniqueConstraint("run_id", "dataset_key", "sample_id", "attempt_no"),
+        UniqueConstraint("run_id", "dataset_key", "repeat_index", "sample_id", "attempt_no"),
         CheckConstraint("attempt_no > 0"),
+        CheckConstraint("repeat_index BETWEEN 1 AND 10", name="ck_case_repeat_index"),
         CheckConstraint("state IN ('started','succeeded','failed')"),
         CheckConstraint(
             "(state = 'started' AND finished_at IS NULL AND object_key IS NULL AND sha256 IS NULL) OR (state <> 'started' AND finished_at IS NOT NULL AND object_key IS NOT NULL AND sha256 IS NOT NULL)"
         ),
-        Index("ix_case_history_run_sample", "run_id", "dataset_key", "sample_id", "attempt_no"),
+        Index("ix_case_history_run_sample", "run_id", "dataset_key", "repeat_index", "sample_id", "attempt_no"),
     )
 
 

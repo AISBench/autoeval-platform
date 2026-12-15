@@ -39,6 +39,7 @@ router = APIRouter(prefix="/api/autoeval/v1", tags=["badcase export"])
 class ExportInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     dataset_key: str | None = None
+    repeat_index: int | None = Field(None, ge=1, le=10, strict=True)
     scope: Literal["selected", "high", "suspicious", "all"] = "suspicious"
     sample_ids: list[str] = Field(default_factory=list, max_length=MAX_CASES)
     include_traces: bool = True
@@ -87,6 +88,7 @@ def csv_bytes(rows):
         fieldnames=[
             "sample_id",
             "dataset_key",
+            "repeat_index",
             "current_score",
             "current_state",
             "history_n",
@@ -109,6 +111,8 @@ def selected_cases(data, body):
         datasets = [d for d in datasets if d["dataset_key"] == body.dataset_key]
         if not datasets:
             raise HTTPException(422, "Unknown dataset")
+    if body.repeat_index is not None:
+        datasets = [d for d in datasets if d.get("repeat_index", 1) == body.repeat_index]
     wanted = set(body.sample_ids)
     rows = []
     for dataset in datasets:
@@ -124,6 +128,8 @@ def selected_cases(data, body):
             rows.append((dataset, case))
     if body.scope == "selected":
         found = {case["sample_id"] for _, case in rows}
+        if len(rows) != len(found):
+            raise HTTPException(422, "Specify the dataset and repeat index for selected cases")
         if found != wanted:
             raise HTTPException(422, "Some sample identifiers were not found")
     if not rows:
@@ -133,10 +139,11 @@ def selected_cases(data, body):
     return rows
 
 
-async def latest_record(session, run_id, sample_id, attempt_no=None, dataset_key=None):
+async def latest_record(session, run_id, sample_id, attempt_no=None, dataset_key=None, repeat_index=1):
     query = select(CaseExecutionRecord).where(
         CaseExecutionRecord.run_id == run_id,
         CaseExecutionRecord.sample_id == sample_id,
+        CaseExecutionRecord.repeat_index == repeat_index,
     )
     if dataset_key:
         query = query.where(
@@ -566,6 +573,8 @@ async def build_package(session, settings, run_id, body):
             for dataset, case in rows:
                 sample_id = case["sample_id"]
                 directory = safe_name(sample_id)
+                if dataset.get("repeat_count", 1) > 1:
+                    directory = safe_name(f"{dataset['dataset_key']}-{dataset['repeat_index']}-{sample_id}")
                 base = f"cases/{directory}"
                 index[directory] = sample_id
                 writer.add_json(
@@ -573,6 +582,7 @@ async def build_package(session, settings, run_id, body):
                     {
                         "sample_id": sample_id,
                         "dataset_key": dataset["dataset_key"],
+                        "repeat_index": dataset.get("repeat_index", 1),
                         "current": case["current"],
                         "history": case["history"],
                         "delta": case["delta"],
@@ -589,6 +599,7 @@ async def build_package(session, settings, run_id, body):
                     dataset["dataset_key"],
                     sample_id,
                     case["current"].get("attempt_no"),
+                    repeat_index=dataset.get("repeat_index", 1),
                 )
                 current_record = await latest_record(
                     session,
@@ -596,6 +607,7 @@ async def build_package(session, settings, run_id, body):
                     sample_id,
                     case["current"].get("attempt_no"),
                     dataset["dataset_key"],
+                    repeat_index=dataset.get("repeat_index", 1),
                 )
                 current_evidence = await evidence_for(session, settings, current_record)
                 current_trace = await trace_for(
@@ -699,6 +711,7 @@ async def build_package(session, settings, run_id, body):
                     {
                         "sample_id": sample_id,
                         "dataset_key": dataset["dataset_key"],
+                        "repeat_index": dataset.get("repeat_index", 1),
                         "current_score": case["current"].get("score"),
                         "current_state": case["current"].get("state"),
                         "history_n": case["history"]["n"],
@@ -745,6 +758,7 @@ async def badcase_case_detail(
     request: Request,
     sample_id: str,
     dataset_key: str | None = None,
+    repeat_index: int = 1,
 ):
     async with request.app.state.sessions() as session:
         data = await comparison(session, request.app.state.settings, run_id)
@@ -752,7 +766,8 @@ async def badcase_case_detail(
             (
                 item
                 for item in data["datasets"]
-                if dataset_key is None or item["dataset_key"] == dataset_key
+                if (dataset_key is None or item["dataset_key"] == dataset_key)
+                and item.get("repeat_index", 1) == repeat_index
             ),
             None,
         )
@@ -771,6 +786,7 @@ async def badcase_case_detail(
             dataset["dataset_key"],
             sample_id,
             case["current"].get("attempt_no"),
+            repeat_index=dataset.get("repeat_index", 1),
         )
         current_record = await latest_record(
             session,
@@ -778,6 +794,7 @@ async def badcase_case_detail(
             sample_id,
             case["current"].get("attempt_no"),
             dataset["dataset_key"],
+            repeat_index=dataset.get("repeat_index", 1),
         )
         current_evidence = await evidence_for(
             session, request.app.state.settings, current_record
@@ -836,6 +853,7 @@ async def badcase_case_detail(
             "data": {
                 "sample_id": sample_id,
                 "dataset_key": dataset["dataset_key"],
+                "repeat_index": repeat_index,
                 "current": {
                     "score": case["current"].get("score"),
                     "state": case["current"].get("state"),

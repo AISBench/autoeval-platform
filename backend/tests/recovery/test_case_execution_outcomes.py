@@ -1,5 +1,6 @@
 """A fixed Harbor result, the actual dispatcher selection and versioned task reads."""
 
+import asyncio
 import copy
 import json
 import uuid
@@ -180,7 +181,10 @@ def outcome_settings(isolated_database_url):
         s3.close()
 
 
-async def test_execute_and_retry_archived_case(outcome_settings, monkeypatch):
+@pytest.mark.parametrize(("copies", "capacity"), [(1, 2), (3, 2), (3, 1)])
+async def test_execute_and_retry_archived_case(outcome_settings, monkeypatch, copies, capacity):
+    from autoeval.evaluation.repetitions import expand_tasks
+
     settings = outcome_settings
     raw, task = screenshot_result()
     target = {"dataset_key": "DeepSWE", "sample_id": "koota-composite-trait-aspects"}
@@ -201,14 +205,27 @@ async def test_execute_and_retry_archived_case(outcome_settings, monkeypatch):
             "cpu_cores": 16,
             "mem_mb": 32768,
             "disk_gb": 100,
-            "network_available": 2,
+            "network_available": capacity,
         },
     }
+    if copies > 1:
+        task["repeat_count"] = copies
+        task["samples"] = task["samples"][:3]
+        raw["cases"] = raw["cases"][:3]
+        raw["case_count"] = 3
+        target.update(sample_id=task["samples"][0]["sample_id"], repeat_index=2)
+        frozen["inputs"].update(tasks=list(expand_tasks([task])), dataset_concurrency=2)
     submitted = {}
+    active = set()
+    peak = 0
     retry_succeeds = False
 
     class Executor:
         async def submit(self, spec, key):
+            nonlocal peak
+            assert key not in submitted
+            active.add(key)
+            peak = max(peak, len(active))
             submitted[key] = spec["harbor_dispatch_contract"]["case_ids"]
 
         async def status(self, job):
@@ -223,6 +240,10 @@ async def test_execute_and_retry_archived_case(outcome_settings, monkeypatch):
         async def collect(self, job):
             result = copy.deepcopy(raw)
             ids = submitted[job.submission_key]
+            if copies > 1:
+                number = list(submitted).index(job.submission_key)
+                for item in result["cases"]:
+                    item.update(status="success", score=int(number == 1))
             if len(ids) == 1:
                 result["cases"] = [c for c in result["cases"] if c["case_id"] in ids]
                 result["case_count"] = len(result["cases"])
@@ -231,6 +252,7 @@ async def test_execute_and_retry_archived_case(outcome_settings, monkeypatch):
             return {"result": {"tool_exit_code": 0, "unified_result": result}}
 
         async def cleanup(self, job):
+            active.discard(job.submission_key)
             return {"cleaned": True}
 
     monkeypatch.setattr(orchestration, "transport", AsyncMock(return_value=Executor()))
@@ -273,7 +295,8 @@ async def test_execute_and_retry_archived_case(outcome_settings, monkeypatch):
                     sha256=digest(frozen),
                 )
             )
-            session.add(DatasetExecution(run_id=run_id, task_id="DeepSWE", payload=task))
+            for item in frozen["inputs"]["tasks"]:
+                session.add(DatasetExecution(run_id=run_id, task_id=item["task_id"], payload=item))
         await orchestration.execute(app.state.sessions, settings, run_id)
         base = f"/api/autoeval/v1/evaluation-tasks/{run_id}"
         async with httpx.AsyncClient(
@@ -286,6 +309,43 @@ async def test_execute_and_retry_archived_case(outcome_settings, monkeypatch):
                 return response.json()
 
             detail = (await get(base))["data"]
+            if copies > 1:
+                assert detail["state"] == "completed"
+                assert detail["snapshot"]["sample_count"] == 9
+                assert not active and peak == capacity
+                assert [d["summary"]["accuracy"] for d in detail["datasets"]] == [0, 100, 0]
+                original = detail["report"]["id"]
+                verified = (await get("/api/autoeval/v1/reports/" + original))["data"]
+                assert verified["evidence_status"] == "verified"
+                assert verified["summary"]["dataset_count"] == 1
+                assert verified["summary"]["job_count"] == 3
+                assert all(d["actual_duration_sec"] is not None for d in verified["dataset_results"])
+                assert all("token_coverage" in d["summary"] for d in verified["dataset_results"])
+                assert [d["repeat_index"] for d in verified["dataset_results"]] == [1, 2, 3]
+                cases = f"/api/autoeval/v1/runs/{run_id}/case-executions"
+                assert (await get(cases))["total"] == 9
+                assert (await get(cases, repeat_index=2))["total"] == 3
+                preview = (await get(base + "/case-retry-preview", **target))["data"]
+                assert not preview["blockers"] and preview["sample_count"] == 1
+                assert preview["samples"][0]["repeat_index"] == 2
+                accepted = await client.post(
+                    base + "/case-retry",
+                    headers={"Idempotency-Key": "only-copy-two"},
+                    json={**target, "source_round": 1, "scope_sha256": preview["scope_sha256"]},
+                )
+                assert accepted.status_code == 202, accepted.text
+                async with app.state.sessions() as session:
+                    rid = await session.scalar(select(ExecutionRound.id).where(ExecutionRound.run_id == run_id))
+                retry_succeeds = True
+                await orchestration.execute(app.state.sessions, settings, run_id, round_id=rid)
+                assert list(map(len, submitted.values())) == [3, 3, 3, 1]
+                assert list(submitted.values())[-1] == [target["sample_id"]]
+                latest = (await get(base))["data"]
+                assert latest["report"]["id"] != original
+                assert [d["summary"]["accuracy"] for d in latest["datasets"]] == pytest.approx([0, 200 / 3, 0])
+                assert (await get(cases, repeat_index=2))["total"] == 4
+                assert (await get("/api/autoeval/v1/reports/" + original))["data"]["evidence_status"] == "verified"
+                return
             assert detail["state"] == "completed" and detail["single_error_case"] == target
             assert detail["report"]["validity"] == "partial"
             assert detail["datasets"][0]["summary"]["accuracy"] == pytest.approx(67.26)
@@ -367,3 +427,45 @@ async def test_execute_and_retry_archived_case(outcome_settings, monkeypatch):
             assert rounds[0]["report_id"] == original_id
             assert [row["outcome"]["case_error_count"] for row in rounds] == [1, 1, 0]
             assert not (await get("/api/autoeval/v1/evaluation-tasks", **filters))["data"]
+
+
+async def test_same_case_parallel_archive_and_replay(outcome_settings):
+    from autoeval.reporting.models import CaseExecutionRecord, UnifiedCollection
+    from autoeval.reporting.unified_outputs import archive_output
+
+    app = create_app(outcome_settings)
+    raw, task = screenshot_result()
+    raw["cases"] = raw["cases"][:1]
+    raw["case_count"] = 1
+    expected = {task["dataset"]: [task["samples"][0]["sample_id"]]}
+    run_id = uuid.uuid4()
+    async with app.router.lifespan_context(app):
+        sessions = app.state.sessions
+        async with sessions() as session, session.begin():
+            session.add(EvaluationRun(
+                id=run_id, trigger_scope="local-operator:orchestration",
+                idempotency_key=str(run_id), request_hash="a" * 64, state="queued",
+                run_mode="exploration", created_by="fixture",
+            ))
+
+        async def archive(index, collection=None):
+            return await archive_output(
+                sessions, outcome_settings, run_id, collection or f"job-{index}",
+                canonical_manifest(raw), expected, task["dataset"], repeat_index=index,
+            )
+
+        summaries = await asyncio.gather(archive(2), archive(1), archive(2), archive(3))
+        assert summaries[0] == summaries[2]
+        with pytest.raises(ValueError, match="identity conflicts"):
+            await archive(3, "job-2")
+        async with sessions() as session:
+            cases = list(await session.scalars(
+                select(CaseExecutionRecord).where(CaseExecutionRecord.run_id == run_id)
+            ))
+            outputs = list(await session.scalars(
+                select(UnifiedCollection).where(UnifiedCollection.run_id == run_id)
+            ))
+            assert {o.collection_key for o in outputs} == {"job-1", "job-2", "job-3"}
+            assert len({o.object_key for o in outputs}) == 3
+            assert sorted((row.repeat_index, row.attempt_no) for row in cases) == [(1, 1), (2, 1), (3, 1)]
+            assert len({row.object_key for row in cases}) == 3
