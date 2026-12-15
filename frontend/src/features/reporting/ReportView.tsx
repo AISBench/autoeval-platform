@@ -308,7 +308,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
           <AnalysisPanel reportId={report.id} status={report.analysis_status} executionOrigin={report.execution_origin} onStatus={(state) => setReport((current) => current ? { ...current, analysis_status: state } : current)} />
         </section>}
         {view === "Badcase 分析" && <section className="report-badcase-view">
-          <BadcaseComparison runId={report.run_id} go={go} embedded />
+          <BadcaseComparison key={report.id} reportId={report.id} runId={report.run_id} go={go} embedded />
         </section>}
       </section>}
 

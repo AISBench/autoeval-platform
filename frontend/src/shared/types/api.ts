@@ -3207,6 +3207,8 @@ export interface components {
         };
         /** ExportInput */
         ExportInput: {
+            /** Report Id */
+            report_id?: string | null;
             /** Dataset Key */
             dataset_key?: string | null;
             /** Repeat Index */
@@ -8843,7 +8845,9 @@ export interface operations {
     };
     badcase_comparison_api_autoeval_v1_runs__run_id__badcase_comparison_get: {
         parameters: {
-            query?: never;
+            query?: {
+                report_id?: string | null;
+            };
             header?: never;
             path: {
                 run_id: string;
@@ -8878,6 +8882,7 @@ export interface operations {
                 sample_id: string;
                 dataset_key?: string | null;
                 repeat_index?: number;
+                report_id?: string | null;
             };
             header?: never;
             path: {

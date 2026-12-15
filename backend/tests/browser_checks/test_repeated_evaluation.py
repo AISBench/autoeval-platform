@@ -161,6 +161,10 @@ def test_independent_scores_and_report_drilldown(browser_page):
         window.fetch = async url => {
           if (String(url).includes("/runs/")) {
             if (String(url).includes("case-executions")) window.sampleUrl = String(url);
+            if (String(url).includes("badcase-comparison")) {
+              window.comparisonUrl = String(url);
+              return new Response(JSON.stringify({data: {datasets: [], report: {}}}));
+            }
             return new Response(JSON.stringify({data: [], total: 0, next_offset: null}));
           }
           return original(url);
@@ -181,3 +185,7 @@ def test_independent_scores_and_report_drilldown(browser_page):
     page.wait_for_function("window.sampleUrl?.includes('repeat_index=2')")
     assert "dataset_key=GPQA" in page.evaluate("window.sampleUrl")
     expect(page.locator(".unified-summary")).to_have_count(0)
+
+    page.get_by_role("button", name="返回数据集结果").click()
+    page.get_by_role("tab", name="Badcase 分析").click()
+    page.wait_for_function("window.comparisonUrl?.includes('report_id=chart-fixture')")

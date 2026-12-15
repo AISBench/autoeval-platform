@@ -7025,6 +7025,23 @@
               "format": "uuid",
               "title": "Run Id"
             }
+          },
+          {
+            "name": "report_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Report Id"
+            }
           }
         ],
         "responses": {
@@ -7100,6 +7117,23 @@
               "type": "integer",
               "default": 1,
               "title": "Repeat Index"
+            }
+          },
+          {
+            "name": "report_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Report Id"
             }
           }
         ],
@@ -10264,6 +10298,18 @@
       },
       "ExportInput": {
         "properties": {
+          "report_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report Id"
+          },
           "dataset_key": {
             "anyOf": [
               {

@@ -21,6 +21,7 @@ from sqlalchemy import select
 from starlette.background import BackgroundTask
 
 from autoeval.catalog.datasets import read_manifest
+from autoeval.evaluation.repetitions import repetition_fields
 from autoeval.reporting.badcases import comparison, dataset_keys_for, report_case
 from autoeval.reporting.models import CaseExecutionRecord
 from autoeval.reporting.native_case_evidence import enrich_case
@@ -37,6 +38,7 @@ router = APIRouter(prefix="/api/autoeval/v1", tags=["badcase export"])
 
 
 class ExportInput(BaseModel):
+    report_id: uuid.UUID | None = None
     model_config = ConfigDict(extra="forbid")
     dataset_key: str | None = None
     repeat_index: int | None = Field(None, ge=1, le=10, strict=True)
@@ -556,7 +558,7 @@ class Writer:
 
 
 async def build_package(session, settings, run_id, body):
-    data = await comparison(session, settings, run_id)
+    data = await comparison(session, settings, run_id, body.report_id)
     rows = selected_cases(data, body)
     generated = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     filename = f"autoeval-badcase-{str(run_id)[:8]}-{body.scope}-{generated}.zip"
@@ -600,6 +602,7 @@ async def build_package(session, settings, run_id, body):
                     sample_id,
                     case["current"].get("attempt_no"),
                     repeat_index=dataset.get("repeat_index", 1),
+                    report_id=uuid.UUID(data["report_id"]),
                 )
                 current_record = await latest_record(
                     session,
@@ -645,7 +648,10 @@ async def build_package(session, settings, run_id, body):
                 )
                 add_trajectory(writer, base + "/current", current_raw, current_trace, "current")
                 for entry in case["history"]["scores"]:
-                    history_base = f"{base}/history/{entry['report_id']}"
+                    source = entry["report_id"]
+                    if "repeat_index" in entry:
+                        source += f"-repeat-{entry['repeat_index']}"
+                    history_base = f"{base}/history/{source}"
                     history_run_id = uuid.UUID(entry["run_id"])
                     history_raw = await report_case(
                         session,
@@ -653,12 +659,17 @@ async def build_package(session, settings, run_id, body):
                         history_run_id,
                         dataset["dataset_key"],
                         sample_id,
+                        attempt_no=entry.get("attempt_no"),
+                        repeat_index=entry.get("repeat_index", 1),
+                        report_id=uuid.UUID(entry["report_id"]),
                     )
                     history_record = await latest_record(
                         session,
                         history_run_id,
                         sample_id,
                         dataset_key=dataset["dataset_key"],
+                        attempt_no=entry.get("attempt_no"),
+                        repeat_index=entry.get("repeat_index", 1),
                     )
                     history_evidence = await evidence_for(
                         session, settings, history_record
@@ -704,7 +715,7 @@ async def build_package(session, settings, run_id, body):
                         history_base,
                         history_raw,
                         history_trace,
-                        "history:" + entry["report_id"],
+                        "history:" + source,
                     )
                 verdict = case["verdict"]
                 score_rows.append(
@@ -759,9 +770,10 @@ async def badcase_case_detail(
     sample_id: str,
     dataset_key: str | None = None,
     repeat_index: int = 1,
+    report_id: uuid.UUID | None = None,
 ):
     async with request.app.state.sessions() as session:
-        data = await comparison(session, request.app.state.settings, run_id)
+        data = await comparison(session, request.app.state.settings, run_id, report_id)
         dataset = next(
             (
                 item
@@ -787,6 +799,7 @@ async def badcase_case_detail(
             sample_id,
             case["current"].get("attempt_no"),
             repeat_index=dataset.get("repeat_index", 1),
+            report_id=uuid.UUID(data["report_id"]),
         )
         current_record = await latest_record(
             session,
@@ -818,12 +831,17 @@ async def badcase_case_detail(
                 history_run_id,
                 dataset["dataset_key"],
                 sample_id,
+                attempt_no=entry.get("attempt_no"),
+                repeat_index=entry.get("repeat_index", 1),
+                report_id=uuid.UUID(entry["report_id"]),
             )
             record = await latest_record(
                 session,
                 history_run_id,
                 sample_id,
                 dataset_key=dataset["dataset_key"],
+                attempt_no=entry.get("attempt_no"),
+                repeat_index=entry.get("repeat_index", 1),
             )
             evidence = await evidence_for(
                 session, request.app.state.settings, record
@@ -840,6 +858,7 @@ async def badcase_case_detail(
             )
             history.append(
                 {
+                    **repetition_fields(entry),
                     "report_id": entry["report_id"],
                     "run_id": entry["run_id"],
                     "created_at": entry["created_at"],

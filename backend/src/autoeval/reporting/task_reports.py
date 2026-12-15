@@ -414,7 +414,9 @@ async def archive_revision(session, settings, run_id, dataset, raw, *, reason, s
     return row
 
 
-async def publish_task_report(session, settings, run_id, *, revision_ids=()):
+async def publish_task_report(
+    session, settings, run_id, *, revision_ids=(), expected_report_sha256=None
+):
     """Explicit revisions; never choose a recovery implicitly by latest timestamp."""
     run = await session.get(EvaluationRun, run_id, with_for_update=True)
     if not run or run.state not in {"completed", "failed", "cancelled"}:
@@ -435,11 +437,26 @@ async def publish_task_report(session, settings, run_id, *, revision_ids=()):
         )
     )
     previous = await asyncio.to_thread(read_manifest, settings, old) if old else None
-    prior_summaries = {section_key(d): d["summary"] for d in (previous or {}).get("datasets", [])}
+    prior_sections = {section_key(d): d for d in (previous or {}).get("datasets", [])}
+    if expected_report_sha256 and not old:
+        raise ValueError("No current report matches the expected SHA-256")
+    if old and revisions:
+        if old.execution_round != 1 or not revisions.keys() <= prior_sections.keys():
+            raise ValueError("Recovery requires the original execution round and matching sections")
+        if all((prior_sections[key].get("archive") or {}).get("id") == str(row.id)
+               for key, row in revisions.items()):
+            return old
+        if expected_report_sha256 and old.sha256 != expected_report_sha256:
+            raise ValueError("Current report differs from expected SHA-256")
+        if not expected_report_sha256:
+            raise ValueError("Supply --expected-report-sha256 to append a recovery report version")
     datasets = []
     for task in frozen["inputs"]["tasks"]:
         row = revisions.get(section_key(task))
         recovered = row is not None
+        if old and revisions and not recovered:
+            datasets.append(copy.deepcopy(prior_sections[section_key(task)]))
+            continue
         if row is None:
             row = await session.scalar(
                 select(UnifiedCollection).where(
@@ -453,7 +470,7 @@ async def publish_task_report(session, settings, run_id, *, revision_ids=()):
                     DatasetExecution.run_id == run_id, DatasetExecution.task_id == task["task_id"]
                 )
             )
-            summary = prior_summaries.get(section_key(task)) or {
+            summary = prior_sections.get(section_key(task), {}).get("summary") or {
                 "validity": "failed",
                 "accuracy": None,
                 "scoring_status": "failed",
@@ -464,7 +481,7 @@ async def publish_task_report(session, settings, run_id, *, revision_ids=()):
             ref = None
         else:
             body = await asyncio.to_thread(read_manifest, settings, row)
-            prior = prior_summaries.get(section_key(task))
+            prior = prior_sections.get(section_key(task), {}).get("summary")
             summary = scored_summary(
                 canonical_manifest(body),
                 task,
@@ -524,6 +541,15 @@ async def publish_task_report(session, settings, run_id, *, revision_ids=()):
     summary["dataset_results"] = [
         {"dataset_key": d["dataset_key"], **repetition_fields(d), "summary": d["summary"]} for d in datasets
     ]
+    if old and revisions:
+        body["report_revision"] = {
+            "method": "native-score-recovery.v1",
+            "previous_report_id": str(old.id),
+            "previous_report_sha256": old.sha256,
+        }
+        return await publish_follow_up_report(
+            session, settings, run_id, 1, snapshot, body, allow_same_round=True
+        )
     digest = checksum(body)
     if old:
         if old.sha256 != digest:
