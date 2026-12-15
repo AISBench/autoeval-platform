@@ -153,19 +153,22 @@ async def preview_scope(session, settings, run, operation, target):
         ):
             blockers.append("frozen_inputs_missing")
     cases = [] if replay else target.get("cases", [target]) if target else []
+    tasks = snapshot.canonical_body["inputs"]["tasks"]
+    # Resolve public identities against the frozen tasks before using internal section keys.
+    measurements = {(t["dataset"], t.get("repeat_index", 1)): t for t in tasks}
+    requested = set()
     for case in cases:
-        if "repeat_index" not in case and any(
-            t["dataset"] == case["dataset_key"] and t.get("repeat_count", 1) > 1
-            for t in snapshot.canonical_body["inputs"]["tasks"]
-        ):
+        task = measurements.get((case["dataset_key"], case.get("repeat_index", 1)))
+        if task is None:
+            raise HTTPException(404, "Sample not in frozen selection")
+        if "repeat_index" not in case and task.get("repeat_count", 1) > 1:
             raise HTTPException(422, "重复测评必须指定测评序号")
-    requested = {(section_key(case), case["sample_id"]) for case in cases}
+        requested.add((section_key(task), case["sample_id"]))
     requested_datasets = {dataset for dataset, _ in requested}
     template_hashes = {}
     warnings = []
     shards = []
     rows = []
-    tasks = snapshot.canonical_body["inputs"]["tasks"]
     if replay:
         original = next((t for t in tasks if t["task_id"] == replay.task_id), {})
         source_samples = replay.payload.get("samples") or []

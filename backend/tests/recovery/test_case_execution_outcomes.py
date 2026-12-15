@@ -325,6 +325,15 @@ async def test_execute_and_retry_archived_case(outcome_settings, monkeypatch, co
                 cases = f"/api/autoeval/v1/runs/{run_id}/case-executions"
                 assert (await get(cases))["total"] == 9
                 assert (await get(cases, repeat_index=2))["total"] == 3
+                missing = {k: v for k, v in target.items() if k != "repeat_index"}
+                alias = {**missing, "dataset_key": target["dataset_key"] + "#2"}
+                for invalid, status in ((missing, 422), (alias, 404)):
+                    response = await client.get(base + "/case-retry-preview", params=invalid)
+                    assert response.status_code == status
+                    response = await client.post(
+                        base + "/batch-case-retry-preview", json={"cases": [target, invalid]}
+                    )
+                    assert response.status_code == status
                 preview = (await get(base + "/case-retry-preview", **target))["data"]
                 assert not preview["blockers"] and preview["sample_count"] == 1
                 assert preview["samples"][0]["repeat_index"] == 2
