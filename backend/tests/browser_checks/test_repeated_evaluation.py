@@ -102,7 +102,7 @@ def test_repeated_submission_and_sample_filter(browser_page, theme):
     page.get_by_label("规划模型服务", exact=True).click()
     page.locator(".planning-select-options button").filter(has_text="fixture").click()
     page.get_by_label("启用 GPQA", exact=True).check()
-    page.locator('select[aria-label="GPQA 已保存执行快照"]').select_option("config", force=True)
+    page.locator('select[aria-label="GPQA 执行配置"]').select_option("snapshot:config", force=True)
     page.locator('select[aria-label="GPQA 样本范围"]').select_option("manifest", force=True)
     count = page.get_by_label("GPQA 测评次数")
     expect(count).to_have_value("1")

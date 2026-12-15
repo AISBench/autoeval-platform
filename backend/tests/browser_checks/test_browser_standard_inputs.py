@@ -95,6 +95,148 @@ def test_one_click_preserves_manifest_and_ignores_previous_service(browser_page)
     assert page.evaluate("window.lastBatch.target_id") == "B"
 
 
+@pytest.mark.parametrize("theme", ["紫色", "金黄色"])
+def test_configure_all_and_regenerate_without_reselection(browser_page, theme):
+    page, url, artifacts = browser_page
+    names = ["GPQA", "MMMU-Pro", "DeepSWE", "AutomationBench"]
+    batches = []
+    preflights = []
+    snapshots = []
+    manifests = []
+    for name in names:
+        snapshots.append({
+            "id": "old-" + name, "dataset": name, "target_id": "target", "input_ready": True,
+            "display_name": "旧快照", "config": {"params": {}, "subcommand": "llm_accuracy"},
+            "runtime_config": {"execution": "local", "resource_ids": ["node"]},
+        })
+
+    def mock(route):
+        request = route.request
+        path = request.url.split("/api/autoeval/v1")[-1].split("?")[0]
+        data = []
+        if path == "/auth/me":
+            data = {"id": "user", "role": "admin", "login": "user", "display_name": "测试"}
+        elif path == "/target-bindings":
+            data = [{"id": "target", "remote_model": "fixture", "service_name": "示例服务"}]
+        elif path == "/ssh-resources":
+            data = [{"id": "node", "binding_key": "测试节点", "host": "fixture.invalid"}]
+        elif path == "/planning/standard-configs":
+            if not batches:
+                route.fulfill(status=404, json={"detail": "Not Found"})
+                return
+            data = [
+                {"dataset": name, "input_id": "standard-" + name, "version_name": "2026-RP0-alpha5",
+                 "source_model": "fixture", "revision": "a" * 40} for name in names
+            ]
+        elif path == "/planning/options":
+            data = {"compilations": snapshots, "manifests": manifests, "curves": []}
+        elif path == "/planning/batch-configure":
+            batches.append(request.post_data_json)
+            for name, old in zip(names, snapshots[:4]):
+                if len(batches) == 1:
+                    # These ranges appear only after compilation and must be read on refresh.
+                    for scope in ("full", "lite"):
+                        manifests.append({"id": scope + name, "dataset": name,
+                                          "scope": scope, "sample_count": 10 if scope == "full" else 2})
+                if len(batches) == 2 and name == "DeepSWE":
+                    data.append({"dataset": name, "blocking_reasons": ["task_path_missing"]})
+                    continue
+                cid = f"compiled-{len(batches)}-{name}"
+                allowed = ["full" + name, "lite" + name]
+                if len(batches) == 4 and name == "GPQA":
+                    allowed = ["full" + name]
+                snapshots.append({**old, "id": cid, "display_name": cid,
+                                  "runtime_config": {"execution": "docker", "resource_ids": ["node"],
+                                                     "manifest_ids": allowed}})
+                data.append({"dataset": name, "compilation_id": cid, "input_id": "standard-" + name,
+                             "manifest_ids": allowed, "blocking_reasons": []})
+        elif path == "/planning/resources/preflight":
+            preflights.append(request.post_data_json)
+            checks = [
+                {
+                    "dataset": task["dataset"],
+                    "task_id": task["task_id"],
+                    "assigned_resource_id": "node",
+                    "tool_revision": "a" * 40,
+                    "blocking_reasons": [],
+                }
+                for task in preflights[-1]["tasks"]
+            ]
+            data = {
+                "id": "check",
+                "state": "completed",
+                "result": {"execution_ready": True, "dataset_checks": checks},
+            }
+        elif path == "/planning/active-probe":
+            data = None
+        elif request.method != "GET":
+            raise AssertionError(f"Unexpected write: {path}")
+        route.fulfill(json={"data": data, "next_offset": None})
+
+    page.route("**/api/autoeval/v1/**", mock)
+    page.goto(url + "/#console")
+    page.get_by_role("button", name="外观设置", exact=True).click()
+    page.get_by_role("dialog", name="外观设置").get_by_role("button", name=theme).press("Enter")
+    page.keyboard.press("Escape")
+    page.get_by_label("规划模型服务", exact=True).click()
+    page.get_by_text("示例服务", exact=True).click()
+    expect(page.get_by_text("当前服务缺少标准配置接口", exact=False)).to_be_visible()
+    page.get_by_role("button", name="一键配置全部").click()
+    summary = page.locator(".dataset-hint")
+    expect(summary).to_contain_text("已配置 4 / 4")
+    for name in names:
+        expect(page.get_by_label(name + " 样本范围", exact=True)).to_have_value("full" + name)
+        page.get_by_label(name + " 执行配置", exact=True).select_option("snapshot:old-" + name)
+    page.get_by_label("GPQA 测评次数").fill("3")
+    page.get_by_label("GPQA 样本范围").select_option("liteGPQA")
+    regen = page.get_by_role("button", name="重新生成全部", exact=True)
+    regen.click()
+    expect(summary).to_contain_text("已配置 3 / 4")
+    expect(page.get_by_text("任务目录或数据集版本", exact=True)).to_be_visible()
+    check = page.get_by_role("button", name="环境检查", exact=True)
+    expect(check).to_be_disabled()
+    regen.click()
+    expect(summary).to_contain_text("已配置 4 / 4")
+    expect(page.get_by_text("任务目录或数据集版本", exact=True)).to_have_count(0)
+    expect(page.get_by_text("当前服务缺少标准配置接口", exact=False)).to_have_count(0)
+    for name in names:
+        expect(page.get_by_label("启用 " + name, exact=True)).to_be_checked()
+        expect(page.get_by_label(name + " 执行配置", exact=True)).to_have_value("standard-" + name)
+    expect(page.get_by_label("GPQA 测评次数")).to_have_value("3")
+    expect(page.get_by_label("GPQA 样本范围")).to_have_value("liteGPQA")
+    regen.hover()
+    regen.focus()
+    expect(regen).to_be_focused()
+    page.locator(".planning-table").screenshot(path=artifacts / f"config-{theme}.png")
+    check.click()
+    expect(page.get_by_role("button", name="提交测评", exact=True)).to_be_enabled()
+    table = page.locator(".planning-table")
+    expect(table.get_by_text("AISBench", exact=False)).to_have_count(4)
+    for row in table.locator("tbody tr").all():
+        bounds = row.locator('select, input[type="number"]').evaluate_all(
+            "fields => fields.map(f => { const {top, bottom} = f.getBoundingClientRect();"
+            " return [top, bottom]; })"
+        )
+        assert len(bounds) == 3 and bounds[0] == bounds[1] == bounds[2]
+    table.screenshot(path=artifacts / f"aligned-{theme}.png")
+    assert batches == [{"target_id": "target", "datasets": names, "resource_ids": ["node"]}] * 3
+    assert len(preflights) == 1
+    sent = {row["dataset"]: row for row in preflights[0]["tasks"]}
+    assert {d: sent[d]["compilation_id"] for d in sent} == {d: "compiled-3-" + d for d in names}
+    assert sent["GPQA"]["manifest_id"] == "liteGPQA"
+    regen.click()
+    expect(page.get_by_text("原清单不适用于当前配置", exact=False)).to_be_visible()
+    expect(page.get_by_label("GPQA 样本范围")).to_have_value("")
+    expect(check).to_be_disabled()
+    regen.click()
+    expect(summary).to_contain_text("已配置 4 / 4")
+    expect(page.get_by_label("GPQA 样本范围")).to_have_value("liteGPQA")
+    expect(page.get_by_role("button", name="提交测评", exact=True)).to_be_disabled()
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert table.evaluate("t => t.scrollWidth <= t.clientWidth")
+    expect(page.get_by_label("GPQA 测评次数")).to_have_value("3")
+
+
 def test_console_prefills_standard_filters_on_each_open(browser_page):
     page, url, _ = browser_page
     page.add_init_script("""(() => {
@@ -341,4 +483,4 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, u
         else:
             # Without a selected server the standard stays unresolved until compilation.
             expect(config).to_have_value("")
-            expect(config.locator("option:checked")).to_have_text("自动使用最新标准，可改选历史版本")
+            expect(config.locator("option:checked")).to_have_text("自动使用最新标准")

@@ -2301,22 +2301,41 @@ textarea { font: inherit; }
 .planning-select-options small { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .planning-select-add { display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 6px; padding: 10px; color: var(--primary); background: var(--accent-hover); border: 0; border-top: 1px solid var(--border); }
 
-.planning-table th:first-child { width: 80px; }
-.planning-table th:nth-child(2) { width: 150px; }
-.planning-table th:nth-child(5) { width: 98px; }
-.planning-table input[type="number"] { width: 76px; min-width: 0; margin: 0; }
+.planning-model-heading { margin-bottom: 0; }
+.planning-setup > .planning-service-field { grid-column: auto; }
+.planning-setup .resource-multi-select > span { color: var(--muted); font-size: 13px; font-weight: 600; line-height: 20px; }
+.planning-card .configure-all { display: inline-flex; gap: 7px; align-items: center; padding: 8px 13px; }
+.dataset-hint { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 12px; font-size: 13px; color: var(--muted); }
+.dataset-hint strong { white-space: nowrap; color: var(--primary); font-weight: 600; }
+.planning-table th:first-child { width: 65px; }
+.planning-table th:nth-child(2) { width: 140px; }
+.planning-table th:nth-child(5) { width: 88px; }
+.planning-table input[type="number"] { width: 68px; min-width: 0; height: var(--select-height); margin: 0; }
 .planning-table input[type="number"]:invalid { border-color: var(--danger); }
-.planning-table th:last-child { width: 80px; }
+.planning-table th:last-child { width: 84px; }
 .planning-table select { width: 100%; min-width: 0; margin: 0; text-overflow: ellipsis; white-space: nowrap; }
+.planning-table :is(th, td):first-child { text-align: center; padding-inline: 4px; }
+.planning-table :is(th, td):last-child { text-align: center; }
+.planning-table td:nth-child(2) { font-weight: 600; font-size: 13px; }
+.planning-table td:first-child input { accent-color: var(--accent); width: 16px; height: 16px; vertical-align: middle; margin: 0; }
+.planning-table .dataset-active { background: var(--accent-hover); }
+.planning-table .dataset-active:hover { background: var(--accent-soft); }
+.planning-table .dataset-issue { color: #875006; }
+.planning-table .planning-row-state { display: inline-block; padding: 3px 7px; border-radius: 6px; font-weight: 500; }
+.planning-row-state[data-tone="ready"] { color: #126644; background: #e3f7ee; }
+.planning-row-state[data-tone="pending"] { color: #81500a; background: #fff3dc; }
+.planning-row-state[data-tone="busy"] { color: var(--primary); background: var(--accent-soft); }
+.planning-card :is(.planning-table input, .configure-all, .dataset-select-all):focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .planning-table td { vertical-align: middle; }
 .planning-table td small { display: block; margin-top: 6px; font-size: 11px; overflow-wrap: anywhere; }
 .planning-card > .notice { display: block; font-size: 12px; line-height: 1.7; }
 .planning-card > .notice > p { margin: 6px 0; overflow-wrap: anywhere; }
 
-/* Align sibling selectors independently of the resource hint below configuration. */
-.planning-table td[data-label="执行配置"],
-.planning-table td[data-label="样本范围"] { vertical-align: top; }
-@container planning (max-width: 660px) {
+/* Keep controls aligned when a version or validation hint adds a second line. */
+.planning-table td[data-label],
+.planning-table td[data-label] > :is(select, input) { vertical-align: top; }
+@container planning (max-width: 720px) {
+  .planning-fields.planning-setup { grid-template-columns: minmax(0, 1fr); }
   .dataset-select-all-mobile, .planning-table, .planning-table tbody { display: block; }
   .planning-table thead { display: none; }
   .planning-table tr {
@@ -2324,7 +2343,7 @@ textarea { font: inherit; }
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     gap: 8px;
-    padding: 12px 0;
+    padding: 12px;
     border-bottom: 1px solid var(--border);
   }
   .planning-table tr:last-child { border-bottom: 0; }
