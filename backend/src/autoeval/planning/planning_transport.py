@@ -25,6 +25,42 @@ from autoeval_runtime.planning_runtime import blocking_detail, validate_spec
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = PACKAGE_ROOT.parent / "autoeval_runtime" / "planning_runtime.py"
+CASE_ARCHIVE_CHECK = """
+import hashlib, json, posixpath, sys, tarfile
+
+path, tag, expected = sys.argv[1:]
+with tarfile.open(path, "r:") as archive:
+    def member(name):
+        item = archive.getmember(name)
+        # docker save deduplicates identical layers using relative links.
+        # Resolve only archive members, never extract to the filesystem.
+        if item.issym() or item.islnk():
+            base = posixpath.dirname(item.name) if item.issym() else ""
+            target = posixpath.normpath(posixpath.join(base, item.linkname))
+            if target.startswith(("/", "../")):
+                raise ValueError("Invalid image member link")
+            item = archive.getmember(target)
+        if not item.isfile() or not item.size:
+            raise ValueError("Missing image member")
+        return archive.extractfile(item)
+
+    manifest = json.load(member("manifest.json"))
+    [image] = [row for row in manifest if tag in (row.get("RepoTags") or [])]
+    config = member(image["Config"]).read()
+    if "sha256:" + hashlib.sha256(config).hexdigest() != expected:
+        raise ValueError("Wrong case image")
+    layers = json.loads(config)["rootfs"]["diff_ids"]
+    if not layers or len(layers) != len(image["Layers"]):
+        raise ValueError("Incomplete case image")
+    for name, digest in zip(image["Layers"], layers):
+        with member(name) as stream:
+            checksum = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                checksum.update(chunk)
+            if "sha256:" + checksum.hexdigest() != digest:
+                raise ValueError("Wrong layer digest")
+"""
+
 AISBENCH_TMP_CHECK = """
 import os
 import tempfile
@@ -203,7 +239,7 @@ class PlanningRemoteContainer(ArtifactExecutor):
             if arguments[-1] == "preflight" and payload and any(
                 t.get("accuracy_mounts")
                 or t.get("harbor_revision")
-                or t.get("dataset") == "GPQA"
+                or t.get("dataset") in {"GPQA", "MMMU-Pro"}
                 or t.get("compilation", {}).get("config", {}).get("subcommand") in {"agentx", "llm_perf"}
                 for t in (json.loads(payload) or [])
             ):
@@ -891,7 +927,41 @@ raise SystemExit(1)
                 )
             except (OSError, RuntimeError) as exc:
                 raise HarborDaemonUnavailable(container_id) from exc
+            if image := self.template.get("case_image"):
+                await asyncio.to_thread(self._prepare_case_image, container_id, image)
         return container_id
+
+    def _prepare_case_image(self, container_id, image):
+        # Always address this job's private daemon, including during preflight.
+        docker = ["docker", "exec", container_id, "docker", "--host", "unix:///tmp/autoeval-docker.sock"]
+        inspect = [*docker, "image", "inspect", "--format", "{{.Id}}", image["tag"]]
+        expected = image["image_id"].encode()
+        with self.control.connect() as client:
+            if self.output_probe:
+                # Avoid unpacking multi-GB VFS layers twice within the preflight TTL.
+                try:
+                    self.control.command(
+                        client, ["docker", "exec", container_id, "python3", "-I", "-c",
+                                 CASE_ARCHIVE_CHECK, image["archive"], image["tag"], image["image_id"]],
+                        timeout=120,
+                    )
+                except (RuntimeError, OSError) as exc:
+                    raise NodeEnvironmentUnavailable("harbor_case_archive_invalid") from exc
+                return
+            try:
+                if self.control.command(client, inspect).strip() == expected:
+                    return
+            except RuntimeError:
+                pass  # A fresh daemon does not contain the tag yet.
+            try:
+                self.control.command(
+                    client, [*docker, "load", "--input", image["archive"]], timeout=1200
+                )
+                if self.control.command(client, inspect).strip() == expected:
+                    return
+            except (RuntimeError, OSError) as exc:
+                raise NodeEnvironmentUnavailable("harbor_private_daemon_image_import_failed") from exc
+            raise NodeEnvironmentUnavailable("harbor_private_daemon_image_import_failed")
 
     async def preflight(self, tasks=None):
         if tasks and (runtime := self.template.get("shared_image")):
@@ -1198,6 +1268,17 @@ def execution_template(settings, resource_id, task):
             )
         if entry.get("offline_case_images") is True:
             template["offline_case_images"] = True
+            images = entry.get("case_image_archives", {})
+            if images:
+                case = images.get(task.get("dataset"))
+                if (
+                    not isinstance(case, dict)
+                    or not re.fullmatch(r"[a-z0-9][a-z0-9./_:-]+", case.get("tag", ""))
+                    or not re.fullmatch(r"sha256:[a-f0-9]{64}", case.get("image_id", ""))
+                    or case.get("archive") not in targets
+                ):
+                    raise ValueError("Invalid offline case image or missing read-only archive")
+                template["case_image"] = {k: case[k] for k in ("archive", "tag", "image_id")}
     return template
 
 
@@ -1210,24 +1291,56 @@ def template_revision_matches(task, template):
     }
 
 
+def _dataset_mount_priority(task, template):
+    """Rank container paths, leaving file contents and readability to preflight."""
+    if template.get("shared_image"):
+        # shared_execution_entry already checked this dataset's registered mounts.
+        return 2
+    compilation = task["compilation"]
+    family = template["family"]
+    if family == "aisbench":
+        directory = compilation.get("runtime_config", {}).get("datasets_dir")
+    elif family == "harbor":
+        directory = compilation["config"].get("params", {}).get("path")
+    else:
+        return 0
+    if not directory:
+        return 0
+    root = PurePosixPath(directory)
+    # Legacy AISBench bindings often declare the common datasets_dir, while the
+    # actual mount is just one dataset subdirectory (or the file inside it).
+    folder = {"GPQA": "gpqa", "MMMU-Pro": "mmmu_pro"}.get(task.get("dataset"))
+    expected = root / folder if folder and root.name != folder else root
+    priority = 0
+    for mount in template["readonly_mounts"]:
+        target = PurePosixPath(readonly_mount_paths(mount)[1])
+        if target.is_relative_to(expected):
+            return 2
+        if expected.is_relative_to(target):
+            priority = 1
+    return priority
+
+
 def select_execution_template(settings, candidates, supported, task):
     eligible = [
         str(candidate)
         for candidate in candidates
         if supported is None or str(candidate) in supported
     ]
-    fallback = None
-    # A drifted fallback on an earlier candidate must never outrank an exact template
-    # registered later, so exact matches are resolved across all candidates first.
+    best = None
+    best_rank = None
+    # Revision takes precedence. Keep candidate order only for equivalent bindings.
     for resource_id in eligible:
         template = execution_template(settings, resource_id, task)
         if template is None:
             continue
-        if template_revision_matches(task, template):
-            return resource_id, template
-        if fallback is None:
-            fallback = (resource_id, template)
-    return fallback
+        rank = (template_revision_matches(task, template), _dataset_mount_priority(task, template))
+        if best_rank is None or rank > best_rank:
+            best = (resource_id, template)
+            best_rank = rank
+            if rank == (True, 2):
+                break
+    return best
 
 
 async def isolated_transport(session, settings, resource_id, owner, template, *, container_id=None):

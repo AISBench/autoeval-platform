@@ -75,7 +75,8 @@ def test_preflight_selection_tracks_compilation_manifest_and_profile():
         assert selection_identity(changed) != selection_identity(data)
 
 
-def test_accuracy_checks_actual_file_and_selected_range(tmp_path, monkeypatch):
+@pytest.mark.parametrize("dataset,filename", [("GPQA", "cases.csv"), ("MMMU-Pro", "cases.tsv")])
+def test_accuracy_checks_actual_file_and_selected_range(tmp_path, monkeypatch, dataset, filename):
     config = SimpleNamespace(module="dataset_config", variable="rows")
     monkeypatch.setitem(
         sys.modules,
@@ -90,9 +91,10 @@ def test_accuracy_checks_actual_file_and_selected_range(tmp_path, monkeypatch):
     (utils / "datasets.py").write_text("def get_data_path(path): return path\n")
     mounted = tmp_path / "read-only-data"
     mounted.mkdir()
-    (mounted / "cases.csv").write_text("question,answer\none,yes\ntwo,no\n")
+    delimiter = "\t" if filename.endswith(".tsv") else ","
+    (mounted / filename).write_text("question,answer\none,yes\ntwo,no\n".replace(",", delimiter))
     (tmp_path / "dataset_config.py").write_text(
-        "rows = " + repr([{"path": str(mounted), "name": "cases.csv"}])
+        "rows = " + repr([{"path": str(mounted), "name": filename}])
     )
     params = {
         "ais_bench_root": str(tmp_path),
@@ -107,16 +109,16 @@ def test_accuracy_checks_actual_file_and_selected_range(tmp_path, monkeypatch):
 
     monkeypatch.setattr("autoeval_runtime.planning_runtime.tool_available", lambda _: ("fixed", [], []))
     task = {
-        "task_id": "GPQA",
-        "dataset": "GPQA",
+        "task_id": dataset,
+        "dataset": dataset,
         "tool": {"revision": "fixed"},
         "compilation": {
             "runtime_config": {"datasets_dir": str(mounted)},
             "config": {"subcommand": "llm_accuracy", "params": params},
         },
     }
-    assert not inspect_dataset(task, networks=None, validated={"GPQA"})["blocking_reasons"]
-    (mounted / "cases.csv").unlink()
-    assert inspect_dataset(task, networks=None, validated={"GPQA"})["blocking_reasons"] == [
+    assert not inspect_dataset(task, networks=None, validated={dataset})["blocking_reasons"]
+    (mounted / filename).unlink()
+    assert inspect_dataset(task, networks=None, validated={dataset})["blocking_reasons"] == [
         "dataset_mount_content_mismatch"
     ]

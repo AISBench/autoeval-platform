@@ -231,9 +231,48 @@ def _check_scorer(spec, tool, reasons, warnings):
 
 
 
+def adaptor_options():
+    # The installed CLI parses the flags, even for a snapshot compiled elsewhere.
+    return ["--local"] if installed_revision("autoeval-benchmark-adaptor") == DEEPSWE_ADAPTOR else []
+
+
+class AutomationSamplingMismatch(ValueError):
+    """Request parameters conflict with the registered acceptance image."""
+
+
+def prepare_automation_sampling(params):
+    """Preserve the guarded DeepSeek wire format through Verifiers' token conversion."""
+    from urllib.parse import urlsplit
+
+    if (
+        params.get("agent_import_path") != "automationbench_adapter.agent:AutomationBenchOfficialAgent"
+        or not os.getenv("AE_ACCEPTANCE_MAX_REQUESTS")
+        or urlsplit(params.get("api_base") or "").hostname != "api.deepseek.com"
+    ):
+        return
+    sampling = (params.get("agent_kwargs") or {}).get("sampling_args") or {}
+    extra = sampling.get("extra_body") or {}
+    limit = sampling.get("max_tokens", extra.get("max_tokens"))
+    if (
+        params.get("model_names") != [os.getenv("AE_ACCEPTANCE_MODEL")]
+        or type(limit) is not int
+        or str(limit) != os.getenv("AE_ACCEPTANCE_MAX_OUTPUT_TOKENS")
+        or extra.get("max_tokens", limit) != limit
+        or "max_completion_tokens" in sampling
+        or "max_completion_tokens" in extra
+        or extra.get("reasoning_effort", sampling.get("reasoning_effort")) != os.getenv("AE_ACCEPTANCE_EFFORT")
+        or (extra.get("thinking", sampling.get("thinking")) or {}).get("type") != "enabled"
+    ):
+        raise AutomationSamplingMismatch("automationbench_sampling_mismatch")
+    # Verifiers merges extra_body after renaming top-level max_tokens.
+    sampling.pop("max_tokens", None)
+    sampling["extra_body"] = {**extra, "max_tokens": limit}
+
+
 def check_tool_environment(config):
     """Run the pinned adaptor's dependency checks without inference or real credentials."""
     value = json.loads(json.dumps(config))
+    prepare_automation_sampling(value["params"])
     with tempfile.TemporaryDirectory(prefix="autoeval-preflight-") as directory:
         value["params"]["work_dir"] = directory
         value["params"]["api_key"] = "non-generating-preflight-placeholder"
@@ -248,13 +287,26 @@ def check_tool_environment(config):
                 "--config",
                 str(path),
                 "--preflight-only",
-                *(["--local"] if installed_revision("autoeval-benchmark-adaptor") == DEEPSWE_ADAPTOR else []),
+                *adaptor_options(),
             ],
             capture_output=True,
             check=False,
             timeout=10,
         )
         return result.returncode == 0
+
+
+def agent_bundle_available(path):
+    if not path:
+        return True
+    try:
+        bundle = Path(path)
+        if not bundle.is_file():
+            return False
+        with bundle.open("rb") as source:
+            return bool(source.read(1))
+    except (OSError, TypeError, ValueError):
+        return False
 
 
 def check_task_selection(config, mount_targets=()):
@@ -515,6 +567,27 @@ def blocking_detail(code, context):
             "detail": f"数据集 {dataset} 的输出目录无法挂载或写入（资源 {resource_id}）。",
             "action": "检查输出目录的挂载、归属与写权限后重新预检。",
         }
+    if code == "automationbench_sampling_mismatch":
+        return {
+            "code": code,
+            "title": "AutomationBench 请求参数与镜像限制不符",
+            "detail": "模型、输出 Token 上限或推理参数与当前镜像的验收配置不一致。",
+            "action": "请核对标准配置和镜像允许的请求参数后重新预检。",
+        }
+    if code == "harbor_agent_bundle_unavailable":
+        return {
+            "code": code,
+            "title": "Harbor Agent 依赖包不可用",
+            "detail": f"{dataset} 的 deps_path 指向的文件缺失、为空或执行账号无法读取。",
+            "action": "核对 Runner 镜像、依赖包只读挂载和执行账号权限后重新预检。",
+        }
+    if code == "harbor_case_archive_invalid":
+        return {
+            "code": code,
+            "title": "Harbor 离线镜像包不可用",
+            "detail": f"{dataset} 的离线包无法读取或与登记的镜像不符。",
+            "action": "核对只读挂载、docker save 归档、镜像标签和完整镜像 ID 后重新预检。",
+        }
     if code == "harbor_private_daemon_unavailable":
         return {
             "code": code,
@@ -611,11 +684,11 @@ def inspect_dataset(task, *, networks, validated):
     except (KeyError, OSError, ValueError, subprocess.SubprocessError):
         reasons.append("tool_check_unavailable")
     accuracy_roots = task.get("accuracy_mounts")
-    # Legacy GPQA images may have a datasets directory containing only synthetic data.
+    # Legacy accuracy images may have a datasets directory containing only synthetic data.
     # Resolve the selected config just as for shared images, before any model request.
     if (
         not accuracy_roots
-        and task["dataset"] == "GPQA"
+        and task["dataset"] in {"GPQA", "MMMU-Pro"}
         and config["subcommand"] == "llm_accuracy"
         and params.get("datasets")
         and data_path
@@ -629,10 +702,14 @@ def inspect_dataset(task, *, networks, validated):
             reasons.append("dataset_mount_content_mismatch")
     if not reasons and config.get("subcommand") == "harbor_agent":
         try:
-            if not check_tool_environment(config):
+            if not agent_bundle_available(params.get("deps_path")):
+                reasons.append("harbor_agent_bundle_unavailable")
+            elif not check_tool_environment(config):
                 reasons.append("tool_environment_preflight_failed")
             elif not check_task_selection(config, task.get("harbor_mounts", ())):
                 reasons.append("task_selection_preflight_failed")
+        except AutomationSamplingMismatch:
+            reasons.append("automationbench_sampling_mismatch")
         except (OSError, ValueError, subprocess.SubprocessError):
             reasons.append("tool_environment_preflight_unavailable")
     if task["dataset"] in {"DeepSWE", "AutomationBench"} and not networks:
@@ -1480,8 +1557,7 @@ def execute(folder, spec):
         config["params"]["work_dir"] = str(output)
         config_path = private / "private-config.json"
         command = ["autoeval-adaptor", "--config", str(config_path)]
-        if spec["compilation"]["adaptor_revision"] == DEEPSWE_ADAPTOR:
-            command.append("--local")
+        command.extend(adaptor_options())
         runtime = spec["compilation"].get("runtime_config", {})
         if set(runtime) - {"execution", "datasets_dir", "container_name"}:
             raise ValueError("Unsupported nested runtime settings")
@@ -1516,6 +1592,7 @@ def execute(folder, spec):
                 )
         if config.get("subcommand") == "harbor_agent":
             params = config["params"]
+            prepare_automation_sampling(params)
             if (
                 params.get("agent_name") == "mini-swe-agent"
                 and not params.get("agent_import_path")

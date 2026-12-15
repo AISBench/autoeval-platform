@@ -565,7 +565,8 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                         continue
                     try:
                         adapter.host_output_path = job_output_path(run_id, child.id)
-                        container_id = await adapter.ensure()
+                        # Loading offline Harbor images can outlast the activity heartbeat timeout.
+                        container_id = await keep_heartbeat(heartbeat, adapter.ensure())
                     except NodeEnvironmentUnavailable as exc:
                         await update_child(
                             sessions, child, state="failed", finished_at=datetime.now(UTC),
@@ -916,12 +917,17 @@ async def clean_terminal_jobs(sessions, settings, children, adapters, env_model,
 
 
 def gpqa_report_summary(summary, unified, task):
-    if summary.get("validity") != "complete" and "expected_cases" in summary:
+    native = (unified.get("summary") or {}).get("datasets", [])
+    accuracy = native[0].get("raw_accuracy") if len(native) == 1 else None
+    # MMMU-Pro exports Overall instead of raw_accuracy. Use the same validated
+    # case scores as the published report when the adaptor omits that field.
+    if "expected_cases" in summary and (
+        summary.get("validity") != "complete"
+        or (task.get("dataset") == "MMMU-Pro" and len(native) == 1 and accuracy is None)
+    ):
         from autoeval.reporting.task_reports import scored_summary
 
         return scored_summary(canonical_manifest(unified), task)
-    native = (unified.get("summary") or {}).get("datasets", [])
-    accuracy = native[0].get("raw_accuracy") if len(native) == 1 else None
     scores = [c.get("score") for c in unified.get("cases", [])]
     complete = summary.get("validity") == "complete"
     verified = (
