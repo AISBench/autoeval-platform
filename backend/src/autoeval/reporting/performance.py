@@ -105,7 +105,14 @@ async def archive_performance(settings, adapter, job, child, run_id, collected, 
     summary = {
         "accuracy": None,
         "validity": "complete" if ok else "partial",
-        "performance": {**parsed, "tool_exit_code": exit_code, "files": files},
+        "performance": {
+            **parsed,
+            "tool_exit_code": exit_code,
+            # The expected and observed tool revisions travel with the result so the
+            # report never presents the contracted revision as the executed one.
+            "tool_identity": collected.get("tool_identity"),
+            "files": files,
+        },
     }
     return ("failed" if state == "succeeded" and not ok else state), summary
 

@@ -66,3 +66,5 @@ npm run dev
 | 找不到 Agent 轨迹 | 核对 Langfuse 导入 Worker、记录访问权限及浏览器证书。[Langfuse 接入](docs/integrations/langfuse/langfuse-integration.md) |
 
 [开发指南](AGENTS.md) · [核心测试](backend/tests/README.md) · [部署与升级](deploy/README.md) · [专题文档](docs/README.md)
+
+[标准配置与服务器校验重构](docs/standard-config-flow-refactor.md) · [标准输入](docs/catalog/standard-inputs.md) · [任务规划](docs/planning/task-planning.md)

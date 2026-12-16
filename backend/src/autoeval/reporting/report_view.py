@@ -31,6 +31,35 @@ def report_task_type(frozen):
     return "accuracy" if all(isinstance(d, str) and d in ACCURACY_DATASETS for d in datasets) else "other"
 
 
+def tool_identity_conditions(frozen, summary):
+    """Expected/observed tool revisions archived by preflight and execution."""
+    resource = frozen.get("resource")
+    checks = resource.get("dataset_checks") if isinstance(resource, dict) else None
+    observed = {
+        check.get("tool_revision")
+        for check in checks or ()
+        if isinstance(check, dict) and check.get("tool_revision")
+    }
+    executed = (summary or {}).get("performance") or {}
+    identity = executed.get("tool_identity") or (summary or {}).get("tool_identity") or {}
+    actual = identity.get("actual")
+    if actual:
+        observed.add(actual)
+    deviations = {
+        warning for warning in identity.get("warnings") or () if isinstance(warning, str)
+    }
+    warnings = {
+        warning
+        for check in checks or ()
+        if isinstance(check, dict)
+        for warning in (check.get("warnings") or ())
+    } | deviations
+    return {
+        "executed_tool_revision": ", ".join(sorted(observed)) or None,
+        "tool_version_warnings": ", ".join(sorted(warnings)) or None,
+    }
+
+
 def report_data(
     row,
     run,
@@ -89,6 +118,7 @@ def report_data(
             **snapshot.canonical_body.get("parameters", {}),
             "manifest_sha256": snapshot.canonical_body.get("manifest_sha256"),
             "tool_revision": snapshot.canonical_body.get("tool", {}).get("revision"),
+            **tool_identity_conditions(snapshot.canonical_body, row.summary),
         },
         "execution_origin": row.execution_origin,
         "gate_status": "not_applicable",

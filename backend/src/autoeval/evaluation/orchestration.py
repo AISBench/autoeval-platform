@@ -798,6 +798,9 @@ async def archive_terminal_child(
         )
         if receipt:
             summary["execution_receipt"] = receipt
+        if collected.get("tool_identity"):
+            # Keep the observed tool revision beside the contracted one in the report.
+            summary["tool_identity"] = collected["tool_identity"]
         if collected.get("tool_exit_code", 0) != 0:
             summary = {
                 **summary,

@@ -87,6 +87,84 @@ def test_compile_freezes_allowed_ssh_resources():
     assert legacy["config"]["params"]["work_dir"] == f"/work/autoeval/inputs/{legacy_hash}"
 
 
+@pytest.mark.parametrize(
+    ("base_url", "hostname"),
+    [
+        ("http://10.10.22.22:1234/v1", "10.10.22.22"),
+        ("https://api.deepseek.com/v1", "api.deepseek.com"),
+    ],
+)
+def test_execution_config_allowlist_follows_registered_target(base_url, hostname):
+    entry = next(row for row in discover(bundle()) if row["benchmark"] == "DeepSWE")
+    endpoint = target()
+    endpoint.base_url = base_url
+    result = compile_config(entry, CompileInput(), endpoint)
+    assert result["config"]["params"]["extra_allowed_hosts"] == [hostname]
+
+
+def test_selected_server_overrides_locked_task_path_and_records_override():
+    entry = next(row for row in discover(bundle()) if row["benchmark"] == "DeepSWE")
+    body = CompileInput(task_path="/different", tool_root="/benchmark", resource_ids=[uuid.uuid4()])
+    result = compile_config(entry, body)
+    assert "environment_conflicts_with_standard:path" not in result["blocking_reasons"]
+    assert "standard_lock_conflict:params.path" not in result["blocking_reasons"]
+    assert result["config"]["params"]["path"] == "/different"
+    assert "params.path" not in result["locked_fields"]
+    assert result["field_sources"]["params.path"] == "platform-environment"
+    override = next(item for item in result["overrides"] if item["field"] == "params.path")
+    assert override["before"] == "/data/deep-swe/tasks"
+    assert override["after"] == "/different"
+
+
+def test_selected_shared_image_uses_registered_tool_root_and_mount(tmp_path, monkeypatch):
+    from autoeval.catalog.standard_environment import repository_environment
+
+    entry = discover(alpha5_bundle())[0]
+    node = uuid.uuid4()
+    tool_root, task_path = "/server-benchmark", "/data/server-tasks"
+    image = {
+        "version": "fixture",
+        "image_id": "sha256:" + "9" * 64,
+        "aisbench_revision": "1" * 40,
+        "harbor_revision": "2" * 40,
+        "tool_root": tool_root,
+    }
+    mount = {"source": "/host/tasks", "target": task_path}
+    path = tmp_path / "inventory.json"
+    path.write_text(
+        json.dumps({"aisbench_runtime": image, str(node): {"datasets": {"DeepSWE": [mount]}}})
+    )
+    monkeypatch.setenv("AE_PLANNING_CONTAINER_CONFIG", str(path))
+    body = CompileInput(input_policy="repository", resource_ids=[node])
+    result = repository_environment(entry, body, SimpleNamespace(), [node])
+    assert result.tool_root == tool_root
+    assert result.task_path == task_path
+
+
+@pytest.mark.parametrize("mode", ["docker", "local"])
+def test_manual_execution_uses_history_for_selected_mode(tmp_path, monkeypatch, mode):
+    from autoeval.catalog.standard_environment import repository_environment
+
+    entry = next(row for row in discover(bundle()) if row["benchmark"] == "GPQA_Diamond")
+    node = str(uuid.uuid4())
+    path = tmp_path / "inventory.json"
+    path.write_text(
+        json.dumps({node: {"executors": {"aisbench": {"image_id": "sha256:" + "a" * 64}}}})
+    )
+    monkeypatch.setenv("AE_PLANNING_CONTAINER_CONFIG", str(path))
+    history = [
+        {
+            "runtime_config": {"resource_ids": [node], "execution": execution},
+            "config": {"params": {"ais_bench_root": f"/{execution}-benchmark"}},
+        }
+        for execution in ("local", "docker")
+    ]
+    body = CompileInput(input_policy="repository", execution=mode)
+    result = repository_environment(entry, body, SimpleNamespace(), [node], history)
+    assert result.execution == mode
+    assert result.tool_root == f"/{mode}-benchmark"
+
+
 @pytest.mark.parametrize("index", range(6))
 def test_missing_startup_requires_platform_template(index):
     entry = discover(bundle())[index]
@@ -335,4 +413,54 @@ async def test_batch_configures_alpha5_and_reuses_named_snapshot(
                 },
             )
             assert adjusted.json()["data"]["standard_version_name"] == source.revision[:12]
+
+            other_revision = uuid.uuid4().hex + uuid.uuid4().hex[:8]
+            other = {**raw, "revision": other_revision}
+            other_model = "Unrelated-Model/DeepSWE/standard_config.json"
+            other["files"] = {**raw["files"], other_model: next(iter(raw["files"].values()))}
+            imported_other = await client.post(
+                base + "/import", json={"bundle": other, "expected_sha256": digest(other)}
+            )
+            assert imported_other.status_code == 201, imported_other.text
+            unrelated = next(
+                row["id"]
+                for row in imported_other.json()["data"]
+                if row["source_model"] == "Unrelated-Model"
+            )
+            app.state.standard_tags_cache = (
+                float("inf"),
+                {
+                    "tags": [{"name": "2026-RP0-alpha5", "revision": source.revision}],
+                    "status": "available",
+                },
+            )
+            options = await client.get(
+                "/api/autoeval/v1/planning/standard-configs",
+                params={"target_id": str(endpoint.id), "dataset": "DeepSWE"},
+            )
+            assert options.status_code == 200, options.text
+            listed = {row["revision"]: row for row in options.json()["data"]}
+            assert {source.revision, other_revision} <= listed.keys()
+            selected = listed[source.revision]
+            assert selected["input_id"] == entry_id
+            assert selected["version_name"] == "2026-RP0-alpha5"
+            assert selected["benchmark"] == selected["dataset"] == "DeepSWE"
+            assert selected["has_standard_config"] is True
+
+            selection = {**body, "datasets": ["DeepSWE"]}
+            exact = await client.post(
+                "/api/autoeval/v1/planning/batch-configure",
+                json={**selection, "input_ids": {"DeepSWE": entry_id}},
+            )
+            assert exact.status_code == 200, exact.text
+            assert exact.json()["data"][0]["compilation_id"] == str(identifier)
+            for invalid in (str(uuid.uuid4()), unrelated):
+                rejected = await client.post(
+                    "/api/autoeval/v1/planning/batch-configure",
+                    json={**selection, "input_ids": {"DeepSWE": invalid}},
+                )
+                assert rejected.status_code == 200, rejected.text
+                item = rejected.json()["data"][0]
+                assert item["compilation_id"] is None
+                assert item["blocking_reasons"] == ["所选标准输入不适用于该数据集或当前模型"]
         await transaction.rollback()

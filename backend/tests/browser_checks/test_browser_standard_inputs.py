@@ -7,6 +7,200 @@ import pytest
 from playwright.sync_api import expect
 
 
+def test_one_click_preserves_manifest_and_ignores_previous_service(browser_page):
+    page, url, _ = browser_page
+    page.add_init_script("""(() => {
+      let configured = false;
+      const mkConfig = (id, target) => ({id, dataset:'DeepSWE', target_id:target, input_ready:true,
+        sha256:id, config:{subcommand:'harbor_agent',params:{}},
+        runtime_config:{execution:'docker',resource_ids:['resource']},
+        display_name:id === 'ready' ? '2026-RP0-alpha5' : '原配置'});
+      window.fetch = async (input, init={}) => {
+        const path = new URL(input, location.href).pathname;
+        let data = [];
+        if(path.endsWith('/auth/me')) data = {id:'user',role:'admin',login:'tester',display_name:'Tester',provider:'local'};
+        if(path.endsWith('/target-bindings')) data = ['A','B'].map(id => ({
+          id, model_id:id, remote_model:'deepseek-flash', service_name:'服务 '+id}));
+        if(path.endsWith('/ssh-resources')) data = [{id:'resource',binding_key:'fixture',host:'fixture.invalid',port:22}];
+        if(path.endsWith('/planning/standard-configs')) {
+          const target = new URL(input, location.href).searchParams.get('target_id');
+          const mkStandard = (id, name, created) => ({input_id:id, revision:(id === 'std-a' ? 'a' : 'b').repeat(40),
+            version_name:name, source_model:'deepseek-flash', benchmark:'DeepSWE', dataset:'DeepSWE',
+            has_standard_config:true, created_at:created});
+          data = target === 'B' ? [mkStandard('std-b','2026-RP0-alpha4','2026-11-02T00:00:00Z')]
+            : [mkStandard('std-old','2026-RP0-alpha4','2026-10-01T00:00:00Z'),
+               mkStandard('std-a','2026-RP0-alpha5','2026-11-02T00:00:00Z'),
+               {input_id:'gpqa-std',revision:'c'.repeat(40),version_name:'2026-RP0-alpha5',
+                source_model:'deepseek-flash',benchmark:'GPQA_Diamond',dataset:'GPQA',
+                has_standard_config:true,created_at:'2026-11-02T00:00:00Z'}];
+        }
+        if(path.endsWith('/planning/options')) data = {compilations:[
+          mkConfig('old-a','A'),mkConfig('old-b','B'),...(configured?[mkConfig('ready','A')]:[])],
+          curves:[],manifests:[{id:'full',dataset:'DeepSWE',scope:'full',sample_count:113,sha256:'113'},
+          {id:'lite',dataset:'DeepSWE',scope:'lite',sample_count:5,sha256:'5'}]};
+        if(path.endsWith('/batch-configure')) {
+          window.lastBatch = JSON.parse(init.body);
+          if(window.delayBatch) {
+            // Delay exactly one batch so the stale response can be released later.
+            window.delayBatch = false;
+            await new Promise(resolve => {window.finishBatch=resolve;});
+          }
+          configured = true;
+          // The backend resolves the standard, so the response owns the displayed input_id.
+          const resolved = window.lastBatch.target_id === 'B' ? 'std-b' : 'std-a';
+          data = [{dataset:'DeepSWE',compilation_id:'ready',display_name:'2026-RP0-alpha5',input_id:resolved,blocking_reasons:[]},
+                  {dataset:'GPQA',compilation_id:null,input_id:'gpqa-std',blocking_reasons:['datasets_dir_missing']}];
+        }
+        return new Response(JSON.stringify({data,next_offset:null}),{status:200});
+      };
+    })()""")
+    page.goto(url + "/#console")
+    pick = page.get_by_role("button", name="规划模型服务")
+    pick.click()
+    page.get_by_text("服务 A", exact=True).click()
+    page.get_by_label("启用 DeepSWE", exact=True).check()
+    page.get_by_label("启用 GPQA", exact=True).check()
+    manifest = page.get_by_label("DeepSWE 样本范围", exact=True)
+    config = page.get_by_label("DeepSWE 执行配置", exact=True)
+    expect(manifest.locator("option:checked")).to_contain_text("113")
+    button = page.get_by_role("button", name="重新生成全部", exact=True)
+    button.click()
+    expect(config).to_have_value("std-a")
+    expect(config.locator("option:checked")).to_have_text("2026-RP0-alpha5 · deepseek-flash")
+    expect(page.get_by_label("GPQA 执行配置", exact=True)).to_have_value("gpqa-std")
+    expect(manifest).to_have_value("full")
+    expect(page.get_by_text("数据集目录", exact=True)).to_be_visible()
+    batch = page.evaluate("window.lastBatch")
+    assert set(batch["datasets"]) == {"DeepSWE", "GPQA"}
+    assert "revision" not in batch
+    assert "input_ids" not in batch
+    # Switching one dataset recompiles only that dataset with an explicit input_id.
+    config.select_option("std-old")
+    page.wait_for_function("window.lastBatch.input_ids && window.lastBatch.input_ids.DeepSWE === 'std-old'")
+    assert page.evaluate("window.lastBatch.datasets") == ["DeepSWE"]
+    expect(page.get_by_label("GPQA 执行配置", exact=True)).to_have_value("gpqa-std")
+    manifest.select_option("lite")
+    button.click()
+    expect(button).to_be_enabled()
+    expect(config).to_have_value("std-a")
+    expect(manifest).to_have_value("lite")
+    page.evaluate("window.delayBatch=true")
+    button.click()
+    page.wait_for_function("typeof window.finishBatch === 'function'")
+    pick.click()
+    page.get_by_text("服务 B", exact=True).click()
+    page.evaluate("window.finishBatch()")
+    # The delayed service-A response must not overwrite the service-B resolution.
+    expect(config).to_have_value("std-b")
+    assert page.evaluate("window.lastBatch.target_id") == "B"
+
+
+def test_console_prefills_standard_filters_on_each_open(browser_page):
+    page, url, _ = browser_page
+    page.add_init_script("""(() => {
+      const model = 'DeepSeek-V4.1-Flash-1017';
+      const benchmarks = ['DeepSWE', 'GPQA_Diamond', 'MMMU-Pro'];
+      const entry = (m, b) => ({id:m+b, source_model:m, benchmark:b, revision:'abc',
+        mapping:{dataset:b}, files:{}, locked_fields:{}});
+      window.fetch = async (input, init={}) => {
+        const u = new URL(input, location.href);
+        let data = [];
+        if (u.pathname.endsWith('/auth/me')) data = {id:'1', login:'fixture', display_name:'Fixture admin', role:'admin', provider:'local'};
+        if (u.pathname.endsWith('/planning/options')) data = {compilations:[], manifests:[], curves:[]};
+        if (u.pathname.endsWith('/target-bindings')) data = [
+          {id:'another-a', model_id:'ma', remote_model:'deepseek-flash', service_name:'推理服务 A 备用'},
+          {id:'a', model_id:'ma', remote_model:'deepseek-flash', service_name:'推理服务 A'},
+          {id:'b', model_id:'mb', model_key:'org/Kimi-K3', remote_model:'inference-b', service_name:'推理服务 B'},
+        ];
+        if (u.pathname.endsWith('/models')) data = [
+          {id:'ma', model_id:'deepseek-flash', name:'Flash'}, {id:'mb', model_id:'org/Kimi-K3', name:'Kimi-K3'}
+        ];
+        if (u.pathname.endsWith('/standard-inputs/tags')) data = {status:'available', tags:[{name:'alpha5',revision:'abc'}]};
+        if (u.pathname.endsWith('/standard-inputs/filters')) data = {
+          latest_revision:'abc', revisions:['abc'], models:[model,'Kimi-K3'], datasets:benchmarks
+        };
+        if (u.pathname.endsWith('/standard-inputs')) {
+          const models = u.searchParams.get('source_model') ? [u.searchParams.get('source_model')] : [model,'Kimi-K3'];
+          const selected = u.searchParams.getAll('dataset');
+          data = models.flatMap(m => benchmarks.filter(b => !selected.length || selected.includes(b))
+            .map(b => entry(m,b)));
+        }
+        if (u.pathname.endsWith('/standard-inputs/'+model+'DeepSWE')) data=entry(model,'DeepSWE');
+        if (u.pathname.endsWith('/standard-inputs/Kimi-K3DeepSWE')) data=entry('Kimi-K3','DeepSWE');
+        if (u.pathname.endsWith('/autocomplete')) {
+          const body=JSON.parse(init.body);
+          window.previewMapping=[body.model_id,body.target_id];
+          data={candidate:{...body,template:{},template_version:'fixture'},preview:{blocking_reasons:[]},notes:[]};
+        }
+        if (u.pathname.endsWith('/compile')) {
+          const body=JSON.parse(init.body);
+          window.savedMapping=[body.model_id,body.target_id];
+          data={...body,input_ready:true,blocking_reasons:[],sha256:'abc'};
+        }
+        return new Response(JSON.stringify({data, next_offset:null}), {status:200});
+      };
+    })()""")
+    page.goto(url + "/#console")
+    package = Path(__file__).resolve().parents[3] / "frontend/package.json"
+    expect(page.get_by_text("v" + json.loads(package.read_bytes())["version"], exact=True)).to_be_visible()
+    service = page.get_by_role("button", name="规划模型服务")
+    service.click()
+    page.get_by_text("推理服务 A", exact=True).click()
+    page.get_by_label("启用 DeepSWE", exact=True).check()
+    page.get_by_text("管理配置与清单 · 缺少配置时在此维护").click()
+    open_filters = page.get_by_role("button", name="配置标准", exact=True)
+    open_filters.click()
+    drawer = page.get_by_role("dialog", name="配置标准", exact=True)
+    version = drawer.get_by_label("筛选标准版本")
+    model = drawer.get_by_label("筛选标准模型")
+    dataset = drawer.get_by_label("筛选标准数据集")
+    rows = drawer.locator("tbody tr")
+    expect(version).to_have_value("latest")
+    expect(version.locator("option:checked")).to_contain_text("alpha5")
+    expect(model).to_have_value("DeepSeek-V4.1-Flash-1017")
+    expect(dataset).to_have_value("DeepSWE")
+    expect(rows).to_have_count(1)
+    expect(rows.first).to_contain_text("DeepSWE")
+    rows.first.get_by_role("button", name="查看输入详情").click()
+    page.get_by_role("button", name="补全启动参数与模型映射").click()
+    editor = page.get_by_role("dialog", name="补全启动参数与模型映射", exact=True)
+    mapped_model = editor.get_by_label("平台模型", exact=True)
+    mapped_service = editor.get_by_label("模型服务", exact=True)
+    expect(mapped_model).to_have_value("ma")
+    expect(mapped_service).to_have_value("a")
+    expect(mapped_service.locator("option:checked")).to_contain_text("推理服务 A")
+    editor.get_by_role("button", name="从标准仓读取配置").click()
+    expect(editor.get_by_role("region", name="自动补全预览")).to_be_visible()
+    assert page.evaluate("window.previewMapping") == ["ma", "a"]
+    expect(mapped_service).to_have_value("a")
+    mapped_service.select_option("another-a")
+    editor.get_by_role("button", name="校验并保存输入快照").click()
+    expect(editor.locator("footer")).to_contain_text("输入快照已保存")
+    assert page.evaluate("window.savedMapping") == ["ma", "another-a"]
+    editor.get_by_role("button", name="关闭补全启动参数与模型映射").click()
+    page.get_by_role("button", name="关闭查看输入详情").click()
+    model.select_option("")
+    expect(rows).to_have_count(2)
+    dataset.select_option("")
+    expect(rows).to_have_count(6)
+    rows.filter(has_text="Kimi-K3").filter(has_text="DeepSWE").get_by_role("button", name="查看输入详情").click()
+    page.get_by_role("button", name="补全启动参数与模型映射").click()
+    expect(mapped_model).to_have_value("mb")
+    expect(mapped_service).to_have_value("b")
+    editor.get_by_role("button", name="关闭补全启动参数与模型映射").click()
+    page.get_by_role("button", name="关闭查看输入详情").click()
+    drawer.get_by_role("button", name="关闭配置标准").click()
+    service.click()
+    page.get_by_text("推理服务 B", exact=True).click()
+    page.get_by_label("启用 GPQA", exact=True).check()
+    open_filters.click()
+    expect(model).to_have_value("Kimi-K3")
+    expect(dataset.locator("option:checked")).to_contain_text("DeepSWE、GPQA_Diamond")
+    expect(rows).to_have_count(2)
+    expect(rows.nth(0)).to_contain_text("DeepSWE")
+    expect(rows.nth(1)).to_contain_text("GPQA_Diamond")
+
+
 @pytest.mark.parametrize("unified", [False, True], ids=["legacy", "unified"])
 def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, unified):
     page, url, artifacts = browser_page
@@ -27,7 +221,9 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, u
       window.fetch=async (input, init={})=>{
         const p=String(input); let data=[];
         if(p.includes('/runs') && init.method==='POST') {window.forbiddenCalls.push(p); throw Error('forbidden');}
-        if(p.includes('/standard-inputs/sync-preview') || p.includes('/standard-inputs/preview'))
+        if(p.includes('/planning/batch-configure'))
+          data=[{dataset:'GPQA',input_id:'input-fixture',compilation_id:null,blocking_reasons:['datasets_dir_missing']}];
+        else if(p.includes('/standard-inputs/sync-preview') || p.includes('/standard-inputs/preview'))
           data={bundle:window.standardBundle,sha256:'c'.repeat(64),entries:[row]};
         else if(p.includes('/standard-inputs/import')) {window.inputImported=true;data=[row];}
         else if(p.includes('/standard-inputs/input-fixture/autocomplete')) {
@@ -41,6 +237,7 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, u
           window.snapshots.unshift(data);
         } else if(p.includes('/standard-inputs/input-fixture')) data={...row,compilations:window.snapshots};
         else if(p.includes('/standard-inputs/filters')) data={revisions:[],models:[],datasets:[]};
+        else if(p.includes('/planning/standard-configs')) data=[{input_id:'input-fixture',revision:window.standardBundle.revision,version_name:'fixture',source_model:'fixture model',benchmark:'GPQA_Diamond',dataset:'GPQA',has_standard_config:true,created_at:'2026-11-01T00:00:00Z'}];
         else if(p.includes('/planning/options')) data={compilations:window.snapshots,manifests:[],curves:[]};
         else if(p.includes('/ssh-resources')) data=window.unified ? [{id:'node', binding_key:'fixture', shared_image:{version:'v1',tool_root:'/opt/aisbench'}, datasets:{GPQA:{mounts:[{source:'/host/gpqa',target:'/data'}]}}}] : ['fixture-a','fixture-a-old','fixture-b'].map(id=>({id,binding_key:id,host:(id==='fixture-a-old'?'fixture-a':id)+'.test',username:'runner',port:22}));
         else if(p.includes('/standard-inputs')) data=window.inputImported?[{...row,latest_compilation:window.snapshots[0]}]:[];
@@ -137,4 +334,11 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, u
     if from_console:
         page.get_by_role("button", name="关闭配置标准").click()
         page.get_by_label("启用 GPQA").check()
-        expect(page.get_by_label("GPQA 执行配置")).to_have_value("ready")
+        config = page.get_by_label("GPQA 执行配置")
+        if unified:
+            # A unified node is selected automatically, so the backend resolves the standard.
+            expect(config).to_have_value("input-fixture")
+        else:
+            # Without a selected server the standard stays unresolved until compilation.
+            expect(config).to_have_value("")
+            expect(config.locator("option:checked")).to_have_text("自动使用最新标准，可改选历史版本")
