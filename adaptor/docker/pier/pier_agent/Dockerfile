@@ -14,12 +14,15 @@ ARG PIP_INDEX_URL
 ENV PYTHONUNBUFFERED=1 \
     PYTHONIOENCODING=utf-8 \
     PYTHONPATH=/opt/autoeval-adaptor/src \
-    MINI_VENV=/opt/venvs/mini-swe-agent \
+    MINI_VENV=/root/.local/share/uv/tools/mini-swe-agent \
     LITELLM_LOCAL_MODEL_COST_MAP=True
 
 COPY docker/pier/pier_agent/dsh-minimal.patch /tmp/dsh-minimal.patch
 COPY docker/pier/pier_agent/apply_patch.py /tmp/apply_patch.py
 COPY docker/pier/pier_agent/controller /opt/pier-controller
+# 构建期离线载荷：wheelhouse（Pier 依赖）与 harbor agent-deps 中已解析的 mini-swe 环境
+COPY docker/pier/pier_agent/wheels /tmp/wheels
+COPY docker/pier/pier_agent/miniswe /opt/miniswe
 COPY pyproject.toml /opt/autoeval-adaptor/pyproject.toml
 COPY src /opt/autoeval-adaptor/src
 
@@ -32,8 +35,13 @@ RUN set -eux; \
     docker --version; \
     docker compose version; \
     python3 -V; \
+    if [ -n "$(ls -A /tmp/wheels 2>/dev/null || true)" ]; then \
+        export PIP_ARGS="--no-index --find-links=/tmp/wheels"; \
+    else \
+        export PIP_ARGS="--retries 10 --timeout 180"; \
+    fi; \
     python3 -m venv /opt/venvs/pier; \
-    /opt/venvs/pier/bin/pip install --no-cache-dir \
+    /opt/venvs/pier/bin/pip install --no-cache-dir $PIP_ARGS \
         ${PIP_INDEX_URL:+-i "${PIP_INDEX_URL}"} \
         'datacurve-pier==0.3.1'; \
     site_packages="$(/opt/venvs/pier/bin/python -c \
@@ -42,16 +50,28 @@ RUN set -eux; \
         (cd "$site_packages" \
             && patch -p2 --dry-run < /tmp/dsh-minimal.patch \
             && patch -p2 < /tmp/dsh-minimal.patch); \
+    elif command -v git >/dev/null 2>&1; then \
+        (cd "$site_packages" \
+            && git apply -p2 --whitespace=nowarn /tmp/dsh-minimal.patch); \
     else \
-        /opt/venvs/pier/bin/pip install --no-cache-dir \
+        /opt/venvs/pier/bin/pip install --no-cache-dir $PIP_ARGS \
             ${PIP_INDEX_URL:+-i "${PIP_INDEX_URL}"} 'patch-ng==1.19.0'; \
         /opt/venvs/pier/bin/python /tmp/apply_patch.py \
             /tmp/dsh-minimal.patch "$site_packages" 2; \
-    fi; \
-    python3 -m venv /opt/venvs/mini-swe-agent; \
-    /opt/venvs/mini-swe-agent/bin/pip install --no-cache-dir \
-        ${PIP_INDEX_URL:+-i "${PIP_INDEX_URL}"} \
-        'mini-swe-agent==2.4.6' 'litellm==1.96.2'
+    fi
+
+# mini-swe-agent 2.4.6：直接复用 harbor agent-deps 归档里已解析的 venv 与 Debian 12 的
+# CPython 3.11 运行时，运行期不需要 pip/uv，也不访问外网
+RUN set -eux; \
+    test -x /opt/miniswe/venv/bin/python; \
+    install -d /usr/lib/x86_64-linux-gnu /root/.local/share/uv/tools; \
+    cp -a /opt/miniswe/python3.11 /usr/bin/python3.11; \
+    cp -a /opt/miniswe/python3.11-lib /usr/lib/python3.11; \
+    cp -a /opt/miniswe/libpython3.11.so.1.0 /usr/lib/x86_64-linux-gnu/; \
+    cp -a /opt/miniswe/venv /root/.local/share/uv/tools/mini-swe-agent; \
+    /root/.local/share/uv/tools/mini-swe-agent/bin/python -c \
+        "import importlib.metadata as m; print('mini-swe-agent', m.version('mini-swe-agent'))"; \
+    rm -rf /opt/miniswe /tmp/wheels
 
 # 自检与离线断言：依赖齐全、patch 生效、镜像内不留代理与私有源
 RUN set -eux; \
@@ -61,7 +81,7 @@ RUN set -eux; \
         "from pier.environments.docker.parallelism import parallelism_env; print('parallelism clamp ok')"; \
     /opt/venvs/pier/bin/python -c \
         "from pier.agents.installed.dsh_minimal import DshMinimal; print('dsh-minimal ok')"; \
-    /opt/venvs/mini-swe-agent/bin/python -c \
+    "${MINI_VENV}/bin/python" -c \
         "import importlib.metadata as m, minisweagent; print('mini-swe-agent', m.version('mini-swe-agent'))"; \
     python3 -m autoeval_adaptor --help >/dev/null; \
     rm -f /tmp/dsh-minimal.patch /tmp/apply_patch.py; \
