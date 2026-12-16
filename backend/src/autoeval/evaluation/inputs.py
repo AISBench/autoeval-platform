@@ -134,10 +134,11 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                 }
         if config["subcommand"] == "llm_accuracy" and len(params.get("datasets", [])) != 1:
             raise HTTPException(422, "Each compilation must select exactly one dataset")
-        if (spec.dataset in {"DeepSWE", "AutomationBench"}) != (
-            config["subcommand"] == "harbor_agent"
-        ):
+        agent_family = config["subcommand"] in {"harbor_agent", "pier_agent"}
+        if (spec.dataset in {"DeepSWE", "AutomationBench"}) != agent_family:
             raise HTTPException(422, "Dataset tool family mismatch")
+        if config["subcommand"] == "pier_agent" and spec.dataset != "DeepSWE":
+            raise HTTPException(422, "Pier agent evaluates DeepSWE only")
         from autoeval.planning.planning_transport import select_execution_template
 
         assignment = select_execution_template(
@@ -171,16 +172,19 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                 if config["subcommand"] == "llm_accuracy"
                 else params.get("path")
             )
+            family = (
+                "pier"
+                if config["subcommand"] == "pier_agent"
+                else "harbor"
+                if config["subcommand"] == "harbor_agent"
+                else "aisbench"
+            )
             for candidate in eligible:
                 deployed_template = await deployment_template(
                     session,
                     candidate,
                     dataset=spec.dataset,
-                    family=(
-                        "harbor"
-                        if config["subcommand"] == "harbor_agent"
-                        else "aisbench"
-                    ),
+                    family=family,
                     revision=(profile.contract or {}).get("revision"),
                     mount_target=mount_target,
                     dataset_version=expected_dataset_version,
@@ -197,21 +201,24 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                 "请配置节点的工具版本、镜像和数据挂载。模板匹配后，平台会自动创建独立容器。",
             )
         assigned_resource, template = assignment
-        if template is not None and config["subcommand"] == "harbor_agent":
-            if template.get("python_executable"):
-                # 镜像默认解释器不含 Harbor，工具检查与执行统一用场景解释器
+        if template is not None:
+            if config["subcommand"] in {"harbor_agent", "pier_agent"} and template.get(
+                "python_executable"
+            ):
+                # 镜像默认解释器不含场景工具，工具检查与执行统一用场景解释器
                 params["python_executable"] = template["python_executable"]
-            deps = next(
-                (
-                    item
-                    for item in template.get("host_assets") or []
-                    if item.get("asset_key") == "mini-swe-agent" and item.get("target")
-                ),
-                None,
-            )
-            if deps:
-                # 部署模型下 Harbor 从节点已部署的离线包目录安装 Agent 依赖
-                params["deps_path"] = deps["target"]
+            if config["subcommand"] == "harbor_agent":
+                deps = next(
+                    (
+                        item
+                        for item in template.get("host_assets") or []
+                        if item.get("asset_key") == "mini-swe-agent" and item.get("target")
+                    ),
+                    None,
+                )
+                if deps:
+                    # 部署模型下 Harbor 从节点已部署的离线包目录安装 Agent 依赖
+                    params["deps_path"] = deps["target"]
         from autoeval.resources.runtime_selection import (
             preflight_selection,
             selection_from_template,

@@ -110,7 +110,11 @@ def native_summary_accuracy(body, task, cases, summary):
     if not isinstance(native, dict):
         return None
     command = body["subcommand"]
-    attempts = task.get("attempts", 1) if command == "harbor_agent" else 1
+    attempts = (
+        task.get("attempts", 1)
+        if command in {"harbor_agent", "pier_agent"}
+        else 1
+    )
     counts = Counter(case["sample_id"] for case in cases)
     if len(counts) != expected or any(count != attempts for count in counts.values()):
         return None
@@ -204,7 +208,10 @@ def scored_summary(
             latest[case["sample_id"]] = case
     scores = [c["score"] for c in latest.values()]
     metric_conversion = "verified_case_accuracy"
-    harbor = task.get("compilation", {}).get("config", {}).get("subcommand") == "harbor_agent"
+    harbor = task.get("compilation", {}).get("config", {}).get("subcommand") in {
+        "harbor_agent",
+        "pier_agent",
+    }
     required = task.get("attempts", 1)
     multi_trial = (
         harbor

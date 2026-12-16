@@ -860,12 +860,12 @@ async def resolve_environment(session, row, body, request, registered=None, *, a
     )
 
     deployments = {}
-    resolved = scenario_for_benchmark(row.benchmark)
+    resolved = scenario_for_benchmark(row.benchmark, row.payload.get("subcommand"))
     if resolved is not None and body.resource_ids:
         dataset, subcommand = resolved
         mount_target = (
             getattr(body, "task_path", None)
-            if subcommand == "harbor_agent"
+            if subcommand in {"harbor_agent", "pier_agent"}
             else getattr(body, "datasets_dir", None)
         )
         deployments = await deployment_environment(

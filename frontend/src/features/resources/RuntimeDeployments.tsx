@@ -131,13 +131,26 @@ type LogRow = {
 const SCENARIOS = [
   { value: "all", label: "全部场景" },
   { value: "harbor_agent", label: "Harbor Agent（离线 agent-deps）" },
+  { value: "pier_agent", label: "Pier Agent（内置 mini-swe-agent）" },
   { value: "llm_accuracy", label: "LLM 精度（GPQA / MMMU-Pro）" },
 ];
 
 const SCENARIO_LABELS: Record<string, string> = {
   harbor_agent: "Harbor Agent",
+  pier_agent: "Pier Agent",
   llm_accuracy: "LLM 精度",
 };
+
+// 场景到 Runtime 工具身份的映射：Pier 是独立工具，其余属于 ais_bench
+const TOOL_BY_SCENARIO: Record<string, string> = {
+  harbor_agent: "ais_bench",
+  pier_agent: "pier",
+  llm_accuracy: "ais_bench",
+};
+
+function scenarioTool(scenario: string, tool?: string | null) {
+  return tool || TOOL_BY_SCENARIO[scenario] || "ais_bench";
+}
 
 const ARCHES = [
   { value: "x86_64", label: "x86_64" },
@@ -222,11 +235,11 @@ export function RuntimeDeployments({ nodeId, nodeLabel }: { nodeId: string; node
     const token = ++loadToken.current;
     setLoading(true);
     setError("");
-    const targets = scenarioFilter === "all" ? ["harbor_agent", "llm_accuracy"] : [scenarioFilter];
+    const targets = scenarioFilter === "all" ? ["harbor_agent", "llm_accuracy", "pier_agent"] : [scenarioFilter];
     let failures = 0;
     Promise.all(
       targets.map(scenario =>
-        apiGet<ReleaseView[]>(`/ssh-resources/${nodeId}/runtime-releases?tool=ais_bench&scenario=${scenario}&arch=${arch}`, signal)
+        apiGet<ReleaseView[]>(`/ssh-resources/${nodeId}/runtime-releases?tool=${scenarioTool(scenario)}&scenario=${scenario}&arch=${arch}`, signal)
           .catch(err => {
             failures += 1;
             if (failures === targets.length) throw err;
@@ -356,7 +369,7 @@ export function RuntimeDeployments({ nodeId, nodeLabel }: { nodeId: string; node
     for (const row of selectedRows) {
       try {
         const result = await apiPost<Connectivity>(
-          `/ssh-resources/${nodeId}/deployment-connectivity?tool=ais_bench&scenario=${row.scenario}`,
+          `/ssh-resources/${nodeId}/deployment-connectivity?tool=${scenarioTool(row.scenario, row.tool)}&scenario=${row.scenario}`,
           { manifest_sha256: row.manifest_sha256, download_mode: mode },
         );
         results.push({ row, result });
@@ -382,7 +395,7 @@ export function RuntimeDeployments({ nodeId, nodeLabel }: { nodeId: string; node
       const assets = row.dataset_assets || [];
       try {
         const payload = await apiPost<{ deployment_id: string }>(
-          `/ssh-resources/${nodeId}/deployments?tool=ais_bench&scenario=${row.scenario}`,
+          `/ssh-resources/${nodeId}/deployments?tool=${scenarioTool(row.scenario, row.tool)}&scenario=${row.scenario}`,
           {
             manifest_sha256: row.manifest_sha256,
             arch,
