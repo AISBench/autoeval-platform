@@ -156,6 +156,8 @@ def template_from_selection(
             # BFCL 在 import 时会在项目根下建 result/score；容器以节点用户运行时
             # 不能写 site-packages，统一落到可写目录
             "BFCL_PROJECT_ROOT": BFCL_PROJECT_ROOT,
+            # 已准备的数据集资产即视为通过验证，供预检判定支持范围
+            **({"AE_VALIDATED_DATASETS": dataset} if dataset else {}),
         },
         # Harbor/Pier 场景使用节点 Docker socket（可受信外层 Runner）；Case 容器不挂该 socket
         **({"host_docker_socket": True} if family in AGENT_FAMILIES else {}),
