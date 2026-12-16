@@ -5762,6 +5762,653 @@
         }
       }
     },
+    "/api/autoeval/v1/ssh-resources/{binding_id}/runtime-releases": {
+      "get": {
+        "tags": [
+          "runtime deployments"
+        ],
+        "summary": "List Runtime Releases",
+        "operationId": "list_runtime_releases_api_autoeval_v1_ssh_resources__binding_id__runtime_releases_get",
+        "parameters": [
+          {
+            "name": "binding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Binding Id"
+            }
+          },
+          {
+            "name": "tool",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tool"
+            }
+          },
+          {
+            "name": "scenario",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Scenario"
+            }
+          },
+          {
+            "name": "arch",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Arch"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/ssh-resources/{binding_id}/runtime-selection": {
+      "get": {
+        "tags": [
+          "runtime deployments"
+        ],
+        "summary": "Resolve Runtime Selection",
+        "description": "预检与提交使用的场景库存解析：唯一 Runtime 身份 + 数据集准备状态。",
+        "operationId": "resolve_runtime_selection_api_autoeval_v1_ssh_resources__binding_id__runtime_selection_get",
+        "parameters": [
+          {
+            "name": "binding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Binding Id"
+            }
+          },
+          {
+            "name": "tool",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Tool"
+            }
+          },
+          {
+            "name": "scenario",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Scenario"
+            }
+          },
+          {
+            "name": "datasets",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Datasets"
+            }
+          },
+          {
+            "name": "runtime_version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Runtime Version"
+            }
+          },
+          {
+            "name": "arch",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Arch"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/ssh-resources/{binding_id}/deployment-connectivity": {
+      "post": {
+        "tags": [
+          "runtime deployments"
+        ],
+        "summary": "Check Deployment Connectivity",
+        "description": "从实际下载端探测发布对象；页面据此提示直连、代理或中转是否可用。",
+        "operationId": "check_deployment_connectivity_api_autoeval_v1_ssh_resources__binding_id__deployment_connectivity_post",
+        "parameters": [
+          {
+            "name": "binding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Binding Id"
+            }
+          },
+          {
+            "name": "tool",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Tool"
+            }
+          },
+          {
+            "name": "scenario",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Scenario"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectivityRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/ssh-resources/{binding_id}/asset-inventory": {
+      "get": {
+        "tags": [
+          "runtime deployments"
+        ],
+        "summary": "List Asset Inventory",
+        "description": "节点上已准备的数据集资产与宿主机辅助资产库存，供页面展示就绪状态。",
+        "operationId": "list_asset_inventory_api_autoeval_v1_ssh_resources__binding_id__asset_inventory_get",
+        "parameters": [
+          {
+            "name": "binding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Binding Id"
+            }
+          },
+          {
+            "name": "tool",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tool"
+            }
+          },
+          {
+            "name": "scenario",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Scenario"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/ssh-resources/{binding_id}/deployments": {
+      "post": {
+        "tags": [
+          "runtime deployments"
+        ],
+        "summary": "Create Deployment",
+        "operationId": "create_deployment_api_autoeval_v1_ssh_resources__binding_id__deployments_post",
+        "parameters": [
+          {
+            "name": "binding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Binding Id"
+            }
+          },
+          {
+            "name": "tool",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Tool"
+            }
+          },
+          {
+            "name": "scenario",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Scenario"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeploymentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/deployments/{deployment_id}": {
+      "get": {
+        "tags": [
+          "runtime deployments"
+        ],
+        "summary": "Get Deployment",
+        "operationId": "get_deployment_api_autoeval_v1_deployments__deployment_id__get",
+        "parameters": [
+          {
+            "name": "deployment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Deployment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/deployments/{deployment_id}/retry": {
+      "post": {
+        "tags": [
+          "runtime deployments"
+        ],
+        "summary": "Retry Deployment",
+        "operationId": "retry_deployment_api_autoeval_v1_deployments__deployment_id__retry_post",
+        "parameters": [
+          {
+            "name": "deployment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Deployment Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/deployments/{deployment_id}/logs": {
+      "get": {
+        "tags": [
+          "runtime deployments"
+        ],
+        "summary": "Deployment Logs",
+        "operationId": "deployment_logs_api_autoeval_v1_deployments__deployment_id__logs_get",
+        "parameters": [
+          {
+            "name": "deployment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Deployment Id"
+            }
+          },
+          {
+            "name": "component",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Component"
+            }
+          },
+          {
+            "name": "attempt_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Attempt Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 200,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/ssh-resources/{binding_id}/runtime-default": {
+      "post": {
+        "tags": [
+          "runtime deployments"
+        ],
+        "summary": "Switch Default Runtime",
+        "description": "默认版本切换与安装分开授权，独立记审计。",
+        "operationId": "switch_default_runtime_api_autoeval_v1_ssh_resources__binding_id__runtime_default_post",
+        "parameters": [
+          {
+            "name": "binding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Binding Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DefaultRuntimeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/autoeval/v1/resources/docker-bindings": {
       "post": {
         "tags": [
@@ -7609,6 +8256,29 @@
         ],
         "title": "BatchCaseSelection"
       },
+      "BindingOverride": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Path"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "path"
+        ],
+        "title": "BindingOverride"
+      },
       "Bundle": {
         "properties": {
           "repository": {
@@ -8088,7 +8758,7 @@
           },
           "adaptor_revision": {
             "type": "string",
-            "pattern": "^(db6bf10c61d28d37da32b1b122ba2c216bc8c3b7|955089ab32ef696c231d628f5ad0d9da28f430c4|1fb877ace4a087cb805e9a3d5878dcce6349bc35)$",
+            "pattern": "^(?:1fb877ace4a087cb805e9a3d5878dcce6349bc35|955089ab32ef696c231d628f5ad0d9da28f430c4|db6bf10c61d28d37da32b1b122ba2c216bc8c3b7|66fed3eec3098c391bdd5b0ae253b0fc7822194f)$",
             "title": "Adaptor Revision",
             "description": "省略时，DeepSWE 选用原生 Agent 镜像对应的适配器，其他基准沿用其默认适配器。"
           },
@@ -8566,6 +9236,44 @@
         ],
         "title": "Confirm"
       },
+      "ConnectivityRequest": {
+        "properties": {
+          "manifest_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Manifest Sha256"
+          },
+          "download_mode": {
+            "type": "string",
+            "enum": [
+              "direct",
+              "proxy",
+              "relay"
+            ],
+            "title": "Download Mode",
+            "default": "direct"
+          },
+          "proxy_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proxy Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "manifest_sha256"
+        ],
+        "title": "ConnectivityRequest",
+        "description": "下载端连通测试：在真正发起下载的 Worker 上探测发布对象。"
+      },
       "CreateConfig": {
         "properties": {
           "config_key": {
@@ -8885,6 +9593,18 @@
             },
             "type": "array",
             "title": "Blocking Reasons"
+          },
+          "runtime_selection": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runtime Selection"
           }
         },
         "type": "object",
@@ -8915,6 +9635,47 @@
           "target"
         ],
         "title": "DatasetMount"
+      },
+      "DatasetSelection": {
+        "properties": {
+          "dataset_key": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Dataset Key"
+          },
+          "dataset_version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Version"
+          },
+          "bindings": {
+            "items": {
+              "$ref": "#/components/schemas/BindingOverride"
+            },
+            "type": "array",
+            "title": "Bindings"
+          },
+          "force": {
+            "type": "boolean",
+            "title": "Force",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "dataset_key"
+        ],
+        "title": "DatasetSelection"
       },
       "Decision": {
         "properties": {
@@ -8962,6 +9723,97 @@
           "config_version_id"
         ],
         "title": "DefaultConfig"
+      },
+      "DefaultRuntimeRequest": {
+        "properties": {
+          "tool": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Tool"
+          },
+          "scenario": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Scenario"
+          },
+          "manifest_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Manifest Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tool",
+          "scenario",
+          "manifest_sha256"
+        ],
+        "title": "DefaultRuntimeRequest"
+      },
+      "DeploymentRequest": {
+        "properties": {
+          "manifest_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Manifest Sha256"
+          },
+          "arch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arch"
+          },
+          "host_assets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Host Assets"
+          },
+          "datasets": {
+            "items": {
+              "$ref": "#/components/schemas/DatasetSelection"
+            },
+            "type": "array",
+            "title": "Datasets"
+          },
+          "download_mode": {
+            "type": "string",
+            "enum": [
+              "direct",
+              "proxy",
+              "relay"
+            ],
+            "title": "Download Mode",
+            "default": "direct"
+          },
+          "proxy_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proxy Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "manifest_sha256"
+        ],
+        "title": "DeploymentRequest"
       },
       "DiagnosticInput": {
         "properties": {
@@ -12170,6 +13022,24 @@
         ],
         "title": "ReportView"
       },
+      "RetryRequest": {
+        "properties": {
+          "components": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Components"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "components"
+        ],
+        "title": "RetryRequest"
+      },
       "ReviewInput": {
         "properties": {
           "decision": {
@@ -13291,7 +14161,8 @@
             "type": "string",
             "enum": [
               "aisbench",
-              "harbor"
+              "harbor",
+              "pier"
             ],
             "title": "Family"
           },

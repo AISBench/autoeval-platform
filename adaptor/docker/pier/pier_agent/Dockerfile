@@ -63,14 +63,18 @@ RUN set -eux; \
 # mini-swe-agent 2.4.6：直接复用 harbor agent-deps 归档里已解析的 venv 与 Debian 12 的
 # CPython 3.11 运行时，运行期不需要 pip/uv，也不访问外网
 RUN set -eux; \
-    test -x /opt/miniswe/venv/bin/python; \
+    test -x /opt/miniswe/venv/bin/python3.11; \
     install -d /usr/lib/x86_64-linux-gnu /root/.local/share/uv/tools; \
     cp -a /opt/miniswe/python3.11 /usr/bin/python3.11; \
     cp -a /opt/miniswe/python3.11-lib /usr/lib/python3.11; \
     cp -a /opt/miniswe/libpython3.11.so.1.0 /usr/lib/x86_64-linux-gnu/; \
     cp -a /opt/miniswe/venv /root/.local/share/uv/tools/mini-swe-agent; \
-    /root/.local/share/uv/tools/mini-swe-agent/bin/python -c \
-        "import importlib.metadata as m; print('mini-swe-agent', m.version('mini-swe-agent'))"; \
+    venv=/root/.local/share/uv/tools/mini-swe-agent; \
+    ln -sf /usr/bin/python3.11 "$venv/bin/python"; \
+    ln -sf python "$venv/bin/python3"; \
+    ln -sf python "$venv/bin/python3.11"; \
+    "$venv/bin/python" -c \
+        "import importlib.metadata as m, minisweagent; print('mini-swe-agent', m.version('mini-swe-agent'))"; \
     rm -rf /opt/miniswe /tmp/wheels
 
 # 自检与离线断言：依赖齐全、patch 生效、镜像内不留代理与私有源
