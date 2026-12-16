@@ -72,7 +72,7 @@ _ENVIRONMENT_META = {
         "python": "/opt/venvs/pier/bin/python",
         "os_tag": "ubuntu24.04-py312",
         "base_repo": "ghcr.io/aisbench/agent-runtime",
-        "default_version": "0.3.1-dsh2",
+        "default_version": "0.3.1-dsh3",
     },
 }
 

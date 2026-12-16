@@ -14,7 +14,7 @@ ARG PIP_INDEX_URL
 ENV PYTHONUNBUFFERED=1 \
     PYTHONIOENCODING=utf-8 \
     PYTHONPATH=/opt/autoeval-adaptor/src \
-    MINI_VENV=/root/.local/share/uv/tools/mini-swe-agent \
+    MINI_VENV=/opt/venvs/mini-swe-agent \
     LITELLM_LOCAL_MODEL_COST_MAP=True
 
 COPY docker/pier/pier_agent/dsh-minimal.patch /tmp/dsh-minimal.patch
@@ -61,20 +61,24 @@ RUN set -eux; \
     fi
 
 # mini-swe-agent 2.4.6：直接复用 harbor agent-deps 归档里已解析的 venv 与 Debian 12 的
-# CPython 3.11 运行时，运行期不需要 pip/uv，也不访问外网
+# CPython 3.11 运行时，运行期不需要 pip/uv，也不访问外网。
+# venv 必须放在 /opt 下并全局可读：平台按节点用户（非 root）启动作业容器。
 RUN set -eux; \
     test -x /opt/miniswe/venv/bin/python3.11; \
-    install -d /usr/lib/x86_64-linux-gnu /root/.local/share/uv/tools; \
+    install -d /usr/lib/x86_64-linux-gnu /opt/venvs; \
     cp -a /opt/miniswe/python3.11 /usr/bin/python3.11; \
     cp -a /opt/miniswe/python3.11-lib /usr/lib/python3.11; \
     cp -a /opt/miniswe/libpython3.11.so.1.0 /usr/lib/x86_64-linux-gnu/; \
-    cp -a /opt/miniswe/venv /root/.local/share/uv/tools/mini-swe-agent; \
-    venv=/root/.local/share/uv/tools/mini-swe-agent; \
-    ln -sf /usr/bin/python3.11 "$venv/bin/python"; \
-    ln -sf python "$venv/bin/python3"; \
-    ln -sf python "$venv/bin/python3.11"; \
-    "$venv/bin/python" -c \
+    cp -a /opt/miniswe/venv "${MINI_VENV}"; \
+    ln -sf /usr/bin/python3.11 "${MINI_VENV}/bin/python"; \
+    ln -sf python "${MINI_VENV}/bin/python3"; \
+    ln -sf python "${MINI_VENV}/bin/python3.11"; \
+    sed -i "s#^home = .*#home = /usr/bin#" "${MINI_VENV}/pyvenv.cfg"; \
+    find "${MINI_VENV}/bin" -maxdepth 1 -type f \
+        -exec sed -i "1s#^\#![^[:space:]]*#\#!${MINI_VENV}/bin/python#" {} + ; \
+    "${MINI_VENV}/bin/python" -c \
         "import importlib.metadata as m, minisweagent; print('mini-swe-agent', m.version('mini-swe-agent'))"; \
+    chmod -R a+rX "${MINI_VENV}" /usr/lib/python3.11 /usr/bin/python3.11 /usr/lib/x86_64-linux-gnu/libpython3.11.so.1.0; \
     rm -rf /opt/miniswe /tmp/wheels
 
 # 源码以 PYTHONPATH 挂载时也需要分发元数据：规划预检据此判定适配器可用
@@ -98,6 +102,8 @@ RUN set -eux; \
         "from pier.agents.installed.dsh_minimal import DshMinimal; print('dsh-minimal ok')"; \
     "${MINI_VENV}/bin/python" -c \
         "import importlib.metadata as m, minisweagent; print('mini-swe-agent', m.version('mini-swe-agent'))"; \
+    python3 -c \
+        "import os, sys; paths = ['${MINI_VENV}', '${MINI_VENV}/bin', '${MINI_VENV}/bin/python', '${MINI_VENV}/pyvenv.cfg', '/usr/bin/python3.11', '/usr/lib/python3.11']; bad = [p for p in paths if not (os.stat(p).st_mode & 0o004) or (os.path.isdir(p) and not (os.stat(p).st_mode & 0o001))]; sys.exit('non-world-readable: ' + ', '.join(bad) if bad else 0)"; \
     python3 -m autoeval_adaptor --help >/dev/null; \
     rm -f /tmp/dsh-minimal.patch /tmp/apply_patch.py; \
     test -z "$(env | grep -iE '^(http|https|all)_proxy=' || true)"
