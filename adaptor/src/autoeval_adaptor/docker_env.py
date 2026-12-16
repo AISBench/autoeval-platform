@@ -65,6 +65,15 @@ _ENVIRONMENT_META = {
         "base_repo": "ghcr.io/aisbench/agent-runtime",
         "default_version": "v3.1-20261119-master",
     },
+    ("pier", "pier_agent"): {
+        "directory": "pier_agent",
+        "tool_dir": "pier",
+        "isolation": "socket",
+        "python": "/opt/venvs/pier/bin/python",
+        "os_tag": "ubuntu24.04-py312",
+        "base_repo": "ghcr.io/aisbench/agent-runtime",
+        "default_version": "0.3.1-dsh1",
+    },
 }
 
 ISOLATION_KINDS = ("none", "socket", "dind")
@@ -290,7 +299,7 @@ def resolve_spec(tool: str, subcommand: str, docker: DockerOptions) -> EnvSpec:
     base_tag = f"{version}-{meta['os_tag']}-{arch}"
     image_tag = f"{base_tag}-{source_label}" if source_label else base_tag
     base_image = docker.base_image or f"{meta['base_repo']}:{base_tag}"
-    image = docker.image or f"autoeval/ais_bench-{subcommand}:{image_tag}"
+    image = docker.image or f"autoeval/{tool}-{subcommand}:{image_tag}"
     container_name = docker.container_name or (
         f"autoeval-{tool}-{subcommand}".replace("_", "-")
         + (f"-{source_label.lower()}" if source_label else "")
@@ -299,7 +308,7 @@ def resolve_spec(tool: str, subcommand: str, docker: DockerOptions) -> EnvSpec:
     if isolation not in ISOLATION_KINDS:
         raise ConfigError(f"不支持的隔离方式: {isolation}")
 
-    directory = DOCKER_ROOT / "ais_bench" / meta["directory"]
+    directory = DOCKER_ROOT / meta.get("tool_dir", "ais_bench") / meta["directory"]
     return EnvSpec(
         tool=tool,
         subcommand=subcommand,
