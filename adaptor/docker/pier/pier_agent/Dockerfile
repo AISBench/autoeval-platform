@@ -46,6 +46,8 @@ RUN set -eux; \
         'datacurve-pier==0.3.1'; \
     site_packages="$(/opt/venvs/pier/bin/python -c \
         'import pathlib, pier; print(pathlib.Path(pier.__file__).parent.parent)')"; \
+    tr -d '\r' < /tmp/dsh-minimal.patch > /tmp/dsh-minimal.lf.patch; \
+    mv /tmp/dsh-minimal.lf.patch /tmp/dsh-minimal.patch; \
     if command -v patch >/dev/null 2>&1; then \
         (cd "$site_packages" \
             && patch -p2 --dry-run < /tmp/dsh-minimal.patch \
