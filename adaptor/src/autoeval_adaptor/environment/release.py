@@ -585,13 +585,21 @@ def load_index(path: Path) -> dict:
 
 
 def update_index(index: Mapping[str, Any], entry: Mapping[str, Any]) -> dict:
-    """登记已核验版本；同版本不可覆盖，其它场景与架构条目保持不变。"""
+    """登记已核验版本；同版本不可覆盖，其它场景、架构与资产条目保持不变。"""
     releases = [dict(item) for item in index.get("releases") or []]
+
+    def merged(rows: list[dict]) -> dict:
+        # 索引同时承载数据集资产目录，登记发布不能丢字段
+        payload = {key: value for key, value in index.items() if key != "releases"}
+        payload.setdefault("schema_version", 1)
+        payload["releases"] = rows
+        return payload
+
     key = _entry_key(entry)
     for item in releases:
         if _entry_key(item) == key:
             if item.get("manifest_sha256") == entry.get("manifest_sha256"):
-                return {"schema_version": 1, "releases": releases}
+                return merged(releases)
             raise _reject(
                 "index",
                 "已发布版本不可覆盖",
@@ -608,7 +616,7 @@ def update_index(index: Mapping[str, Any], entry: Mapping[str, Any]) -> dict:
             str(item.get("arch")),
         )
     )
-    return {"schema_version": 1, "releases": releases}
+    return merged(releases)
 
 
 def write_index(index: Mapping[str, Any], path: Path) -> None:
