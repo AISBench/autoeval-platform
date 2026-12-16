@@ -35,7 +35,12 @@ from autoeval.evaluation.resume_submission import ConfirmedScope
 from autoeval.evaluation.workspace_archive import load_index
 from autoeval.infrastructure.models import RunSnapshot
 from autoeval.planning.debug_storage import STORAGE_ERRORS
-from autoeval.planning.planning_transport import execution_template, isolated_transport, transport
+from autoeval.planning.planning_transport import (
+    current_template_matches,
+    execution_template,
+    isolated_transport,
+    transport,
+)
 from autoeval.reporting.models import CaseExecutionRecord
 
 
@@ -262,8 +267,19 @@ async def preview_scope(session, settings, run, operation, target):
         if task.get("execution_template") and (
             replay or selected or task["dataset"] in requested_datasets
         ):
+            rebuilt = None
             try:
-                current = execution_template(settings, task["assigned_resource_id"], task)
+                if (task.get("execution_template") or {}).get("deployed_runtime"):
+                    # 部署合成模板按库存身份复核；未漂移时沿用冻结模板
+                    if await current_template_matches(session, settings, task):
+                        current = task["execution_template"]
+                    else:
+                        current = None
+                        if manual_retry and selected:
+                            # 显式手动重试由操作者确认使用当前环境，按库存重算
+                            current, rebuilt = await current_deployment(session, task)
+                else:
+                    current = execution_template(settings, task["assigned_resource_id"], task)
             except (KeyError, ValueError, OSError):
                 current = None
             if replay and current == task["execution_template"]:
@@ -282,10 +298,17 @@ async def preview_scope(session, settings, run, operation, target):
             if current != task["execution_template"]:
                 if manual_retry and current and selected:
                     task = {**task, "execution_template": current}
+                    if rebuilt:
+                        task = {**task, "frozen_identity": rebuilt}
                     template_hashes[task.get("task_id", task["dataset"])] = digest(current)
                     warnings.append("using_current_template")
                 elif "resource_changed" not in blockers:
                     blockers.append("resource_changed")
+            elif rebuilt:
+                # 模板本身未变但冻结身份漂移（如绑定或架构），显式重试刷新身份
+                task = {**task, "frozen_identity": rebuilt}
+                template_hashes[task.get("task_id", task["dataset"])] = digest(current)
+                warnings.append("using_current_template")
         if replay and not task.get("execution_template"):
             inputs = snapshot.canonical_body["inputs"]
             resource = resource_for_task(snapshot.canonical_body["resource"], task["task_id"])
@@ -301,7 +324,10 @@ async def preview_scope(session, settings, run, operation, target):
                         or inputs.get("resource_kind"),
                     },
                 )
-                if not getattr(adapter, "image_id", None) or resource.get("planning_container") != [adapter.container_id, adapter.image_id]:
+                if not getattr(adapter, "image_id", None) or resource.get("planning_container") != [
+                    adapter.container_id,
+                    adapter.image_id,
+                ]:
                     blockers.append("resource_changed")
                 else:
                     await adapter.validate({"kind": "framework_smoke", "duration_seconds": 0})
@@ -344,3 +370,53 @@ async def preview_scope(session, settings, run, operation, target):
     return ConfirmedScope(
         snapshot.sha256, digest({"snapshot": snapshot.sha256, **selection}), selection, shards
     )
+
+
+async def current_deployment(session, task):
+    """显式手动重试时按当前库存重算部署模板与冻结身份。
+
+    普通恢复遇到漂移必须阻塞；显式手动重试由操作者确认使用当前环境，因此这里重新
+    合成执行模板并重算冻结身份，避免派发前复核再次判定漂移。库存不再满足时返回
+    ``(None, None)``，由调用方按 ``resource_changed`` 阻塞。
+    """
+    import uuid
+
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from autoeval.evaluation.freeze import build_frozen_identity
+    from autoeval.resources.deployment_templates import deployment_template
+    from autoeval.resources.runtime_selection import load_runtime_selection
+
+    template = task.get("execution_template") or {}
+    frozen = task.get("frozen_identity") or {}
+    compiled = task.get("compilation") or {}
+    config = compiled.get("config") or {}
+    params = config.get("params") or {}
+    mount_target = (
+        (compiled.get("runtime_config") or {}).get("datasets_dir")
+        if config.get("subcommand") == "llm_accuracy"
+        else params.get("path")
+    )
+    try:
+        resource_id = uuid.UUID(str(task.get("assigned_resource_id")))
+        current = await deployment_template(
+            session,
+            resource_id,
+            dataset=task.get("dataset"),
+            family=template.get("family"),
+            revision=(task.get("tool") or {}).get("revision"),
+            mount_target=mount_target,
+        )
+        selection = await load_runtime_selection(
+            session,
+            resource_id,
+            tool="ais_bench",
+            scenario=str(frozen.get("scenario") or config.get("subcommand") or ""),
+            dataset_keys=[str(item.get("dataset_key")) for item in frozen.get("assets") or []],
+        )
+    except (KeyError, TypeError, ValueError, OSError, SQLAlchemyError):
+        return None, None
+    if current is None:
+        return None, None
+    identity = build_frozen_identity({**task, "runtime_selection": selection})
+    return (current, identity) if identity else (None, None)

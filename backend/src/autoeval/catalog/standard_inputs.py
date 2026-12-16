@@ -854,8 +854,35 @@ async def resolve_environment(session, row, body, request, registered=None, *, a
         )
         .order_by(StandardInputCompilation.created_at.desc(), StandardInputCompilation.id.desc())
     )
+    from autoeval.resources.deployment_templates import (
+        deployment_environment,
+        scenario_for_benchmark,
+    )
+
+    deployments = {}
+    resolved = scenario_for_benchmark(row.benchmark)
+    if resolved is not None and body.resource_ids:
+        dataset, subcommand = resolved
+        mount_target = (
+            getattr(body, "task_path", None)
+            if subcommand == "harbor_agent"
+            else getattr(body, "datasets_dir", None)
+        )
+        deployments = await deployment_environment(
+            session,
+            body.resource_ids,
+            scenario=subcommand,
+            dataset=dataset,
+            mount_target=mount_target,
+        )
     return repository_environment(
-        row.payload, body, request.app.state.settings, registered, history, automatic=automatic
+        row.payload,
+        body,
+        request.app.state.settings,
+        registered,
+        history,
+        automatic=automatic,
+        deployments=deployments,
     )
 
 

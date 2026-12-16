@@ -54,8 +54,8 @@ async def test_dataset_cache_requires_current_template_and_original_evidence(
     monkeypatch.setattr(preflight_cache, "release_slot", release)
     monkeypatch.setattr(
         preflight_cache,
-        "execution_template",
-        lambda *_: None if condition == "template_changed" else template,
+        "current_template_matches",
+        AsyncMock(return_value=condition != "template_changed"),
     )
     save = AsyncMock()
     monkeypatch.setattr(preflight_cache, "artifact", save)
@@ -227,7 +227,7 @@ def test_harbor_preflight_warns_on_revision_drift_and_blocks_missing_scorer(tmp_
     }
     monkeypatch.setattr(planning_runtime, "harbor_available", lambda _: True)
     monkeypatch.setattr(planning_runtime, "harbor_actual_revision", lambda _: "b" * 40)
-    monkeypatch.setattr(planning_runtime, "check_tool_environment", lambda _: True)
+    monkeypatch.setattr(planning_runtime, "check_tool_environment", lambda *_, **__: True)
     monkeypatch.setattr(planning_runtime, "check_task_selection", lambda *_: True)
     checked = planning_runtime.inspect_dataset(task, networks=1, validated={"DeepSWE"})
     assert checked["blocking_reasons"] == []
@@ -241,6 +241,44 @@ def test_harbor_preflight_warns_on_revision_drift_and_blocks_missing_scorer(tmp_
     assert detail["code"] == "scorer_unavailable"
     assert detail["title"] and detail["action"]
     assert str(scorer) in detail["detail"]
+
+
+def test_deployed_harbor_preflight_runs_adaptor_locally_with_scenario_python(
+    tmp_path, monkeypatch
+):
+    scorer = tmp_path / "scorer.py"
+    scorer.write_text("VALUE = 1\n")
+    task = {
+        "task_id": "deep",
+        "dataset": "DeepSWE",
+        "tool": {"revision": "a" * 40, "scorer_reference": scorer.name},
+        "compilation": {
+            "config": {
+                "subcommand": "harbor_agent",
+                "params": {"ais_bench_root": str(tmp_path), "path": str(tmp_path)},
+            }
+        },
+        "execution_template": {
+            "family": "harbor",
+            "deployed_runtime": {"dataset_key": "deepswe"},
+        },
+    }
+    calls = {}
+
+    def fake_check(config, **kwargs):
+        calls.update(kwargs)
+        return True
+
+    monkeypatch.setattr(planning_runtime, "harbor_available", lambda _: True)
+    monkeypatch.setattr(planning_runtime, "harbor_actual_revision", lambda _: "b" * 40)
+    monkeypatch.setattr(planning_runtime, "check_tool_environment", fake_check)
+    monkeypatch.setattr(planning_runtime, "check_task_selection", lambda *_: True)
+    monkeypatch.setattr(
+        planning_runtime, "scenario_python", lambda *_: "/opt/venvs/harbor/bin/python"
+    )
+    checked = planning_runtime.inspect_dataset(task, networks=1, validated={"DeepSWE"})
+    assert checked["blocking_reasons"] == []
+    assert calls == {"local": True, "python_executable": "/opt/venvs/harbor/bin/python"}
 
 
 def test_aisbench_preflight_warns_on_revision_and_scorer_hash_drift(tmp_path, monkeypatch):
@@ -285,3 +323,9 @@ def test_template_blocking_details_are_excluded_from_persisted_snapshot():
     assert "blocking_details" not in persisted["dataset_checks"][0]
     assert persisted["blocking_reasons"] == [detail["code"]]
     assert result["blocking_details"] == [detail]
+
+def test_aisbench_url_strips_registered_v1_suffix():
+    helper = planning_runtime.aisbench_url
+    assert helper("https://api.deepseek.com/v1") == "https://api.deepseek.com"
+    assert helper("http://10.10.22.22:1234/v1/") == "http://10.10.22.22:1234"
+    assert helper("https://api.deepseek.com") == "https://api.deepseek.com"
