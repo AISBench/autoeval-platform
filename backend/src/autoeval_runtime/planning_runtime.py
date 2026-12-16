@@ -231,7 +231,7 @@ def _check_scorer(spec, tool, reasons, warnings):
 
 
 
-def check_tool_environment(config):
+def check_tool_environment(config, *, local=False, python_executable=None):
     """Run the pinned adaptor's dependency checks without inference or real credentials."""
     value = json.loads(json.dumps(config))
     with tempfile.TemporaryDirectory(prefix="autoeval-preflight-") as directory:
@@ -240,6 +240,17 @@ def check_tool_environment(config):
         path = Path(directory) / "config.json"
         path.write_text(json.dumps(value), encoding="utf-8")
         path.chmod(0o600)
+        if local:
+            # 部署合成模板的执行环境就是当前容器，适配器直接在本机检查依赖
+            extra = ["--local"]
+            if python_executable:
+                extra += ["--python", python_executable]
+        else:
+            extra = (
+                ["--local"]
+                if installed_revision("autoeval-benchmark-adaptor") == DEEPSWE_ADAPTOR
+                else []
+            )
         result = subprocess.run(
             [
                 sys.executable,
@@ -248,7 +259,7 @@ def check_tool_environment(config):
                 "--config",
                 str(path),
                 "--preflight-only",
-                *(["--local"] if installed_revision("autoeval-benchmark-adaptor") == DEEPSWE_ADAPTOR else []),
+                *extra,
             ],
             capture_output=True,
             check=False,
@@ -328,6 +339,39 @@ for module, variable in refs:
         [params.get("python_executable") or sys.executable, "-c", code, json.dumps(inputs)],
         capture_output=True, check=False, timeout=40,
     ).returncode == 0
+
+
+def scenario_python(tool, scenario):
+    """场景运行镜像声明的 Python 解释器（由 Adaptor 场景描述符提供）。"""
+    try:
+        from autoeval_adaptor.environment.scenarios import get_scenario
+
+        return get_scenario(tool, scenario).python or None
+    except (ImportError, AttributeError, ValueError, OSError):
+        return None
+
+
+def deployed_template(task):
+    """冻结模板是否由平台部署结果合成（决定适配器在本机执行并指定镜像内解释器）。"""
+    return bool((task.get("execution_template") or {}).get("deployed_runtime"))
+
+
+def aisbench_url(base_url):
+    """AISBench 会自行拼接 ``v1/chat/completions``；登记地址自带的 ``/v1`` 需要去掉。"""
+    text = str(base_url or "").rstrip("/")
+    return text.removesuffix("/v1")
+
+
+def adaptor_command():
+    """适配器入口：优先控制台脚本，镜像只装了源码时退回模块入口。"""
+    executable = shutil.which("autoeval-adaptor")
+    if executable:
+        return [executable]
+    return [
+        sys.executable,
+        "-c",
+        "from autoeval_adaptor.cli import main; raise SystemExit(main())",
+    ]
 
 
 def harbor_revision_matches(params, expected):
@@ -522,6 +566,13 @@ def blocking_detail(code, context):
             "detail": f"数据集 {dataset} 的私有 Docker 守护进程未就绪（资源 {resource_id}）。",
             "action": "检查私有 Docker 服务与 socket 权限后重新预检。",
         }
+    if code == "host_docker_socket_unavailable":
+        return {
+            "code": code,
+            "title": "节点 Docker 不可用",
+            "detail": f"资源 {resource_id} 上找不到可用的 Docker socket（/var/run/docker.sock）。",
+            "action": "在节点启动 Docker 守护进程，或改用带私有 Docker 的场景后再重新预检。",
+        }
     if code in {
         "deepswe_host_images_unavailable",
         "harbor_private_daemon_image_import_failed",
@@ -617,8 +668,16 @@ def inspect_dataset(task, *, networks, validated):
         except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             reasons.append("dataset_mount_content_mismatch")
     if not reasons and config.get("subcommand") == "harbor_agent":
+        deployed = deployed_template(task)
+        harbor_python = (
+            params.get("python_executable") or scenario_python("ais_bench", "harbor_agent")
+            if deployed
+            else None
+        )
         try:
-            if not check_tool_environment(config):
+            if not check_tool_environment(
+                config, local=deployed, python_executable=harbor_python
+            ):
                 reasons.append("tool_environment_preflight_failed")
             elif not check_task_selection(config, task.get("harbor_mounts", ())):
                 reasons.append("task_selection_preflight_failed")
@@ -1461,6 +1520,11 @@ def execute(folder, spec):
         identity = tool_identity(spec, revision, warnings)
         config = json.loads(json.dumps(spec["compilation"]["config"]))
         config["params"]["api_key"] = key
+        if config.get("subcommand") == "llm_accuracy" and isinstance(
+            config["params"].get("url"), str
+        ):
+            # 已冻结的旧配置可能把带 /v1 的登记地址直接写进了 url
+            config["params"]["url"] = aisbench_url(config["params"]["url"])
         if spec.get("skip_aisbench_warmup"):
             executable = config["params"].get("python_executable") or sys.executable
             config["params"]["python_executable"] = aisbench_without_warmup(folder, executable)
@@ -1468,9 +1532,18 @@ def execute(folder, spec):
         output.mkdir(exist_ok=True)
         config["params"]["work_dir"] = str(output)
         config_path = private / "private-config.json"
-        command = ["autoeval-adaptor", "--config", str(config_path)]
+        command = adaptor_command()
+        command += ["--config", str(config_path)]
         if spec["compilation"]["adaptor_revision"] == DEEPSWE_ADAPTOR:
             command.append("--local")
+        if deployed_template(spec):
+            # 部署合成模板的镜像解释器未必带 Harbor，按场景声明指定
+            harbor_python = config["params"].get("python_executable") or scenario_python(
+                "ais_bench", "harbor_agent"
+            )
+            if harbor_python:
+                config["params"]["python_executable"] = harbor_python
+                command += ["--python", harbor_python]
         runtime = spec["compilation"].get("runtime_config", {})
         if set(runtime) - {"execution", "datasets_dir", "container_name"}:
             raise ValueError("Unsupported nested runtime settings")
@@ -1556,8 +1629,8 @@ def execute(folder, spec):
         from urllib.parse import urlsplit
 
         endpoint = config["params"].get("url") or config["params"].get("api_base") or ""
+        hostname = urlsplit(endpoint).hostname if endpoint else None
         if endpoint.startswith("http://"):
-            hostname = urlsplit(endpoint).hostname
             import ipaddress
 
             try:
@@ -1566,6 +1639,9 @@ def execute(folder, spec):
                 private_address = False
             if not hostname or not (private_address or endpoint.rstrip("/") == spec.get("http_endpoint")):
                 raise ValueError("Plain HTTP requires the approved local model endpoint or a private proxy")
+        if hostname:
+            # 评测容器会继承节点 Docker 客户端的代理配置；模型端点已在目标登记中核准，
+            # 这里为其设置直连，避免节点侧代理故障或未覆盖该域名导致整批请求失败。
             bypass = ",".join(filter(None, [environment.get("NO_PROXY", ""), hostname]))
             environment["NO_PROXY"] = environment["no_proxy"] = bypass
             if config.get("subcommand") == "harbor_agent":
@@ -1628,6 +1704,16 @@ def execute(folder, spec):
                             process_id=proc.pid,
                             start_time=start,
                             snapshot_kind="final" if final else "live",
+                            # 运行中逐样本可见：只暴露样本标识与执行状态，不含证据
+                            cases=[
+                                {
+                                    "sample_id": str(case_id),
+                                    "state": "succeeded" if row.get("success") else "failed",
+                                    "input_tokens": row.get("input_tokens"),
+                                    "output_tokens": row.get("output_tokens"),
+                                }
+                                for case_id, (row, _file) in sorted(found.items())[:1000]
+                            ],
                         )
                         if final:
                             value["tool_exit_code"] = proc.returncode

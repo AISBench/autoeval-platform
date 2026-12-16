@@ -153,6 +153,12 @@ def digest(value):
     ).hexdigest()
 
 
+def aisbench_url(base_url):
+    """AISBench 会自行拼接 ``v1/chat/completions``；登记地址自带的 ``/v1`` 需要去掉。"""
+    text = str(base_url or "").rstrip("/")
+    return text.removesuffix("/v1")
+
+
 def safe_json(raw):
     def pairs(items):
         result = {}
@@ -506,7 +512,7 @@ def compile_config(entry, body, target=None):
     if target:
         environment["abbr"] = str(body.model_id)
         if standard["subcommand"] == "llm_accuracy":
-            environment.update(model=target.remote_model, url=target.base_url)
+            environment.update(model=target.remote_model, url=aisbench_url(target.base_url))
         else:
             environment.update(model_names=[target.remote_model], api_base=target.base_url)
             hostname = urlsplit(target.base_url).hostname
