@@ -77,6 +77,17 @@ RUN set -eux; \
         "import importlib.metadata as m, minisweagent; print('mini-swe-agent', m.version('mini-swe-agent'))"; \
     rm -rf /opt/miniswe /tmp/wheels
 
+# 源码以 PYTHONPATH 挂载时也需要分发元数据：规划预检据此判定适配器可用
+# （harbor 场景镜像同样通过 *.egg-info 提供该身份）
+RUN set -eux; \
+    site=/opt/autoeval-adaptor/src; \
+    mkdir -p "$site/autoeval_benchmark_adaptor.egg-info"; \
+    printf 'Metadata-Version: 2.1\nName: autoeval-benchmark-adaptor\nVersion: 0.1.0\n' \
+        > "$site/autoeval_benchmark_adaptor.egg-info/PKG-INFO"; \
+    printf 'autoeval_adaptor\n' \
+        > "$site/autoeval_benchmark_adaptor.egg-info/top_level.txt"; \
+    python3 -c "import importlib.metadata as m; print('adaptor', m.version('autoeval-benchmark-adaptor'))"
+
 # 自检与离线断言：依赖齐全、patch 生效、镜像内不留代理与私有源
 RUN set -eux; \
     /opt/venvs/pier/bin/python -c \

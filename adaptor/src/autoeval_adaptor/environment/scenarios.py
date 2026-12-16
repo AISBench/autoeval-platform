@@ -90,7 +90,7 @@ SCENARIOS: dict[tuple[str, str], Scenario] = {
     ("pier", "pier_agent"): Scenario(
         tool="pier",
         scenario="pier_agent",
-        runtime_version="0.3.1-dsh1",
+        runtime_version="0.3.1-dsh2",
         architectures=("x86_64",),
         datasets=("deepswe",),
         image_repo="autoeval/pier-pier_agent",
