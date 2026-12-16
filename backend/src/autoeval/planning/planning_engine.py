@@ -47,7 +47,9 @@ def apply_concurrency(compilation, concurrency):
         raise ValueError("Concurrency must be an integer between 1 and 256")
     result = copy.deepcopy(compilation)
     config = result["config"]
-    field = "batch_size" if config["subcommand"] == "llm_accuracy" else "n_concurrent_trials"
+    from autoeval.evaluation.tool_dispatch import tool_for
+
+    field = tool_for({"compilation": {"config": config}}).concurrency_field
     config["params"][field] = concurrency
     # Each isolated child owns exactly one dataset; the platform owns outer concurrency.
     config["params"]["max_num_workers"] = 1
@@ -142,10 +144,10 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
             library.add_alias(alias, "ais_bench/" + config["subcommand"], item["dataset"])
             if recommend:
                 # User setting is an upper bound; standard locks remain enforced on apply.
+                from autoeval.evaluation.tool_dispatch import tool_for
+
                 params.pop(
-                    "batch_size"
-                    if config["subcommand"] == "llm_accuracy"
-                    else "n_concurrent_trials",
+                    tool_for({"compilation": {"config": config}}).concurrency_field,
                     None,
                 )
             task_specs.append(
