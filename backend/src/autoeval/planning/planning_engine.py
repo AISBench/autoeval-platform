@@ -52,9 +52,11 @@ def apply_concurrency(compilation, concurrency):
     field = tool_for({"compilation": {"config": config}}).concurrency_field
     config["params"][field] = concurrency
     # Each isolated child owns exactly one dataset; the platform owns outer concurrency.
-    config["params"]["max_num_workers"] = 1
-    # Runtime scheduling overrides defaults only; scoring and dataset locks remain intact.
-    runtime_fields = {f"params.{field}": concurrency, "params.max_num_workers": 1}
+    # Pier 不消费 AISBench 的工作进程参数。
+    runtime_fields = {f"params.{field}": concurrency}
+    if config["subcommand"] != "pier_agent":
+        config["params"]["max_num_workers"] = 1
+        runtime_fields["params.max_num_workers"] = 1
     for key, value in runtime_fields.items():
         if key in result.get("locked_fields", {}):
             result["locked_fields"][key] = value

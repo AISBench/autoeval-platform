@@ -453,8 +453,11 @@ def autocomplete_template(entry):
         "harbor_agent": "n_concurrent_trials",
         "pier_agent": "n_concurrent",
     }[subcommand]
-    return {"tool": TOOL_BY_SUBCOMMAND[subcommand], "subcommand": subcommand,
-            "params": {"max_num_workers": 1, parallelism: 1}}
+    params = {parallelism: 1}
+    if subcommand != "pier_agent":
+        # Pier 不消费 AISBench 的工作进程参数，适配器会拒绝未知字段
+        params["max_num_workers"] = 1
+    return {"tool": TOOL_BY_SUBCOMMAND[subcommand], "subcommand": subcommand, "params": params}
 
 
 def with_dataset_adaptor(entry, body):
