@@ -97,7 +97,7 @@ def test_proxy_is_stripped_and_bypass_kept(tmp_path, monkeypatch):
     assert "10.0.0.8" in prepared.env["NO_PROXY"]
     assert prepared.env["OPENAI_API_BASE"] == "http://10.0.0.8:8000/v1"
     assert prepared.env["OPENAI_API_KEY"] == "secret-key"
-    assert prepared.env["MINI_VENV"] == "/root/.local/share/uv/tools/mini-swe-agent"
+    assert prepared.env["MINI_VENV"] == "/opt/venvs/mini-swe-agent"
     assert "secret-key" not in " ".join(prepared.command)
 
 
