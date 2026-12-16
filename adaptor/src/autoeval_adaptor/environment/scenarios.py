@@ -84,6 +84,19 @@ SCENARIOS: dict[tuple[str, str], Scenario] = {
         os_tag="ubuntu24.04-py312",
         base_image_repo="ghcr.io/aisbench/agent-runtime",
     ),
+    # Pier 0.3.1 + DeepSeek dsh-minimal.patch；只注册 x86_64，只支持 DeepSWE
+    ("pier", "pier_agent"): Scenario(
+        tool="pier",
+        scenario="pier_agent",
+        runtime_version="0.3.1-dsh1",
+        architectures=("x86_64",),
+        datasets=("deepswe",),
+        image_repo="autoeval/pier-pier_agent",
+        isolation="socket",
+        python="/opt/venvs/pier/bin/python",
+        os_tag="ubuntu24.04-py312",
+        base_image_repo="ghcr.io/aisbench/agent-runtime",
+    ),
 }
 
 

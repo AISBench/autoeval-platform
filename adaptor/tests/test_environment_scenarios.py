@@ -16,11 +16,15 @@ from autoeval_adaptor.environment.scenarios import (
 
 def test_registry_covers_first_batch_scenarios():
     keys = [scenario.key for scenario in list_scenarios()]
-    assert keys == ["ais_bench/harbor_agent", "ais_bench/llm_accuracy"]
+    assert keys == ["ais_bench/harbor_agent", "ais_bench/llm_accuracy", "pier/pier_agent"]
     accuracy = get_scenario("ais_bench", "llm_accuracy")
     harbor = get_scenario("ais_bench", "harbor_agent")
+    pier = get_scenario("pier", "pier_agent")
     assert accuracy.datasets == ("gpqa", "mmmu_pro")
     assert harbor.datasets == ("deepswe", "automation_bench")
+    assert pier.datasets == ("deepswe",)
+    assert pier.architectures == ("x86_64",)
+    assert pier.python == "/opt/venvs/pier/bin/python"
     assert accuracy.architectures == ("x86_64", "aarch64")
 
 
