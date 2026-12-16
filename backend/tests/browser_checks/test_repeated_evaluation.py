@@ -145,6 +145,16 @@ def test_repeated_submission_and_sample_filter(browser_page, theme):
     query = parse_qs(urlsplit(attempts.value.url).query)
     assert query["dataset_key"] == ["GPQA"] and query["repeat_index"] == ["2"]
 
+    selector = page.get_by_label("Case数据集筛选", exact=True)
+    with page.expect_request("**/answer-quality/attempts?*repeat_index=3*"):
+        selector.select_option(label="GPQA · 第 3 次")
+    with page.expect_request("**/case-executions?*", timeout=5000) as all_cases:
+        selector.select_option(value="")
+    query = parse_qs(urlsplit(all_cases.value.url).query)
+    assert not {"dataset_key", "repeat_index", "metric", "basis"}.intersection(query)
+    with page.expect_request("**/case-executions?*repeat_index=1*"):
+        selector.select_option(label="GPQA · 第 1 次")
+
 
 def test_independent_scores_and_report_drilldown(browser_page):
     page, url, _ = browser_page

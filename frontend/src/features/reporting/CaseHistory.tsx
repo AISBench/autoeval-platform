@@ -207,6 +207,12 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
     if (filterRequest) resetFilters(filterRequest.dataset, filterRequest.state, filterRequest.replies);
   }, [filterRequest]);
 
+  function changeDataset(value: string) {
+    if (!value) clearReplyFilter();
+    setDataset(value);
+    setQuery(current => current ? { ...current, offset: 0 } : current);
+  }
+
   const applyState = (value: string) => {
     clearReplyFilter();
     setStateFilter(value);
@@ -284,7 +290,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
         clearReplyFilter(); setRevision(e.target.value); setStateFilter(state); setChecked(new Map());
         setQuery(q => q ? {...q, state, offset: 0} : q);
       }}><option value="">当前有效证据（含已核验恢复）</option><option value="original">原始归档（历史记录）</option>{revisions.map(r => <option key={r.id} value={r.id}>{measurementLabel(measurement(r) ?? r)} · 恢复归档 · {time(r.created_at)}</option>)}</select></label>}
-      {!fixedDataset && (datasets.length > 1 || (taskView && dataset)) && <label>数据集 <select aria-label="Case数据集筛选" value={dataset} onChange={e => { setDataset(e.target.value); setQuery(q => q ? {...q, offset: 0} : q); }}><option value="">全部数据集</option>{datasets.map(measurementLabel).map(d => <option key={d} value={d}>{d}</option>)}</select></label>}
+      {!fixedDataset && (datasets.length > 1 || (taskView && dataset)) && <label>数据集 <select aria-label="Case数据集筛选" value={dataset} onChange={e => changeDataset(e.target.value)}><option value="">全部数据集</option>{datasets.map(measurementLabel).map(d => <option key={d} value={d}>{d}</option>)}</select></label>}
       {!initialRun && <label>运行ID <input aria-label="回溯运行ID" value={run} onChange={(event) => setRun(event.target.value)} /></label>}
       <label>{taskView ? "样本 ID" : "样本ID（可选）"} <input aria-label="回溯样本ID" value={sample} onChange={(event) => setSample(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && run.trim()) setQuery({ run: run.trim(), sample: sample.trim(), state: stateFilter, offset: 0, size: pageSize }); }} /></label>
       <label>执行状态 <select aria-label="Case执行状态筛选" value={stateFilter} onChange={(event) => { if (event.target.value === "current_errors") resetFilters(dataset, "current_errors"); else applyState(event.target.value); }}><option value="">全部尝试</option>{hasOutcome && !revision && <option value="current_errors">当前报告异常 Case</option>}<option value="succeeded">执行成功</option><option value="failed">执行失败</option><option value="started">执行中 / 待查证</option></select></label>
