@@ -21,7 +21,7 @@ from sqlalchemy import ForeignKey, Index, String, UniqueConstraint, func, or_, s
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR
+from autoeval.catalog.adaptor_versions import ADAPTOR_REVISION_PATTERN, CURRENT_ADAPTOR
 from autoeval.catalog.registry import Asset, AssetVersion
 from autoeval.catalog.standard_compilation import (
     ACCURACY as ACCURACY,
@@ -161,7 +161,7 @@ class CompileInput(Strict):
     adaptor_revision: str = Field(
         default_factory=lambda: CURRENT_ADAPTOR,
         description="省略时，DeepSWE 选用原生 Agent 镜像对应的适配器，其他基准沿用其默认适配器。",
-        pattern="^(db6bf10c61d28d37da32b1b122ba2c216bc8c3b7|955089ab32ef696c231d628f5ad0d9da28f430c4|1fb877ace4a087cb805e9a3d5878dcce6349bc35)$",
+        pattern=ADAPTOR_REVISION_PATTERN,
     )
     model_id: uuid.UUID | None = None
     target_id: uuid.UUID | None = None
