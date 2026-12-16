@@ -23,7 +23,7 @@ def remaining_payloads(task: dict, sample_ids: set[str]) -> list[dict]:
             if not groups or index != int(groups[-1][-1]["tool_case_id"]) + 1:
                 groups.append([])
             groups[-1].append(sample)
-    elif command == "harbor_agent":
+    elif command in {"harbor_agent", "pier_agent"}:
         groups = [selected]
     else:
         raise ValueError("Unsupported evaluation command")
@@ -39,7 +39,7 @@ def remaining_payloads(task: dict, sample_ids: set[str]) -> list[dict]:
         else:
             names = [sample["tool_case_id"] for sample in group]
             if len(set(names)) != len(names):
-                raise ValueError("Duplicate frozen Harbor task name")
+                raise ValueError("Duplicate frozen Agent task name")
             params["task_names"] = names
             params.pop("exclude_task_names", None)
             params.pop("n_tasks", None)

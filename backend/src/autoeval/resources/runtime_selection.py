@@ -252,10 +252,12 @@ async def preflight_selection(
     except (TypeError, ValueError):
         return None
     try:
+        from autoeval.resources.deployment_templates import scenario_tool
+
         return await load_runtime_selection(
             session,
             parsed,
-            tool="ais_bench",
+            tool=scenario_tool(scenario),
             scenario=scenario,
             dataset_keys=[dataset_key],
         )

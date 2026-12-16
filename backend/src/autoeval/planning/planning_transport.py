@@ -727,7 +727,7 @@ else:
                         argv += ["--env", "AE_RETAINED_JOB_ROOT=" + root,
                                  "--mount", f"type=bind,src={workspace},dst={workspace}"]
                     if (
-                        self.template["family"] != "harbor"
+                        self.template["family"] not in {"harbor", "pier"}
                         or self.template.get("rootless_docker_helper")
                         or self.template.get("host_docker_socket") is True
                     ):
@@ -742,7 +742,7 @@ else:
                     argv += ["--mount", f"type=bind,src={source},dst={target},readonly"]
                 for key, value in self.template.get("environment", {}).items():
                     argv += ["--env", key + "=" + value]
-                if self.template["family"] == "harbor":
+                if self.template["family"] in {"harbor", "pier"}:
                     argv += ["--env", "DOCKER_HOST=unix:///tmp/autoeval-docker.sock"]
                     if helper := self.template.get("host_docker_helper"):
                         gid = self.control.command(client, [helper, "ensure", self.owner]).decode().strip()
@@ -836,8 +836,8 @@ else:
 
     async def ensure(self):
         container_id = await asyncio.to_thread(self._ensure)
-        if self.template["family"] == "harbor":
-            # Wait for the in-container daemon before handing the runner to Harbor.
+        if self.template["family"] in {"harbor", "pier"}:
+            # Wait for the in-container daemon before handing the runner to the Agent tool.
             script = """
 import subprocess
 import time

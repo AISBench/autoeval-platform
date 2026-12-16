@@ -13,7 +13,16 @@ DATASET_KEYS = {
     "DeepSWE": "deepswe",
     "AutomationBench": "automation_bench",
 }
-SCENARIO_BY_FAMILY = {"aisbench": "llm_accuracy", "harbor": "harbor_agent"}
+SCENARIO_BY_FAMILY = {
+    "aisbench": "llm_accuracy",
+    "harbor": "harbor_agent",
+    "pier": "pier_agent",
+}
+# 执行族对应的 Runtime 工具身份：Pier 是独立工具，其余两族仍属 ais_bench
+TOOL_BY_FAMILY = {"aisbench": "ais_bench", "harbor": "ais_bench", "pier": "pier"}
+# 需要节点 Docker socket 与场景解释器的执行族
+AGENT_FAMILIES = ("harbor", "pier")
+FAMILY_PYTHON = {"harbor": "/opt/venvs/harbor/bin/python", "pier": "/opt/venvs/pier/bin/python"}
 # 场景 Runtime 镜像内的 AISBench 源码根与数据目录约定（两个线镜像实测均为 /benchmark）
 IN_IMAGE_TOOL_ROOT = "/benchmark"
 AISBENCH_DATASETS_TARGET = "/benchmark/ais_bench/datasets"
@@ -117,10 +126,10 @@ def template_from_selection(
                 else {}
             ),
         },
-        # Harbor 场景使用节点 Docker socket（可受信外层 Runner）；Case 容器不挂该 socket
-        **({"host_docker_socket": True} if family == "harbor" else {}),
-        # Harbor 镜像默认解释器不含 Harbor，运行与预检都改用镜像内的场景解释器
-        **({"python_executable": HARBOR_PYTHON} if family == "harbor" else {}),
+        # Harbor/Pier 场景使用节点 Docker socket（可受信外层 Runner）；Case 容器不挂该 socket
+        **({"host_docker_socket": True} if family in AGENT_FAMILIES else {}),
+        # 场景镜像默认解释器不含 Harbor/Pier，运行与预检都改用镜像内的场景解释器
+        **({"python_executable": FAMILY_PYTHON[family]} if family in FAMILY_PYTHON else {}),
         "deployed_runtime": {
             "runtime_version": runtime.get("runtime_version"),
             "manifest_sha256": runtime.get("manifest_sha256"),
@@ -141,11 +150,12 @@ async def deployment_environment(
     scenario: str,
     dataset: str,
     mount_target: str | None = None,
+    tool: str | None = None,
 ) -> dict:
     """批量读取节点库存，返回 ``{resource_id: {"mounts": [...], "runtime": {...}}}``。
 
     只返回同时具备已安装 Runtime 与已准备数据集资产的节点；其它节点由调用方按原有
-    错误路径处理。
+    错误路径处理。``tool`` 缺省时按场景归到 ``ais_bench``。
     """
     import uuid
 
@@ -169,11 +179,12 @@ async def deployment_environment(
     dataset_key = dataset_asset_key(dataset)
     if dataset_key is None:
         return result
+    tool_name = tool or scenario_tool(scenario)
     runtime_rows = (
         await session.scalars(
             select(RuntimeInventory).where(
                 RuntimeInventory.ssh_resource_id.in_(ids),
-                RuntimeInventory.tool == "ais_bench",
+                RuntimeInventory.tool == tool_name,
                 RuntimeInventory.scenario == scenario,
                 RuntimeInventory.state == "installed",
             )
@@ -183,7 +194,7 @@ async def deployment_environment(
         await session.scalars(
             select(AssetInventory).where(
                 AssetInventory.ssh_resource_id.in_(ids),
-                AssetInventory.tool == "ais_bench",
+                AssetInventory.tool == tool_name,
                 AssetInventory.scenario == scenario,
                 AssetInventory.dataset_key == dataset_key,
                 AssetInventory.state == "ready",
@@ -195,7 +206,7 @@ async def deployment_environment(
         await session.scalars(
             select(HostAssetInventory).where(
                 HostAssetInventory.ssh_resource_id.in_(ids),
-                HostAssetInventory.tool == "ais_bench",
+                HostAssetInventory.tool == tool_name,
                 HostAssetInventory.scenario == scenario,
                 HostAssetInventory.state == "installed",
             )
@@ -250,15 +261,23 @@ async def deployment_environment(
     return result
 
 
-def scenario_for_benchmark(benchmark: str) -> tuple[str, str] | None:
-    """标准基准 → （数据集, 场景）；未登记基准返回 ``None``。"""
-    from autoeval.catalog.standard_compilation import BENCHMARKS
+def scenario_tool(scenario: str) -> str:
+    """场景 → Runtime 工具身份；仅 ``pier_agent`` 属于 pier 工具。"""
+    return "pier" if scenario == "pier_agent" else "ais_bench"
+
+
+def scenario_for_benchmark(benchmark: str, subcommand: str | None = None) -> tuple[str, str] | None:
+    """标准基准 → （数据集, 场景）；``subcommand`` 缺省用基准登记的缺省子命令。"""
+    from autoeval.catalog.standard_compilation import BENCHMARK_SUBCOMMANDS, BENCHMARKS
 
     entry = BENCHMARKS.get(str(benchmark or ""))
     if not entry:
         return None
-    dataset, _, subcommand = entry
-    return dataset, subcommand
+    dataset, _, default = entry
+    chosen = subcommand or default
+    if chosen not in BENCHMARK_SUBCOMMANDS.get(str(benchmark), (default,)):
+        return None
+    return dataset, chosen
 
 
 async def deployment_template(
@@ -280,6 +299,7 @@ async def deployment_template(
         scenario=scenario,
         dataset=dataset,
         mount_target=mount_target,
+        tool=TOOL_BY_FAMILY.get(family),
     )
     entry = environments.get(str(resource_id))
     if entry is None:

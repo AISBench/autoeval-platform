@@ -12,9 +12,10 @@ def repository_environment(
     from autoeval.planning.planning_transport import readonly_mount_paths
 
     config = planning_config(settings)
-    dataset, _, subcommand = BENCHMARKS[entry["benchmark"]]
-    agent = subcommand == "harbor_agent"
-    family = "harbor" if agent else "aisbench"
+    dataset, _, default_subcommand = BENCHMARKS[entry["benchmark"]]
+    subcommand = entry.get("subcommand") or default_subcommand
+    agent = subcommand in {"harbor_agent", "pier_agent"}
+    family = "pier" if subcommand == "pier_agent" else ("harbor" if agent else "aisbench")
     path_key = "path" if agent else "datasets_dir"
     field = "task_path" if agent else "datasets_dir"
     source = entry["files"].get("benchmark_config.json")
@@ -121,9 +122,9 @@ def repository_environment(
         if not root and len(roots) > 1:
             raise ValueError("候选资源使用不同的 AISBench 源码目录，请选择资源或指定目录")
     if body.resource_ids and not (root or roots) and not deployed:
-        family = "Harbor" if agent else "AISBench"
+        label = {"harbor": "Harbor", "pier": "Pier"}.get(family, "AISBench")
         raise ValueError(
-            f"所选服务器没有登记 {dataset} 的 {family} 执行模板或源码目录；"
+            f"所选服务器没有登记 {dataset} 的 {label} 执行模板或源码目录；"
             "请在 SSH 资源池补充对应工具模板后重试。"
         )
     updates = {
