@@ -22,7 +22,8 @@ from ..base import BaseAdapter, PreparedRun
 # 场景镜像内的固定路径，由 adaptor/docker/pier/pier_agent/Dockerfile 提供
 PIER_PYTHON = "/opt/venvs/pier/bin/python"
 PIER_CONTROLLER = "/opt/pier-controller"
-MINI_VENV = "/opt/venvs/mini-swe-agent"
+# 复用 harbor agent-deps 中已解析的 mini-swe-agent venv，运行期无需安装
+MINI_VENV = "/root/.local/share/uv/tools/mini-swe-agent"
 AGENT_IMPORT_PATH = "local_pier_agent:ControllerMiniSwe"
 
 # 运行期禁止外网：默认剔除节点 Docker 客户端注入的代理，仅保留显式声明
