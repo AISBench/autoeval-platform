@@ -25,6 +25,7 @@ class AttemptInput(BaseModel):
     run_id: uuid.UUID
     dataset_key: str = Field(min_length=1, max_length=128)
     sample_id: str = Field(min_length=1, max_length=256)
+    repeat_index: int = Field(default=1, ge=1, le=10, strict=True)
     attempt_no: int = Field(ge=1)
     operation_key: str = Field(min_length=1, max_length=256)
 
@@ -70,8 +71,9 @@ async def begin_attempt(sessions, body: AttemptInput):
             )
         )
         if old:
-            if (old.dataset_key, old.sample_id, old.attempt_no) != (
+            if (old.dataset_key, old.repeat_index, old.sample_id, old.attempt_no) != (
                 body.dataset_key,
+                body.repeat_index,
                 body.sample_id,
                 body.attempt_no,
             ):
@@ -81,7 +83,7 @@ async def begin_attempt(sessions, body: AttemptInput):
             select(CaseExecutionRecord.id).where(
                 CaseExecutionRecord.run_id == body.run_id,
                 CaseExecutionRecord.dataset_key == body.dataset_key,
-                CaseExecutionRecord.repeat_index == 1,
+                CaseExecutionRecord.repeat_index == body.repeat_index,
                 CaseExecutionRecord.sample_id == body.sample_id,
                 CaseExecutionRecord.attempt_no == body.attempt_no,
             )

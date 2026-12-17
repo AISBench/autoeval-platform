@@ -81,6 +81,9 @@ def import_history(library, observations):
         dataset = observation["dataset"]
         task_type = "ais_bench/" + ("harbor_agent" if dataset in {"DeepSWE", "AutomationBench"} else "llm_accuracy")
         run_id = observation["run_id"]
+        # The pinned Planner keys cases by (text run ID, dataset, sample, attempt).
+        if observation.get("repeat_index", 1) > 1:
+            run_id = f"{run_id}#{observation['repeat_index']}"
         library.upsert_run(
             run_id=run_id,
             source_type="autoeval",
