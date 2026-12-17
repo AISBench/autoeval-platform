@@ -289,17 +289,37 @@ def _actor(principal: Principal) -> str:
     return f"{principal.provider}:{principal.login}"
 
 
+def release_store(settings) -> dict:
+    """发布索引与镜像对象的存储配置；AE_RELEASE_S3_* 未配置时复用证据存储。"""
+    access = settings.release_s3_access_key or settings.s3_access_key
+    secret = settings.release_s3_secret_key or settings.s3_secret_key
+    return {
+        "endpoint": settings.release_s3_endpoint or settings.s3_endpoint,
+        "bucket": settings.release_s3_bucket or settings.s3_bucket,
+        "access_key": access.get_secret_value(),
+        "secret_key": secret.get_secret_value(),
+    }
+
+
 def load_release_index(settings) -> dict:
     """读取发布索引；未配置对象存储时明确失败，不猜测版本。"""
-    from autoeval.catalog.datasets import storage
+    import boto3
+    from botocore.config import Config
 
-    if not settings.s3_bucket:
+    store = release_store(settings)
+    if not store["bucket"]:
         raise DeploymentError(503, "storage_unconfigured", "对象存储未配置，无法查询可部署版本")
     try:
+        client = boto3.client(
+            "s3",
+            endpoint_url=store["endpoint"],
+            aws_access_key_id=store["access_key"],
+            aws_secret_access_key=store["secret_key"],
+            region_name="us-east-1",
+            config=Config(connect_timeout=3, read_timeout=30, retries={"max_attempts": 2}),
+        )
         payload = (
-            storage(settings)
-            .get_object(Bucket=settings.s3_bucket, Key=RELEASE_INDEX_KEY)["Body"]
-            .read()
+            client.get_object(Bucket=store["bucket"], Key=RELEASE_INDEX_KEY)["Body"].read()
         )
         return json.loads(payload)
     except Exception as exc:  # 对象存储客户端异常类型不稳定，统一转为可读错误

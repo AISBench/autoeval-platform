@@ -39,6 +39,7 @@ from autoeval.resources.runtime_deployments import (
     aggregate_status,
     dataset_assets_for,
     load_release_index,
+    release_store,
     select_release,
 )
 
@@ -120,16 +121,18 @@ class S3ReleaseSource:
         self.settings = settings
         self.cache_dir = Path(cache_dir or settings.deployment_cache_dir)
         self.proxies = proxies
+        self._bucket = release_store(settings)["bucket"]
 
     def _client(self):
         import boto3
         from botocore.config import Config
 
+        store = release_store(self.settings)
         return boto3.client(
             "s3",
-            endpoint_url=self.settings.s3_endpoint,
-            aws_access_key_id=self.settings.s3_access_key.get_secret_value(),
-            aws_secret_access_key=self.settings.s3_secret_key.get_secret_value(),
+            endpoint_url=store["endpoint"],
+            aws_access_key_id=store["access_key"],
+            aws_secret_access_key=store["secret_key"],
             region_name="us-east-1",
             config=Config(
                 connect_timeout=10,
@@ -176,7 +179,7 @@ class S3ReleaseSource:
         client = self._client()
 
         def download(start: int) -> int:
-            request: dict = {"Bucket": self.settings.s3_bucket, "Key": key}
+            request: dict = {"Bucket": self._bucket, "Key": key}
             if start:
                 request["Range"] = f"bytes={start}-"
             response = client.get_object(**request)
@@ -993,7 +996,7 @@ def test_download_connectivity(settings, entry: dict, download_mode: str, object
     key = f"{release_key_prefix(entry)}/{object_name}"
     started = time.monotonic()
     try:
-        response = client.head_object(Bucket=settings.s3_bucket, Key=key)
+        response = client.head_object(Bucket=source._bucket, Key=key)
         return {
             "ok": True,
             "route": download_mode,
