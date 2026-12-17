@@ -92,7 +92,7 @@ type ListedConfig = Options["compilations"][number] & { name: string };
 function ConfigActions({ config: c, model, manifests, refresh }: {
   config: ListedConfig; model: string; manifests: Options["manifests"]; refresh: () => Promise<void>;
 }) {
-  const canSubmit = usePermissions().can("action.evaluation.submit");
+  const canManageConfig = usePermissions().can("action.config.manage");
   const agent = c.config.subcommand === "harbor_agent";
   const values = { ...c.config.params, ...c.runtime_config };
   const defaults = () => ({
@@ -135,14 +135,14 @@ function ConfigActions({ config: c, model, manifests, refresh }: {
         <label>{agent ? "任务目录" : "数据集目录"}<input required={!agent} value={draft.directory} onChange={e => set("directory", e.target.value)} /></label>
         <label>默认并发<input required type="number" min={1} max={256} value={draft.concurrency} onChange={e => set("concurrency", e.target.value)} /></label>
         {error && <p role="alert">{error}</p>}
-        <button className="primary" disabled={busy || !draft.name.trim() || !canSubmit} title={canSubmit ? undefined : deniedHint("action.evaluation.submit")}>保存为新配置</button>
+        <button className="primary" disabled={busy || !draft.name.trim() || !canManageConfig} title={canManageConfig ? undefined : deniedHint("action.config.manage")}>保存为新配置</button>
       </form>
     </ManagementDrawer>
   </>;
 }
 
 function ConfigNameEditor({ id, current, onSaved }: { id: string; current: string; onSaved: (name: string) => void }) {
-  const canSubmit = usePermissions().can("action.evaluation.submit");
+  const canManageConfig = usePermissions().can("action.config.manage");
   const [open, setOpen] = useState(false);
   const [name, setName] = useState(current);
   const [error, setError] = useState("");
@@ -163,7 +163,7 @@ function ConfigNameEditor({ id, current, onSaved }: { id: string; current: strin
     }}>
       <label>执行配置名称<input autoFocus required maxLength={128} value={name} onChange={e => setName(e.target.value)} /></label>
       {error && <p role="alert">{error}</p>}
-      <button className="primary" disabled={saving || !name.trim() || !canSubmit} title={canSubmit ? undefined : deniedHint("action.evaluation.submit")}>保存名称</button>
+      <button className="primary" disabled={saving || !name.trim() || !canManageConfig} title={canManageConfig ? undefined : deniedHint("action.config.manage")}>保存名称</button>
     </form>
   </ManagementDrawer>;
 }
@@ -172,6 +172,8 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const { can } = usePermissions();
   const canSubmit = can("action.evaluation.submit");
   const submitHint = deniedHint("action.evaluation.submit");
+  const canManageConfig = can("action.config.manage");
+  const configHint = deniedHint("action.config.manage");
   const targets = useOptions<Target>("/target-bindings");
   const ssh = useOptions<Resource>("/ssh-resources?nodes=true");
   const retryResources = useRef(ssh.retry);
@@ -655,7 +657,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     <div className="console-section-heading planning-dataset-heading">
       <h2 className="console-step-title">2. 数据集与样本范围</h2>
       <div className="inline" role="group" aria-label="数据集配置操作">
-        <button type="button" className="primary" disabled={!target || !enabled.length || configuring || !canSubmit} title={canSubmit ? "按最新标准重新生成所有已启用数据集的执行配置" : submitHint} onClick={() => void configureDatasets()}>{configuring ? "正在配置…" : "重新生成全部"}</button>
+        <button type="button" className="primary" disabled={!target || !enabled.length || configuring || !canManageConfig} title={canManageConfig ? "按最新标准重新生成所有已启用数据集的执行配置" : configHint} onClick={() => void configureDatasets()}>{configuring ? "正在配置…" : "重新生成全部"}</button>
         <ManagementDrawer title="执行配置列表">
           <section className="config-list"><div className="config-list-toolbar"><ManagementDrawer title="新增执行配置" onDismiss={() => void action(refresh)}>{standardInputs}</ManagementDrawer></div>
           {listedConfigs.length ? <div className="table-wrap"><table>

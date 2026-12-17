@@ -166,7 +166,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
   const detailTabs = ["运行概览", "执行日志", "测评产物", "监控快照", "配置快照"];
   const jobOutput = detail && <ExecutorFiles key={detail.id} runId={detail.id} currentRound={detail.current_round}
     active={!terminal(detail.state)} logs={activeTab === "执行日志"} debug={debugEnabled}
-    onRetry={detail.job_retry_enabled && terminal(detail.state) ? jobId => setFollowUp({ runId: detail.id, jobId }) : undefined}
+    onRetry={canSubmit && detail.job_retry_enabled && terminal(detail.state) ? jobId => setFollowUp({ runId: detail.id, jobId }) : undefined}
     selection={selectedJob} select={selectJob} datasets={[...new Set(detail.datasets?.map(d => d.dataset))]}
     legacy={!detail.snapshot?.dataset_configurations?.length} />;
 
@@ -389,8 +389,8 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
             {detail.datasets?.some(d => d.summary?.recovery_report_id) && <p className="notice">本任务已从同次执行的原始产物恢复评分与归档；原失败历史保留，未重新调用模型。正式成绩见关联报告。</p>}
             <section id="case-detail" ref={caseSection} tabIndex={-1} className="run-section" data-testid="case-detail" aria-label="样本执行记录">
               <CaseHistory key={`${detail.id}:${terminal(detail.state)}`} initialRun={detail.id} taskView hasOutcome={Boolean(detail.outcome)} filterRequest={caseFilter} showPending={detail.follow_up_enabled && (detail.state === "failed" || detail.state === "cancelled")} datasets={detail.datasets?.map(d => d.dataset) ?? []}
-                onBatchRetry={detail.follow_up_enabled && terminal(detail.state) ? cases => setFollowUp({ runId: detail.id, cases }) : undefined}
-                onRetry={detail.follow_up_enabled && terminal(detail.state) ? (dataset_key, sample_id) => setFollowUp({
+                onBatchRetry={canSubmit && detail.follow_up_enabled && terminal(detail.state) ? cases => setFollowUp({ runId: detail.id, cases }) : undefined}
+                onRetry={canSubmit && detail.follow_up_enabled && terminal(detail.state) ? (dataset_key, sample_id) => setFollowUp({
                   runId: detail.id, target: { dataset_key, sample_id },
                 }) : undefined} />
             </section>

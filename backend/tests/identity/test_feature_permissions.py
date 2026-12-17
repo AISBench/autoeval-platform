@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 
 from autoeval.entrypoints.api import create_app
+from autoeval.identity import guards
 from autoeval.identity.guards import Principal
 from autoeval.identity.models import PlatformUser, UserSession
 from autoeval.identity.permissions import (
@@ -77,6 +78,35 @@ def test_permission_for_request_maps_read_and_write():
     assert unified == {"page.reports"}
     analysis = permission_for_request("POST", "/api/autoeval/v1/reports/r1/analysis:start")
     assert analysis == {"page.reports"}
+    # 正式发布榜单与 /leaderboard 同权；工作台条目维护仍归管理员
+    published = permission_for_request("GET", "/api/autoeval/v1/data-workbench/published")
+    assert published == {"page.leaderboard"}
+    assert permission_for_request("GET", "/api/autoeval/v1/data-workbench/entries") is None
+    # 规划轮次的执行数据沿用任务页与报告页权限，控制台只保留规划选项等通用资源
+    assert permission_for_request("GET", "/api/autoeval/v1/planning/runs") == {"page.tasks"}
+    assert permission_for_request("GET", "/api/autoeval/v1/planning/runs/r1") == {"page.tasks"}
+    assert permission_for_request("GET", "/api/autoeval/v1/planning/runs/r1/report") == {
+        "page.reports"
+    }
+    assert permission_for_request("GET", "/api/autoeval/v1/planning/options") == {"page.console"}
+    assert permission_for_request("POST", "/api/autoeval/v1/planning/probes") == {
+        "action.evaluation.submit"
+    }
+    # 共享执行配置的副本、改名与批量生成归配置维护；规划与提交仍属提交动作
+    for path in (
+        "/api/autoeval/v1/planning/compilations/c1/copy",
+        "/api/autoeval/v1/planning/compilations/c1/rename",
+        "/api/autoeval/v1/planning/batch-configure",
+    ):
+        assert permission_for_request("POST", path) == {"action.config.manage"}, path
+    assert permission_for_request("POST", "/api/autoeval/v1/planning/plans") == {
+        "action.evaluation.submit"
+    }
+    assert permission_for_request("POST", "/api/autoeval/v1/planning/runs/r1/cancel") == {
+        "action.evaluation.submit"
+    }
+    # 报告评审由 require_admin 裁决，不再借用页面权限
+    assert permission_for_request("POST", "/api/autoeval/v1/reports/r1/review") is None
     # 管理员专属与诊断类接口不受功能权限管辖
     assert permission_for_request("GET", "/api/autoeval/v1/admin/users") is None
 
@@ -181,6 +211,273 @@ async def test_permission_admin_boundaries(isolated_database_url):
     finally:
         await _cleanup_user(sessions, member.id)
         await _cleanup_user(sessions, admin.id)
+        await app.state.engine.dispose()
+
+
+async def test_published_leaderboard_follows_page_leaderboard(isolated_database_url):
+    """撤销榜单权限后，正式发布榜单与 /leaderboard 一并拒绝。"""
+    app = _make_app(_settings(auth_mode="oauth", database_url=isolated_database_url))
+    sessions = app.state.sessions
+    admin, admin_session = await _make_user(sessions, "admin")
+    member, member_session = await _make_user(sessions, "regular")
+    prefix = "/api/autoeval/v1"
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with (
+            httpx.AsyncClient(
+                transport=transport, base_url="http://test", cookies={"ae_session": str(admin_session)}
+            ) as manager,
+            httpx.AsyncClient(
+                transport=transport, base_url="http://test", cookies={"ae_session": str(member_session)}
+            ) as regular,
+        ):
+            published = f"{prefix}/data-workbench/published"
+            # 默认开启时普通用户可以读取已发布榜单
+            assert (await regular.get(published)).status_code == 200
+
+            revoked = await manager.patch(
+                f"{prefix}/admin/users/{member.id}/permissions",
+                json={"grants": {"page.leaderboard": False}},
+            )
+            assert revoked.status_code == 200
+
+            denied = await regular.get(published)
+            assert denied.status_code == 403
+            assert "测评榜单" in denied.json()["error"]["message"]
+
+            granted = await manager.patch(
+                f"{prefix}/admin/users/{member.id}/permissions",
+                json={"grants": {"page.leaderboard": True}},
+            )
+            assert granted.status_code == 200
+            assert (await regular.get(published)).status_code == 200
+    finally:
+        await _cleanup_user(sessions, member.id)
+        await _cleanup_user(sessions, admin.id)
+        await app.state.engine.dispose()
+
+
+async def test_submit_only_account_keeps_submission_but_loses_reads(isolated_database_url):
+    """仅保留提交权限的账号可提交测评，但读页面与规划查询一律 403。"""
+    app = _make_app(_settings(auth_mode="oauth", database_url=isolated_database_url))
+    sessions = app.state.sessions
+    admin, admin_session = await _make_user(sessions, "admin")
+    member, member_session = await _make_user(sessions, "regular")
+    prefix = "/api/autoeval/v1"
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with (
+            httpx.AsyncClient(
+                transport=transport, base_url="http://test", cookies={"ae_session": str(admin_session)}
+            ) as manager,
+            httpx.AsyncClient(
+                transport=transport, base_url="http://test", cookies={"ae_session": str(member_session)}
+            ) as regular,
+        ):
+            submit_only = {key: False for key in DEFAULT_GRANTS}
+            submit_only["action.evaluation.submit"] = True
+            saved = await manager.patch(
+                f"{prefix}/admin/users/{member.id}/permissions",
+                json={"grants": submit_only},
+            )
+            assert saved.status_code == 200
+
+            me = await regular.get(f"{prefix}/auth/me")
+            assert me.json()["data"]["permissions"] == ["action.evaluation.submit"]
+
+            # 提交动作通过权限校验，随后是请求体校验而非 403
+            submit = await regular.post(f"{prefix}/runs", json={})
+            assert submit.status_code == 422
+            probe = await regular.post(f"{prefix}/planning/probes", json={})
+            assert probe.status_code == 422
+
+            for path in ("/runs", "/reports", "/data-workbench/published", "/planning/runs"):
+                response = await regular.get(f"{prefix}{path}")
+                assert response.status_code == 403, path
+    finally:
+        await _cleanup_user(sessions, member.id)
+        await _cleanup_user(sessions, admin.id)
+        await app.state.engine.dispose()
+
+
+async def test_permission_patch_only_targets_requested_user(isolated_database_url):
+    """跨用户保存只改目标用户，响应回带该用户，便于前端丢弃过期响应。"""
+    app = _make_app(_settings(auth_mode="oauth", database_url=isolated_database_url))
+    sessions = app.state.sessions
+    admin, admin_session = await _make_user(sessions, "admin")
+    first, _ = await _make_user(sessions, "regular")
+    second, _ = await _make_user(sessions, "regular")
+    prefix = "/api/autoeval/v1"
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test", cookies={"ae_session": str(admin_session)}
+        ) as manager:
+            saved = await manager.patch(
+                f"{prefix}/admin/users/{second.id}/permissions",
+                json={"grants": {"page.reports": False}},
+            )
+            assert saved.status_code == 200
+            assert saved.json()["data"]["user_id"] == str(second.id)
+
+            untouched = await manager.get(f"{prefix}/admin/users/{first.id}/permissions")
+            items = {item["key"]: item["granted"] for item in untouched.json()["data"]["items"]}
+            assert items["page.reports"] is True
+    finally:
+        await _cleanup_user(sessions, first.id)
+        await _cleanup_user(sessions, second.id)
+        await _cleanup_user(sessions, admin.id)
+        await app.state.engine.dispose()
+
+
+async def test_planning_run_reads_follow_task_and_report_permissions(isolated_database_url):
+    """仅保留控制台权限不能读取规划轮次与归档报告；任务、报告权限各自生效。"""
+    app = _make_app(_settings(auth_mode="oauth", database_url=isolated_database_url))
+    sessions = app.state.sessions
+    admin, admin_session = await _make_user(sessions, "admin")
+    console_only, console_session = await _make_user(sessions, "regular")
+    tasks_only, tasks_session = await _make_user(sessions, "regular")
+    prefix = "/api/autoeval/v1"
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with (
+            httpx.AsyncClient(
+                transport=transport, base_url="http://test", cookies={"ae_session": str(admin_session)}
+            ) as manager,
+            httpx.AsyncClient(
+                transport=transport, base_url="http://test", cookies={"ae_session": str(console_session)}
+            ) as console,
+            httpx.AsyncClient(
+                transport=transport, base_url="http://test", cookies={"ae_session": str(tasks_session)}
+            ) as tasks,
+        ):
+            only_console = {key: False for key in DEFAULT_GRANTS}
+            only_console["page.console"] = True
+            only_tasks = {key: False for key in DEFAULT_GRANTS}
+            only_tasks["page.tasks"] = True
+            for user, grants in ((console_only, only_console), (tasks_only, only_tasks)):
+                saved = await manager.patch(
+                    f"{prefix}/admin/users/{user.id}/permissions", json={"grants": grants}
+                )
+                assert saved.status_code == 200
+
+            run_id = uuid_lib.uuid4()
+            runs = f"{prefix}/planning/runs"
+            detail = f"{runs}/{run_id}"
+            report = f"{runs}/{run_id}/report"
+
+            # 控制台权限仍可读取规划选项，但读不到任务列表、执行环境与归档报告
+            assert (await console.get(f"{prefix}/planning/options")).status_code == 200
+            for url in (runs, detail, report):
+                denied = await console.get(url)
+                assert denied.status_code == 403, url
+            assert "任务管理" in (await console.get(runs)).json()["error"]["message"]
+            assert "报告管理" in (await console.get(report)).json()["error"]["message"]
+
+            # 任务权限可看轮次列表与执行环境（守卫通过，后续返回 404 等业务结果），
+            # 归档报告仍需报告权限
+            assert (await tasks.get(runs)).status_code == 200
+            assert (await tasks.get(detail)).status_code != 403
+            assert (await tasks.get(report)).status_code == 403
+    finally:
+        await _cleanup_user(sessions, console_only.id)
+        await _cleanup_user(sessions, tasks_only.id)
+        await _cleanup_user(sessions, admin.id)
+        await app.state.engine.dispose()
+
+
+async def test_config_writes_require_config_permission(isolated_database_url):
+    """仅提交测评的账号不能复制、改名或批量生成共享执行配置。"""
+    app = _make_app(_settings(auth_mode="oauth", database_url=isolated_database_url))
+    sessions = app.state.sessions
+    admin, admin_session = await _make_user(sessions, "admin")
+    submit_only, submit_session = await _make_user(sessions, "regular")
+    config_only, config_session = await _make_user(sessions, "regular")
+    prefix = "/api/autoeval/v1"
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with (
+            httpx.AsyncClient(
+                transport=transport, base_url="http://test", cookies={"ae_session": str(admin_session)}
+            ) as manager,
+            httpx.AsyncClient(
+                transport=transport, base_url="http://test", cookies={"ae_session": str(submit_session)}
+            ) as submitter,
+            httpx.AsyncClient(
+                transport=transport, base_url="http://test", cookies={"ae_session": str(config_session)}
+            ) as maintainer,
+        ):
+            only_submit = {key: False for key in DEFAULT_GRANTS}
+            only_submit["action.evaluation.submit"] = True
+            only_config = {key: False for key in DEFAULT_GRANTS}
+            only_config["action.config.manage"] = True
+            for user, grants in ((submit_only, only_submit), (config_only, only_config)):
+                saved = await manager.patch(
+                    f"{prefix}/admin/users/{user.id}/permissions", json={"grants": grants}
+                )
+                assert saved.status_code == 200
+
+            compilation = uuid_lib.uuid4()
+            copy = f"{prefix}/planning/compilations/{compilation}/copy"
+            rename = f"{prefix}/planning/compilations/{compilation}/rename"
+            batch = f"{prefix}/planning/batch-configure"
+
+            # 提交账号：提交/规划通过守卫（随后是请求体校验），配置写入被拒
+            assert (await submitter.post(f"{prefix}/planning/plans", json={})).status_code == 422
+            for url in (copy, rename, batch):
+                denied = await submitter.post(url, json={})
+                assert denied.status_code == 403, url
+            assert "维护测评配置" in (await submitter.post(copy, json={})).json()["error"]["message"]
+
+            # 配置账号：配置写入通过守卫（后续 404/422 属业务与入参校验），提交被拒
+            body = {
+                "name": "副本",
+                "execution": "local",
+                "tool_root": "/opt/aisbench",
+                "directory": "/data/inputs",
+                "concurrency": 1,
+            }
+            assert (await maintainer.post(copy, json=body)).status_code == 404
+            assert (await maintainer.post(rename, json={"name": "新名称"})).status_code == 404
+            assert (await maintainer.post(batch, json={})).status_code == 422
+            assert (
+                await maintainer.post(f"{prefix}/planning/plans", json={})
+            ).status_code == 403
+    finally:
+        await _cleanup_user(sessions, submit_only.id)
+        await _cleanup_user(sessions, config_only.id)
+        await _cleanup_user(sessions, admin.id)
+        await app.state.engine.dispose()
+
+
+async def test_request_resolves_session_once_and_rechecks_next_request(
+    isolated_database_url, monkeypatch
+):
+    """守卫与处理函数共用请求内依赖缓存：一次请求只解析一次会话，下一次请求重新读取。"""
+    app = _make_app(_settings(auth_mode="oauth", database_url=isolated_database_url))
+    sessions = app.state.sessions
+    member, member_session = await _make_user(sessions, "regular")
+    prefix = "/api/autoeval/v1"
+    original = guards.resolve_principal
+    calls: list[str] = []
+
+    async def counting(request):
+        calls.append(request.url.path)
+        return await original(request)
+
+    monkeypatch.setattr(guards, "resolve_principal", counting)
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test", cookies={"ae_session": str(member_session)}
+        ) as regular:
+            assert (await regular.get(f"{prefix}/reports")).status_code == 200
+            assert len(calls) == 1
+            # 请求内缓存不跨请求：下一次请求仍重新解析会话与授权
+            assert (await regular.get(f"{prefix}/reports")).status_code == 200
+            assert len(calls) == 2
+    finally:
+        await _cleanup_user(sessions, member.id)
         await app.state.engine.dispose()
 
 

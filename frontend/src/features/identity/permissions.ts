@@ -54,14 +54,23 @@ export function usePermissions(): PermissionState {
   return useContext(PermissionContext);
 }
 
-// 页面 hash 归属哪个页面权限（详情页沿用量表页权限）
-export function requiredPermission(page: string): PermissionKey | null {
-  if (page === "home") return "page.home";
-  if (page === "console" || page === "console/performance") return "page.console";
-  if (page === "config" || page.startsWith("config/")) return "page.config";
-  if (page === "tasks" || page.startsWith("run/") || page.startsWith("evaluate?")) return "page.tasks";
-  if (page === "reports" || page.startsWith("report/")) return "page.reports";
-  if (page === "leaderboard") return "page.leaderboard";
+// 页面 hash 需要的页面权限；返回多个键表示任一即可（详情页沿用量表页权限）
+export function requiredPermission(page: string): PermissionKey[] | null {
+  // SSH 资源池在控制台与配置页都有入口，后端读接口同样接受任一页面权限
+  if (page === "config/ssh-pool" || page === "config/ssh-pool/add") {
+    return ["page.console", "page.config"];
+  }
+  if (page === "home") return ["page.home"];
+  if (page === "console" || page === "console/performance") return ["page.console"];
+  if (page === "config" || page.startsWith("config/")) return ["page.config"];
+  if (page === "tasks" || page.startsWith("run/") || page.startsWith("evaluate?")) return ["page.tasks"];
+  if (page === "reports" || page.startsWith("report/")) return ["page.reports"];
+  if (page === "leaderboard") return ["page.leaderboard"];
   // 管理员页面与数据工作台由角色裁决，不走功能权限
   return null;
+}
+
+// 403 提示中的权限名称：多个任一权限用「或」连接
+export function permissionLabels(keys: PermissionKey[]): string {
+  return keys.map((key) => `「${PERMISSION_LABELS[key]}」`).join("或");
 }

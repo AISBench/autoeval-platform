@@ -10,8 +10,9 @@ import logging
 import uuid as uuid_lib
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Annotated
 
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -186,31 +187,39 @@ async def require_user(request: Request) -> Principal:
     return principal
 
 
-async def require_feature_permission(request: Request) -> Principal:
+async def require_feature_permission(
+    request: Request,
+    principal: Annotated[Principal, Depends(require_user)],
+) -> Principal:
     """登录用户守卫 + 功能权限校验。
 
     业务路由统一挂载本函数：按请求方法与路径查出所需权限键，
     普通用户缺少权限时返回 403；管理员及以上始终放行。
     未登记在权限目录中的接口（如管理员专属、诊断类）保持原有行为。
+
+    身份通过子依赖 ``Depends(require_user)`` 取得，与处理函数共用
+    FastAPI 的请求内依赖缓存，同一请求只解析一次会话；缓存不跨请求，
+    下一次请求仍重新读取最新授权。
     """
-    principal = await require_user(request)
     required = permission_for_request(request.method, request.url.path)
     if required is None or check_permission(principal.role, principal.permissions, required):
         return principal
     raise HTTPException(403, f"缺少「{permission_labels(required)}」权限，请联系管理员开通")
 
 
-async def require_admin(request: Request) -> Principal:
+async def require_admin(
+    principal: Annotated[Principal, Depends(require_user)],
+) -> Principal:
     """管理员及以上（admin / superadmin）均可通过。"""
-    principal = await require_user(request)
     if principal.role not in ADMIN_ROLES:
         raise HTTPException(403, "Admin role required")
     return principal
 
 
-async def require_superadmin(request: Request) -> Principal:
+async def require_superadmin(
+    principal: Annotated[Principal, Depends(require_user)],
+) -> Principal:
     """仅超级管理员：角色调整与对其他管理员的处置。"""
-    principal = await require_user(request)
     if principal.role != "superadmin":
         raise HTTPException(403, "Superadmin role required")
     return principal

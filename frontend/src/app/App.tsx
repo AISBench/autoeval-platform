@@ -50,7 +50,7 @@ import { useCurrentUser, useGateProviders } from "../features/identity/useCurren
 import {
   PermissionContext,
   PAGE_PERMISSIONS,
-  PERMISSION_LABELS,
+  permissionLabels,
   requiredPermission,
   usePermissions,
   type PermissionKey,
@@ -248,7 +248,7 @@ export function App() {
     return !required || permissionState.can(required);
   });
   const pageRequired = requiredPermission(page);
-  const pageDenied = Boolean(user) && !isAdmin && pageRequired !== null && !permissionState.can(pageRequired);
+  const pageDenied = Boolean(user) && !isAdmin && pageRequired !== null && !pageRequired.some(permissionState.can);
   const firstAllowed = visibleMenus.find((menu) => !menu.id.startsWith("admin/"))?.id ?? null;
 
   const activeMenu = consolePage ? "console" : evaluationPage || page.startsWith("planned-run/") ? "tasks"
@@ -320,7 +320,7 @@ export function App() {
               <h2>403 · 缺少功能权限</h2>
             </div>
             <p>
-              当前账号未被授予「{PERMISSION_LABELS[pageRequired]}」权限，无法查看该页面或执行对应操作。如需开通，请联系管理员在「权限管理」中勾选。
+              当前账号未被授予{permissionLabels(pageRequired)}权限，无法查看该页面或执行对应操作。如需开通，请联系管理员在「权限管理」中勾选。
             </p>
             {firstAllowed ? (
               <button className="primary" type="button" onClick={() => go(firstAllowed)}>

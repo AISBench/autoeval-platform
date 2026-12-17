@@ -52,6 +52,10 @@ export function AdminPermissions({ notify }: { notify: (message: string) => void
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [busyKey, setBusyKey] = useState("");
   const [message, setMessage] = useState("正在读取用户…");
+  const selectedRef = useRef(selected);
+  useEffect(() => {
+    selectedRef.current = selected;
+  }, [selected]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -77,24 +81,29 @@ export function AdminPermissions({ notify }: { notify: (message: string) => void
       return;
     }
     const controller = new AbortController();
+    const targetUserId = selected;
     setDetail(null);
     setMessage("正在读取权限…");
-    apiGet<UserPermissions>(`/admin/users/${selected}/permissions`, controller.signal)
+    apiGet<UserPermissions>(`/admin/users/${targetUserId}/permissions`, controller.signal)
       .then((value) => {
-        if (controller.signal.aborted) return;
+        // 连续切换时以当前选中用户为准，丢弃旧用户的迟到响应与错误文案。
+        if (controller.signal.aborted || selectedRef.current !== targetUserId) return;
         setDetail(value);
         setMessage("");
       })
       .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || selectedRef.current !== targetUserId) return;
         setMessage(error instanceof ApiError ? `权限读取失败：${error.message}` : "权限读取失败，请重试。");
       });
     return () => controller.abort();
   }, [selected]);
 
   const save = async (grants: Record<string, boolean>, okMessage: string) => {
-    if (!detail?.editable || busyKey) return;
+    // 提交前校验详情仍属于当前选中用户，避免切换瞬间把权限写到上一个账号。
+    if (!detail?.editable || busyKey || detail.user_id !== selectedRef.current) return;
     const previous = detail;
+    // 保存期间管理员可能切换到其他用户，只接受仍属于当前选中用户的响应，避免串号。
+    const targetUserId = detail.user_id;
     setBusyKey(Object.keys(grants).join(","));
     setDetail({
       ...detail,
@@ -103,10 +112,14 @@ export function AdminPermissions({ notify }: { notify: (message: string) => void
       ),
     });
     try {
-      setDetail(await apiPatch<UserPermissions>(`/admin/users/${detail.user_id}/permissions`, { grants }));
+      const next = await apiPatch<UserPermissions>(
+        `/admin/users/${targetUserId}/permissions`,
+        { grants },
+      );
+      if (selectedRef.current === targetUserId) setDetail(next);
       notify(okMessage);
     } catch (error: unknown) {
-      setDetail(previous);
+      if (selectedRef.current === targetUserId) setDetail(previous);
       notify(error instanceof ApiError ? error.message : "权限保存失败，请重试。");
     } finally {
       setBusyKey("");
@@ -131,7 +144,7 @@ export function AdminPermissions({ notify }: { notify: (message: string) => void
       <div className="admin-toolbar">
         <label className="permission-user-picker">
           <span>配置用户</span>
-          <select value={selected} onChange={(event) => setSelected(event.target.value)} aria-label="选择要配置权限的普通用户">
+          <select value={selected} disabled={Boolean(busyKey)} onChange={(event) => { selectedRef.current = event.target.value; setSelected(event.target.value); }} aria-label="选择要配置权限的普通用户">
             {users.length === 0 && <option value="">暂无普通用户</option>}
             {users.map((user) => (
               <option key={user.id} value={user.id}>

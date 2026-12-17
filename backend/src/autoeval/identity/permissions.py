@@ -71,7 +71,7 @@ PERMISSION_SPECS: tuple[PermissionSpec, ...] = (
         key="page.reports",
         label="报告管理",
         group=PAGE_GROUP,
-        api_label="GET /reports · /case-executions · /badcase-comparison",
+        api_label="GET /reports · /case-executions · /badcase-comparison · 报告分析",
         default_granted=True,
         description="查看归档报告、样本执行历史、badcase 对比与报告分析。",
     ),
@@ -79,7 +79,7 @@ PERMISSION_SPECS: tuple[PermissionSpec, ...] = (
         key="page.leaderboard",
         label="测评榜单",
         group=PAGE_GROUP,
-        api_label="GET /leaderboard",
+        api_label="GET /leaderboard · /data-workbench/published",
         default_granted=True,
         description="按来源与比较条件查看已公布榜单。",
     ),
@@ -95,7 +95,7 @@ PERMISSION_SPECS: tuple[PermissionSpec, ...] = (
         key="action.config.manage",
         label="维护测评配置",
         group=ACTION_GROUP,
-        api_label="POST/PUT /test-configs · /profiles · /dataset-manifests · /models",
+        api_label="POST/PUT /test-configs · /profiles · /dataset-manifests · /models · 执行配置副本/改名/批量生成",
         default_granted=True,
         description="新增或修改测试参数、样本清单、模型服务与执行绑定。",
     ),
@@ -160,12 +160,24 @@ _ROUTE_RULES: tuple[RouteRule, ...] = (
         "page.reports",
     ),
     _rule(r"^/api/autoeval/v1/case-executions", READ_METHODS, "page.reports", "page.tasks"),
+    # 写操作：共享执行配置的新建副本、改名与批量生成需配置维护权限
+    _rule(
+        r"^/api/autoeval/v1/planning/(?:compilations/[^/]+/(?:copy|rename)|batch-configure)",
+        WRITE_METHODS,
+        "action.config.manage",
+        exact=True,
+    ),
     # 写操作：提交测评、续跑、重试、取消与清理
     _rule(r"^/api/autoeval/v1/runs", WRITE_METHODS, "action.evaluation.submit"),
     _rule(r"^/api/autoeval/v1/evaluation-tasks", WRITE_METHODS, "action.evaluation.submit"),
     _rule(r"^/api/autoeval/v1/planning", WRITE_METHODS, "action.evaluation.submit"),
-    # 写操作：报告分析（评审接口自身另有 require_admin 裁决）
-    _rule(r"^/api/autoeval/v1/reports", WRITE_METHODS, "page.reports"),
+    # 写操作：仅报告分析入口；/reports/{id}/review 属管理员评审，由 require_admin 裁决
+    _rule(
+        r"^/api/autoeval/v1/reports/[^/]+/analysis:(?:start|retry)",
+        WRITE_METHODS,
+        "page.reports",
+        exact=True,
+    ),
     _rule(r"^/api/autoeval/v1/aisbench-monitored", WRITE_METHODS, "action.evaluation.submit"),
     # 写操作：SSH 节点管理
     _rule(r"^/api/autoeval/v1/ssh-resources", WRITE_METHODS, "action.resources.ssh.manage"),
@@ -178,12 +190,19 @@ _ROUTE_RULES: tuple[RouteRule, ...] = (
     ),
     # 读操作：报告与榜单
     _rule(r"^/api/autoeval/v1/reports", READ_METHODS, "page.reports"),
+    # 数据工作台只把 /published 开放给普通用户，正式发布榜单与 /leaderboard 同权；
+    # /entries 及其写入接口由 require_admin 裁决，故不在此登记。
+    _rule(r"^/api/autoeval/v1/data-workbench/published", READ_METHODS, "page.leaderboard"),
     _rule(r"^/api/autoeval/v1/leaderboard", READ_METHODS, "page.leaderboard"),
     # 读操作：任务与执行证据（首页不直接读任务接口，最近任务卡片随本权限显示）
     _rule(r"^/api/autoeval/v1/runs", READ_METHODS, "page.tasks"),
     _rule(r"^/api/autoeval/v1/evaluation-tasks", READ_METHODS, "page.tasks"),
     _rule(r"^/api/autoeval/v1/executor-files", READ_METHODS, "page.tasks"),
     _rule(r"^/api/autoeval/v1/fixtures", READ_METHODS, "page.tasks"),
+    # 读操作：规划轮次复用任务的执行数据，需先于通用控制台规则匹配
+    #   轮次列表与执行环境属任务页数据，归档报告属报告页数据
+    _rule(r"^/api/autoeval/v1/planning/runs/[^/]+/report", READ_METHODS, "page.reports"),
+    _rule(r"^/api/autoeval/v1/planning/runs", READ_METHODS, "page.tasks"),
     # 读操作：控制台与配置共用同一组资源接口，任一页面权限即可读取
     _rule(r"^/api/autoeval/v1/planning", READ_METHODS, "page.console"),
     _rule(r"^/api/autoeval/v1/models", READ_METHODS, "page.console", "page.config"),
