@@ -3,23 +3,41 @@
 import copy
 import ipaddress
 import json
+from collections import Counter
 from pathlib import Path
 from urllib.parse import urlsplit
 
 
 def authorized_scope(config, snapshot):
     expected = config.get("expected_scope")
+    per_copy = "expected_repeat_counts" in config
     if not expected:
-        return True
+        return not per_copy
     concurrency = config.get("expected_concurrency", 24)
     subset = config.get("expected_subset_scope", "full")
     tasks = snapshot.get("inputs", {}).get("tasks", [])
+    if not isinstance(expected, dict) or any(type(n) is not int or n < 1 for n in expected.values()):
+        return False
+    scope = Counter()
+    for task in tasks:
+        scope[task["dataset"]] += len(task.get("samples", []))
+    if per_copy:
+        # Never multiply a legacy grant without explicit authorization for each copy.
+        counts = config["expected_repeat_counts"]
+        if not isinstance(counts, dict) or counts.keys() != expected.keys():
+            return False
+        if any(type(n) is not int or not 1 <= n <= 10 for n in counts.values()):
+            return False
+        if dict(Counter(t["dataset"] for t in tasks)) != counts:
+            return False
+        if any(len(t.get("samples", [])) != expected[t["dataset"]] for t in tasks):
+            return False
+        expected = {key: size * counts[key] for key, size in expected.items()}
     return (
         type(concurrency) is int
         and concurrency >= 1
         and subset in {"lite", "full"}
-        and len(tasks) == len(expected)
-        and {task["dataset"]: len(task.get("samples", [])) for task in tasks} == expected
+        and dict(scope) == expected
         and all(
             task.get("concurrency") == concurrency and task.get("subset_scope") == subset
             for task in tasks

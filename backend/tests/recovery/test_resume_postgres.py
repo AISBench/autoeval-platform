@@ -48,7 +48,8 @@ from autoeval.resources.models import TargetBinding
 
 async def execute_with_temporal(sessions, settings, run_id, round_id):
     namespace = "autoeval-r12-" + uuid.uuid4().hex[:12]
-    address = "127.0.0.1:7233"
+    address = settings.temporal_address
+    assert urlsplit("//" + address).hostname in {"127.0.0.1", "localhost", "::1"}
     admin = await Client.connect(address)
     await admin.workflow_service.register_namespace(
         RegisterNamespaceRequest(

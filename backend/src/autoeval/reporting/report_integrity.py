@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from botocore.exceptions import BotoCoreError, ClientError
 
 from autoeval.catalog.datasets import read_manifest
+from autoeval.evaluation.repetitions import repetition_fields, section_key
 
 
 async def report_evidence_status(settings, report, run, snapshot):
@@ -31,6 +32,7 @@ def verify_follow_up_cases(read, dataset, task, combined):
             if (
                 record.get("schema_version") != "unified-case.v1"
                 or record.get("dataset_key") != task["dataset"]
+                or record.get("repeat_index", 1) != task.get("repeat_index", 1)
                 or record.get("sample_id") != entry["sample_id"]
             ):
                 return False
@@ -101,14 +103,15 @@ def verify_report_body_sync(
                 return "invalid", None
             tasks = snapshot.canonical_body["inputs"]["tasks"]
             datasets = body.get("datasets", [])
-            if len(tasks) != len(datasets) or len({d["dataset_key"] for d in datasets}) != len(
+            if len(tasks) != len(datasets) or len({section_key(d) for d in datasets}) != len(
                 tasks
             ):
                 return "invalid", None
             for task in tasks:
-                d = next((d for d in datasets if d["dataset_key"] == task["dataset"]), None)
+                d = next((d for d in datasets if section_key(d) == section_key(task)), None)
                 if (
                     d is None
+                    or repetition_fields(d) != repetition_fields(task)
                     or d["validity"] != d["summary"]["validity"]
                     or d["context"] != dataset_context(snapshot.canonical_body, task)
                 ):

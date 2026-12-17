@@ -389,3 +389,25 @@ async def test_native_summary_republish_preserves_history_rounds_and_integrity(m
     assert inherited == {record.sample_id: str(record.id) for record in records}
     assert all(len(entry["attempts"]) == 1 for entry in index)
     assert await report_evidence_status(None, later, run, snap) == "verified"
+
+
+@pytest.mark.parametrize("score", [0.0, 1.0])
+def test_mmmu_overview_uses_verified_cases_when_native_accuracy_absent(score):
+    from autoeval.evaluation.orchestration import gpqa_report_summary
+
+    body, task = llm_partial("MMMU-Pro")
+    body["cases"] = body["cases"][:1]
+    body["cases"][0]["score"] = score
+    body.update(case_count=1, total_score=score)
+    task["samples"] = task["samples"][:1]
+    native = body["summary"]["datasets"][0]
+    native.update(raw_accuracy=None, case_count=1, total_count=1, failed_count=0)
+    summary = {"validity": "complete", "expected_cases": 1}
+    result = gpqa_report_summary(summary, body, task)
+    assert result["accuracy"] == score * 100
+    assert result["metric_conversion"] == "verified_case_accuracy"
+    native["raw_accuracy"] = (1 - score) * 100
+    assert gpqa_report_summary(summary, body, task)["accuracy"] is None
+    native["raw_accuracy"] = None
+    task["samples"].append({"sample_id": "missing"})
+    assert gpqa_report_summary(summary, body, task)["accuracy"] is None

@@ -1526,6 +1526,16 @@
             }
           },
           {
+            "name": "repeat_index",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 1,
+              "title": "Repeat Index"
+            }
+          },
+          {
             "name": "round_number",
             "in": "query",
             "required": false,
@@ -2971,6 +2981,24 @@
               "type": "string",
               "title": "Sample Id"
             }
+          },
+          {
+            "name": "repeat_index",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 10,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Repeat Index"
+            }
           }
         ],
         "responses": {
@@ -4337,6 +4365,22 @@
             }
           },
           {
+            "name": "repeat_index",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Repeat Index"
+            }
+          },
+          {
             "name": "sample_id",
             "in": "query",
             "required": false,
@@ -4645,6 +4689,22 @@
                 }
               ],
               "title": "Dataset Key"
+            }
+          },
+          {
+            "name": "repeat_index",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Repeat Index"
             }
           }
         ],
@@ -6965,6 +7025,23 @@
               "format": "uuid",
               "title": "Run Id"
             }
+          },
+          {
+            "name": "report_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Report Id"
+            }
           }
         ],
         "responses": {
@@ -7030,6 +7107,33 @@
                 }
               ],
               "title": "Dataset Key"
+            }
+          },
+          {
+            "name": "repeat_index",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 1,
+              "title": "Repeat Index"
+            }
+          },
+          {
+            "name": "report_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Report Id"
             }
           }
         ],
@@ -7641,6 +7745,11 @@
       },
       "CaseExecutionItem": {
         "properties": {
+          "repeat_index": {
+            "type": "integer",
+            "title": "Repeat Index",
+            "default": 1
+          },
           "metadata_provenance": {
             "anyOf": [
               {
@@ -7800,6 +7909,19 @@
       },
       "CaseRetryConfirmation": {
         "properties": {
+          "repeat_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeat Index"
+          },
           "dataset_key": {
             "type": "string",
             "maxLength": 128,
@@ -7835,6 +7957,19 @@
       },
       "CaseTarget": {
         "properties": {
+          "repeat_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeat Index"
+          },
           "dataset_key": {
             "type": "string",
             "maxLength": 128,
@@ -9143,6 +9278,19 @@
             ],
             "title": "Report Id"
           },
+          "repeat_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeat Index"
+          },
           "notes": {
             "type": "string",
             "maxLength": 2000,
@@ -9906,6 +10054,16 @@
             "type": "string",
             "title": "Dataset"
           },
+          "repeat_index": {
+            "type": "integer",
+            "title": "Repeat Index",
+            "default": 1
+          },
+          "repeat_count": {
+            "type": "integer",
+            "title": "Repeat Count",
+            "default": 1
+          },
           "round": {
             "type": "integer",
             "title": "Round"
@@ -10140,6 +10298,18 @@
       },
       "ExportInput": {
         "properties": {
+          "report_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report Id"
+          },
           "dataset_key": {
             "anyOf": [
               {
@@ -10150,6 +10320,19 @@
               }
             ],
             "title": "Dataset Key"
+          },
+          "repeat_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeat Index"
           },
           "scope": {
             "type": "string",
@@ -10192,7 +10375,14 @@
           },
           "target": {
             "additionalProperties": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
             },
             "type": "object",
             "title": "Target"
@@ -10249,7 +10439,14 @@
           },
           "target": {
             "additionalProperties": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
             },
             "type": "object",
             "title": "Target"
@@ -10298,6 +10495,16 @@
       },
       "FollowUpSample": {
         "properties": {
+          "repeat_index": {
+            "type": "integer",
+            "title": "Repeat Index",
+            "default": 1
+          },
+          "repeat_count": {
+            "type": "integer",
+            "title": "Repeat Count",
+            "default": 1
+          },
           "dataset_key": {
             "type": "string",
             "title": "Dataset Key"
@@ -10483,6 +10690,16 @@
             "type": "string",
             "title": "Dataset"
           },
+          "repeat_index": {
+            "type": "integer",
+            "title": "Repeat Index",
+            "default": 1
+          },
+          "repeat_count": {
+            "type": "integer",
+            "title": "Repeat Count",
+            "default": 1
+          },
           "round": {
             "type": "integer",
             "title": "Round"
@@ -10509,6 +10726,16 @@
       },
       "JobEnvironmentView": {
         "properties": {
+          "repeat_index": {
+            "type": "integer",
+            "title": "Repeat Index",
+            "default": 1
+          },
+          "repeat_count": {
+            "type": "integer",
+            "title": "Repeat Count",
+            "default": 1
+          },
           "round": {
             "type": "integer",
             "title": "Round"
@@ -10703,6 +10930,16 @@
       },
       "LeaderboardEntry": {
         "properties": {
+          "repeat_index": {
+            "type": "integer",
+            "title": "Repeat Index",
+            "default": 1
+          },
+          "repeat_count": {
+            "type": "integer",
+            "title": "Repeat Count",
+            "default": 1
+          },
           "report_id": {
             "type": "string",
             "title": "Report Id"
@@ -11864,6 +12101,16 @@
       },
       "ReplayJob": {
         "properties": {
+          "repeat_index": {
+            "type": "integer",
+            "title": "Repeat Index",
+            "default": 1
+          },
+          "repeat_count": {
+            "type": "integer",
+            "title": "Repeat Count",
+            "default": 1
+          },
           "job_round": {
             "type": "integer",
             "title": "Job Round"
@@ -12889,6 +13136,16 @@
       },
       "TaskDatasetView": {
         "properties": {
+          "repeat_index": {
+            "type": "integer",
+            "title": "Repeat Index",
+            "default": 1
+          },
+          "repeat_count": {
+            "type": "integer",
+            "title": "Repeat Count",
+            "default": 1
+          },
           "state": {
             "type": "string",
             "title": "State"
@@ -12983,6 +13240,14 @@
       },
       "TaskInput": {
         "properties": {
+          "repeat_count": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Repeat Count",
+            "description": "完整测评次数",
+            "default": 1
+          },
           "concurrency": {
             "anyOf": [
               {
@@ -13203,6 +13468,14 @@
       },
       "TaskSelection": {
         "properties": {
+          "repeat_count": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Repeat Count",
+            "description": "完整测评次数",
+            "default": 1
+          },
           "concurrency": {
             "anyOf": [
               {

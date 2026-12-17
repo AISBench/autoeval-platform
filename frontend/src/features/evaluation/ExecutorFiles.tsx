@@ -1,3 +1,4 @@
+import { measurementLabel, type Measurement } from "../../shared/measurements";
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, FileCode2, Folder, RefreshCw, X } from "lucide-react";
 import { useJobRead } from "./useJobRead";
@@ -220,7 +221,7 @@ function LiveLog({ base, active }: { base: string; active: boolean }) {
 type OutputProps = {
   runId: string; currentRound?: number; active: boolean; logs: boolean; debug: boolean;
   onRetry?: (jobId: string) => void;
-  selection: string; select: (id: string) => void; datasets: string[]; legacy: boolean;
+  selection: string; select: (id: string) => void; datasets: Measurement[]; legacy: boolean;
 };
 
 export function ExecutorFiles({ runId, currentRound, active, logs, debug, onRetry, selection, select, datasets, legacy }: OutputProps) {
@@ -236,7 +237,7 @@ export function ExecutorFiles({ runId, currentRound, active, logs, debug, onRetr
     <div className="executor-files-toolbar">
       {!!attempts?.length && <label>执行作业 <select value={selected?.id || ""} onChange={e => select(e.target.value)}>
         {!selected && <option value="">第 {latest} 轮 · 暂无执行作业</option>}
-        {attempts.map(row => <option key={row.id} value={row.id}>第 {row.round} 轮 · {row.dataset} · {row.id.slice(0, 8)}</option>)}
+        {attempts.map(row => <option key={row.id} value={row.id}>第 {row.round} 轮 · {measurementLabel(row)} · {row.id.slice(0, 8)}</option>)}
       </select></label>}
       {!logs && onRetry && selected && <button type="button" onClick={() => onRetry(selected.id)}>按此作业重试</button>}
       <button className="executor-icon-button" aria-label="刷新作业列表" title="刷新作业列表" onClick={() => refresh(v => v + 1)}><RefreshCw size={16} /></button>

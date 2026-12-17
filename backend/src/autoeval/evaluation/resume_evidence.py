@@ -50,6 +50,7 @@ async def observe_archived_attempt(settings, record) -> AttemptObservation:
         not isinstance(body, dict)
         or body.get("schema_version") != "unified-case.v1"
         or body.get("dataset_key") != record.dataset_key
+        or body.get("repeat_index", 1) != (getattr(record, "repeat_index", 1) or 1)
         or body.get("sample_id") != record.sample_id
         or body.get("attempt_no") != record.attempt_no
         or body.get("status") != expected_status
@@ -88,6 +89,7 @@ async def verify_confirmed_reuse(session, settings, round_row):
         if any(
             record is None
             or record.dataset_key != row["dataset_key"]
+            or (getattr(record, "repeat_index", 1) or 1) != row.get("repeat_index", 1)
             or record.sample_id != row["sample_id"]
             for record in group
         ):

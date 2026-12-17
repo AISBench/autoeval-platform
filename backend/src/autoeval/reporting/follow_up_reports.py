@@ -4,6 +4,7 @@ import asyncio
 from types import SimpleNamespace
 
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
+from autoeval.evaluation.repetitions import repetition_fields, section_key
 from autoeval.reporting.task_reports import checksum, dataset_context, scored_summary
 
 
@@ -16,12 +17,13 @@ async def build_follow_up_report(settings, run_id, frozen, case_evidence, histor
         index = []
         for sample in task["samples"]:
             sample_id = sample["sample_id"]
-            records = case_evidence.get((dataset, sample_id), ())
+            records = case_evidence.get((section_key(task), sample_id), ())
             refs = []
             for record in records:
                 evidence = await asyncio.to_thread(read_manifest, settings, record)
                 if (
                     evidence.get("dataset_key") != dataset
+                    or evidence.get("repeat_index", 1) != task.get("repeat_index", 1)
                     or evidence.get("sample_id") != sample_id
                     or evidence.get("attempt_no") != record.attempt_no
                 ):
@@ -52,7 +54,9 @@ async def build_follow_up_report(settings, run_id, frozen, case_evidence, histor
         raw = canonical_manifest(combined)
         summary = scored_summary(raw, task, require_attempt_group=True)
         sha = checksum(combined)
-        key = f"reports/{run_id}/datasets/{sha}.json"
+        index_number = task.get("repeat_index", 1)
+        folder = "" if index_number == 1 else f"repeat-{index_number}/"
+        key = f"reports/{run_id}/datasets/{folder}{sha}.json"
         await asyncio.to_thread(write_manifest, settings, key, raw)
         await asyncio.to_thread(
             read_manifest, settings, SimpleNamespace(object_key=key, sha256=sha)
@@ -60,6 +64,7 @@ async def build_follow_up_report(settings, run_id, frozen, case_evidence, histor
         datasets.append(
             {
                 "dataset_key": dataset,
+                **repetition_fields(task),
                 "summary": summary,
                 "validity": summary["validity"],
                 "context": dataset_context(frozen, task),
@@ -70,10 +75,11 @@ async def build_follow_up_report(settings, run_id, frozen, case_evidence, histor
     complete = all(dataset["validity"] == "complete" for dataset in datasets)
     summary = {
         "accuracy": None,
-        "dataset_count": len(datasets),
+        "dataset_count": len({d["dataset_key"] for d in datasets}),
+        **({"job_count": len(datasets)} if any("repeat_index" in d for d in datasets) else {}),
         "scoring_status": "succeeded" if complete else "partial",
         "dataset_results": [
-            {"dataset_key": dataset["dataset_key"], "summary": dataset["summary"]}
+            {"dataset_key": dataset["dataset_key"], **repetition_fields(dataset), "summary": dataset["summary"]}
             for dataset in datasets
         ],
     }
