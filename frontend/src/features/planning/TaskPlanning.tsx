@@ -94,16 +94,15 @@ function configFailure(error: unknown) {
   return error instanceof Error ? error.message : "配置生成失败，请重试。";
 }
 
-function eligibleManifests(options: Options, dataset: string, allowed: unknown) {
-  // Equal content can have different IDs in different execution profiles.
-  const seen = new Set<string>();
-  return options.manifests.filter(m => {
-    if (m.dataset !== dataset || (Array.isArray(allowed) && !allowed.includes(m.id))) return false;
+function eligibleManifests(options: Options, dataset: string, allowed: unknown, preferred?: string) {
+  // Preserve the selected ID only if this execution profile still allows it.
+  const unique = new Map<string, Options["manifests"][number]>();
+  for (const m of options.manifests) {
+    if (m.dataset !== dataset || (Array.isArray(allowed) && !allowed.includes(m.id))) continue;
     const key = m.scope + ":" + (m.sha256 || m.id);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+    if (!unique.has(key) || m.id === preferred) unique.set(key, m);
+  }
+  return [...unique.values()];
 }
 
 function DatasetSelect({ label, value, disabled, placeholder, options, snapshots, onChange }: {
@@ -414,7 +413,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     const row = selection[dataset];
     if (!resource || !row?.compilation || !row.manifest || pendingDatasets.includes(dataset)) return false;
     const config = options.compilations.find(c => c.id === row.compilation && c.target_id === target && c.dataset === dataset && c.input_ready);
-    return !!config && eligibleManifests(options, dataset, config.runtime_config?.manifest_ids).some(m => m.id === row.manifest);
+    return !!config && eligibleManifests(options, dataset, config.runtime_config?.manifest_ids, row.manifest).some(m => m.id === row.manifest);
   };
   const incomplete = enabled.some(d => !configured(d));
   const autoFillDataset = (dataset: string, active: boolean) => {
@@ -479,7 +478,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
             const previous = current[dataset] ?? blankChoice();
             const row = rows.find(item => item.dataset === dataset);
             const config = fresh.compilations.find(c => c.id === row?.compilation_id && c.input_ready && c.dataset === dataset && c.target_id === target);
-            const eligible = eligibleManifests(fresh, dataset, row?.manifest_ids ?? config?.runtime_config?.manifest_ids);
+            const eligible = eligibleManifests(fresh, dataset, row?.manifest_ids ?? config?.runtime_config?.manifest_ids, previous.requestedManifest);
             next[dataset] = {
               requestedStandard: previous.requestedStandard,
               requestedManifest: previous.requestedManifest,
@@ -662,7 +661,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       const active = enabled.includes(d);
       const chosenConfig = options.compilations.find(c => c.id === selection[d]?.compilation);
       const allowedManifests = chosenConfig?.runtime_config?.manifest_ids;
-      const availableManifests = eligibleManifests(options, d, allowedManifests);
+      const availableManifests = eligibleManifests(options, d, allowedManifests, selection[d]?.manifest);
       const check = preflight?.result?.dataset_checks?.find(row => row.dataset === d);
       const planned = preview.find(row => row.dataset === d);
       const assigned = resources.rows.find(r => r.id === (check || planned)?.assigned_resource_id);
@@ -708,7 +707,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
                 } }));
                 return;
               }
-              const manifests = eligibleManifests(options, d, snapshot.runtime_config?.manifest_ids);
+              const manifests = eligibleManifests(options, d, snapshot.runtime_config?.manifest_ids, row?.requestedManifest);
               const bound = snapshot.runtime_config?.resource_ids;
               if (!manualNodeSelection.current && !resource && Array.isArray(bound)) {
                 const ids = resources.rows.filter(r => bound.includes(r.id)).map(r => r.id);

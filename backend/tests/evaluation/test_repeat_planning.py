@@ -122,3 +122,43 @@ def test_accuracy_checks_actual_file_and_selected_range(tmp_path, monkeypatch, d
     assert inspect_dataset(task, networks=None, validated={dataset})["blocking_reasons"] == [
         "dataset_mount_content_mismatch"
     ]
+
+
+def test_planner_library_keeps_repeated_samples_separate(tmp_path):
+    from autoeval_planner.library.db import Library
+
+    from autoeval.planning.planning_engine import import_history
+
+    observation = {
+        "run_id": "a5f7a5a1-16ed-42f6-843a-f67180e2a147",
+        "dataset": "GPQA",
+        "sample_id": "same",
+        "attempt": 1,
+        "state": "succeeded",
+        "metadata": {"input_tokens": 100, "output_tokens": 20},
+        "finished_at": "2026-12-16T00:00:00Z",
+    }
+    with Library(tmp_path / "history.sqlite3") as library:
+        import_history(library, [observation, {**observation, "repeat_index": 2}])
+        assert library.count_cases("GPQA") == 2
+
+
+def test_budget_requires_explicit_repeat_authorization():
+    from autoeval.billing.transport import authorized_scope
+    from autoeval.evaluation.repetitions import expand_tasks
+
+    task = inputs()["tasks"][0]
+    task.update(concurrency=24, subset_scope="full", repeat_count=3)
+    tasks = list(expand_tasks([task]))
+    snapshot = {"execution_origin": "real", "inputs": {"tasks": tasks}}
+    single = {"expected_scope": {"GPQA": 2}}
+    grant = {**single, "expected_repeat_counts": {"GPQA": 3}}
+    assert authorized_scope({"expected_scope": {"GPQA": 6}}, snapshot)
+    assert authorized_scope(grant, snapshot)
+    assert not authorized_scope(single, snapshot)
+    for invalid in (None, {}, {"GPQA": 2}, {"GPQA": True}, {"GPQA": 3, "other": 1}):
+        assert not authorized_scope({**single, "expected_repeat_counts": invalid}, snapshot)
+    tasks[0]["samples"].append(tasks[1]["samples"].pop())
+    assert not authorized_scope(grant, snapshot)
+    snapshot["inputs"]["tasks"] = tasks[2:]
+    assert authorized_scope(single, snapshot)

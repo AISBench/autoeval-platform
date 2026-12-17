@@ -137,14 +137,21 @@ def test_configure_all_and_regenerate_without_reselection(browser_page, theme):
                     # These ranges appear only after compilation and must be read on refresh.
                     for scope in ("full", "lite"):
                         manifests.append({"id": scope + name, "dataset": name,
-                                          "scope": scope, "sample_count": 10 if scope == "full" else 2})
+                                          "scope": scope, "sha256": scope + name,
+                                          "sample_count": 10 if scope == "full" else 2})
+                    if name == "GPQA":
+                        manifests.append({**manifests[-1], "id": "other-lite"})
+                if len(batches) == 2 and name == "GPQA":
+                    manifests.reverse()
                 if len(batches) == 2 and name == "DeepSWE":
                     data.append({"dataset": name, "blocking_reasons": ["task_path_missing"]})
                     continue
                 cid = f"compiled-{len(batches)}-{name}"
                 allowed = ["full" + name, "lite" + name]
-                if len(batches) == 4 and name == "GPQA":
-                    allowed = ["full" + name]
+                if name == "GPQA":
+                    allowed.append("other-lite")
+                    if len(batches) == 4:
+                        allowed.remove("liteGPQA")
                 snapshots.append({**old, "id": cid, "display_name": cid,
                                   "runtime_config": {"execution": "docker", "resource_ids": ["node"],
                                                      "manifest_ids": allowed}})

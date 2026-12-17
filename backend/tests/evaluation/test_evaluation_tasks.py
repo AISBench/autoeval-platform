@@ -455,6 +455,12 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                 assert {row["container_id"] for row in environments} == {"1" * 12, "2" * 12}
                 assert {row["state"] for row in environments} == {"cleanup_pending"}
 
+                rounds = (await c.get(f"/api/autoeval/v1/evaluation-tasks/{rid}/rounds")).json()
+                initial = rounds["data"]["rounds"][0]
+                assert initial["outcome"] is None
+                assert initial["job_environments"]
+                assert all("repeat_index" not in job for job in initial["job_environments"])
+
                 repeated = submission(("GPQA",))
                 repeated.update(target_id=target_id, resource_id=resource_id, dataset_concurrency=2)
                 repeated["tasks"][0]["repeat_count"] = 3

@@ -60,3 +60,12 @@ def test_preflight_and_job_create_with_writable_runner_directories(probe, writab
     assert "os.chdir('/benchmark')" in check[-1] and "NamedTemporaryFile(dir='tmp'" in check[-1]
     compile(check[-1], "<scratch-check>", "exec")
     assert len(commands) == (8 if writable else 7)
+
+
+def test_account_preflight_identifies_host_dependency():
+    adapter = object.__new__(IsolatedPlanningContainer)
+    adapter.image_id = "sha256:" + "a" * 64
+    adapter.control = Mock()
+    adapter.control.command.side_effect = RuntimeError("missing executable")
+    with pytest.raises(NodeEnvironmentUnavailable, match="SSH.* /usr/bin/python3"):
+        adapter._account_mounts(None, "2731:4082", [])

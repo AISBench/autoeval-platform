@@ -744,7 +744,7 @@ else:
                          self.image_id, identity], timeout=45,
             ).decode().strip()
         except RuntimeError as exc:
-            raise NodeEnvironmentUnavailable("执行容器无法准备 UID/GID 映射") from exc
+            raise NodeEnvironmentUnavailable("执行容器无法准备 UID/GID 映射，请检查 SSH 节点的 /usr/bin/python3 和 Docker 权限") from exc
         args = []
         for target in targets:
             source = f"{accounts}/{PurePosixPath(target).name}"
@@ -877,7 +877,7 @@ else:
                             "import grp, os, pwd; pwd.getpwuid(os.getuid()); grp.getgrgid(os.getgid())",
                         ])
                     except RuntimeError as exc:
-                        raise NodeEnvironmentUnavailable("执行容器无法解析运行账号的 UID/GID") from exc
+                        raise NodeEnvironmentUnavailable("执行容器无法解析运行账号的 UID/GID，请检查镜像内的 python3、passwd 和 group") from exc
                     # Use the default container UID for both preflight and actual jobs.
                     try:
                         self.control.command(client, [

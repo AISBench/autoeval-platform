@@ -757,8 +757,9 @@ async def task_rounds(run_id: uuid.UUID, request: Request):
         )
         _, jobs = await load_execution_jobs(session, run_id)
         for item in data:
-            if item["number"] in outcomes:
-                item["outcome"] = outcomes[item["number"]]
+            # Legacy clients expect an explicit null even when repeat fields are omitted.
+            item["outcome"] = outcomes.get(item["number"])
+            if item["outcome"] is not None:
                 item["state"] = item["outcome"]["state"]
             item["job_environments"] = [job for job in jobs if job["round"] == item["number"]]
     return envelope({"rounds": data}, request)
