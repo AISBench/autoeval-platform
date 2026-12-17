@@ -23,6 +23,10 @@ from autoeval.resources.deployment_execution import (
 from autoeval.resources.deployment_execution import (
     test_download_connectivity as probe_download_connectivity,
 )
+from autoeval.resources.runtime_deployments import (
+    load_release_index,
+    release_store,
+)
 
 HEX_A = "a" * 64
 HEX_B = "b" * 64
@@ -877,6 +881,10 @@ class _RangeClient(_ObjectClient):
 class _Settings:
     s3_endpoint = "http://127.0.0.1:9000"
     s3_bucket = "autoeval-evidence"
+    release_s3_endpoint = None
+    release_s3_bucket = None
+    release_s3_access_key = None
+    release_s3_secret_key = None
 
     class _Secret:
         def get_secret_value(self):
@@ -1055,3 +1063,88 @@ def test_ordered_components_runtime_first_then_host_asset():
         "mini-swe-agent",
         "gpqa",
     ]
+
+
+class _OverrideSettings(_Settings):
+    release_s3_endpoint = "https://obs.example"
+    release_s3_bucket = "aisbench"
+
+    class _ObsSecret:
+        def __init__(self, value):
+            self.value = value
+
+        def get_secret_value(self):
+            return self.value
+
+    release_s3_access_key = _ObsSecret("obs-ak")
+    release_s3_secret_key = _ObsSecret("obs-sk")
+
+
+def test_release_store_falls_back_to_evidence_storage(tmp_path):
+    store = release_store(_Settings(tmp_path))
+    assert store == {
+        "endpoint": "http://127.0.0.1:9000",
+        "bucket": "autoeval-evidence",
+        "access_key": "test",
+        "secret_key": "test",
+    }
+
+
+def test_release_store_uses_dedicated_release_bucket(tmp_path):
+    store = release_store(_OverrideSettings(tmp_path))
+    assert store == {
+        "endpoint": "https://obs.example",
+        "bucket": "aisbench",
+        "access_key": "obs-ak",
+        "secret_key": "obs-sk",
+    }
+
+
+def test_load_release_index_reads_dedicated_release_bucket(tmp_path, monkeypatch):
+    import io
+
+    import boto3
+
+    captured = {}
+
+    class _Client:
+        def get_object(self, **kwargs):
+            captured.update(kwargs)
+            return {"Body": io.BytesIO(b'{"releases": [], "schema_version": 1}')}
+
+    def fake_client(service, **kwargs):
+        captured["service"] = service
+        captured["client_kwargs"] = kwargs
+        return _Client()
+
+    monkeypatch.setattr(boto3, "client", fake_client)
+    index = load_release_index(_OverrideSettings(tmp_path))
+    assert index == {"releases": [], "schema_version": 1}
+    assert captured["Bucket"] == "aisbench"
+    assert captured["Key"] == "images/autoeval_benchmark_runtimes/index.json"
+    assert captured["client_kwargs"]["endpoint_url"] == "https://obs.example"
+    assert captured["client_kwargs"]["aws_access_key_id"] == "obs-ak"
+
+
+def test_s3_source_downloads_from_dedicated_release_bucket(tmp_path, monkeypatch):
+    import boto3
+
+    payload = b"obs-release-object"
+    sha = hashlib.sha256(payload).hexdigest()
+    captured = {}
+
+    def fake_client(service, **kwargs):
+        captured["client_kwargs"] = kwargs
+        return _ObjectClient(payload)
+
+    monkeypatch.setattr(boto3, "client", fake_client)
+    source = S3ReleaseSource(_OverrideSettings(tmp_path), proxies={})
+    result = source.fetch(
+        key_prefix="images/autoeval_benchmark_runtimes/pier/pier_agent/0.3.1-dsh3/x86_64",
+        object_name="image.docker.tar.zst",
+        sha256=sha,
+        size=len(payload),
+    )
+    assert result.path.read_bytes() == payload
+    assert captured["client_kwargs"]["endpoint_url"] == "https://obs.example"
+    assert captured["client_kwargs"]["aws_access_key_id"] == "obs-ak"
