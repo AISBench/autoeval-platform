@@ -854,7 +854,7 @@ def test_s3_source_downloads_from_dedicated_release_bucket(tmp_path, monkeypatch
     monkeypatch.setattr(boto3, "client", fake_client)
     source = S3ReleaseSource(_OverrideSettings(tmp_path), proxies={})
     result = source.fetch(
-        key_prefix="images/autoeval_benchmark_runtimes/pier/pier_agent/0.3.1-dsh3/x86_64",
+        key_prefix="images/autoeval_benchmark_runtimes/pier/pier_agent/0.3.1-ds41-patch/x86_64",
         object_name="image.docker.tar.zst",
         sha256=sha,
         size=len(payload),
