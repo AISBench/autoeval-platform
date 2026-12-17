@@ -478,3 +478,37 @@ def test_automation_sampling_preserves_guarded_request_and_rejects_conflicts(mon
     with pytest.raises(planning_runtime.AutomationSamplingMismatch):
         planning_runtime.prepare_automation_sampling(params)
     assert args["max_tokens"] == 101
+
+
+@pytest.mark.parametrize("mounted", [True, False])
+async def test_legacy_preflight_reports_the_selected_binding_and_mounts(monkeypatch, mounted):
+    mounts = [{"source": "/host/data", "target": "/datasets/gpqa"}] if mounted else []
+    template = {"family": "aisbench", "image_id": "sha256:" + "a" * 64, "readonly_mounts": mounts}
+    item = {
+        "assigned_resource_id": "mounted" if mounted else "bare",
+        "execution_template": template,
+        "task_id": "gpqa",
+        "dataset": "GPQA",
+        "compilation": {"config": {"subcommand": "llm_accuracy"}},
+    }
+    reasons = [] if mounted else ["dataset_mount_content_mismatch"]
+    adapter = AsyncMock()
+    adapter.ensure.return_value = "container"
+    adapter.preflight.return_value = {
+        "execution_ready": mounted,
+        "dataset_checks": [{"dataset": "GPQA", "blocking_reasons": reasons}],
+    }
+    adapter.remove.return_value = True
+    monkeypatch.setattr(planning_worker, "execution_template", lambda *_: template)
+    monkeypatch.setattr(planning_worker, "isolated_transport", AsyncMock(return_value=adapter))
+    result = await planning_worker.preflight_isolated_task(
+        MagicMock(), SimpleNamespace(), uuid4(), item, {}, AsyncMock()
+    )
+    (check,) = result["dataset_checks"]
+    assert check["assigned_resource_id"] == item["assigned_resource_id"]
+    assert check["image_id"] == template["image_id"]
+    assert check["execution_mode"] == "llm_accuracy"
+    assert check["readonly_mounts"] == mounts
+    assert check["blocking_reasons"] == reasons
+    assert result["execution_ready"] is mounted
+    adapter.remove.assert_awaited_once()

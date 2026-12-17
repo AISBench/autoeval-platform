@@ -325,4 +325,6 @@ DeepSWE 全量预检，结果为 `execution_ready=true` 和空阻塞列表。已
 
 - 启用预算控制的部署先核对[累计样本数与每份授权](../billing/model-billing.md#重复测评的预算授权)。已有正式报告的原生成绩恢复仅支持以首轮报告追加版本，自动化脚本须传入 `--expected-report-sha256` 并核对[恢复条件](../reporting/task-report-recovery.md)。
 - 按每种 SSH 节点和固定镜像组合做资源预检。节点需有 `/usr/bin/python3` 和 Docker 权限。AISBench 镜像需提供 python3，支持只读账号映射和私有 0700 的 `/benchmark/tmp` 临时盘，不能依赖该目录的预置内容。失败时回退到通过预检的固定镜像与执行模板，保留账号隔离。
-- GPQA、MMMU-Pro 即使未声明独立数据挂载也检查实际数据文件。遇到 `dataset_mount_content_mismatch` 时核对镜像内的 `datasets_dir` 与清单。多绑定节点先匹配工具 revision，再优先匹配数据集挂载。升级前后对同一输入比对 `assigned_resource_id`、`readonly_mounts` 和镜像身份，确认后再提交。
+- GPQA、MMMU-Pro 即使未声明独立数据挂载也检查实际数据文件。遇到 `dataset_mount_content_mismatch` 时核对镜像内的 `datasets_dir` 与清单。
+- 旧模板和共享镜像的新预检结果都包含实际选择的资源、镜像和只读挂载。只读挂载为空时，数据必须由镜像提供。若当前候选不含带数据的绑定，请先核对配置允许的资源范围，再选择对应绑定重新预检。平台不会自行扩大资源范围。
+- 多绑定节点先匹配工具 revision，再优先匹配数据集挂载。升级前后对同一输入比对 `assigned_resource_id`、`readonly_mounts` 和镜像身份，确认后再提交。详见[存量镜像与多绑定预检记录](../acceptance/aisbench-mounts-2026-12-17.md)。
