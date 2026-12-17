@@ -17,6 +17,7 @@ from autoeval.infrastructure.config import get_settings
 from autoeval.infrastructure.db import create_database
 from autoeval.reporting.langfuse_integration import TraceImport, import_configured, intent
 from autoeval.reporting.models import CaseExecutionRecord
+from autoeval.reporting.recover_results import automation_task
 
 FILES = {"result.json", "verifier/reward.json", "agent/trajectory.json"}
 
@@ -115,6 +116,8 @@ async def recover(args):
                 from autoeval.resources.targets import TargetBinding
 
                 snapshot = await db.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
+                task = automation_task(snapshot.canonical_body, args.repeat_index)
+                repeat_index = task.get("repeat_index", 1)
                 target = await db.get(
                     TargetBinding, uuid.UUID(snapshot.canonical_body["target_id"])
                 )
@@ -128,6 +131,7 @@ async def recover(args):
                         .where(
                             TraceImport.run_id == run_id,
                             CaseExecutionRecord.dataset_key == "AutomationBench",
+                            CaseExecutionRecord.repeat_index == repeat_index,
                         )
                     )
                 ).all()
@@ -136,6 +140,7 @@ async def recover(args):
                         select(ResultArchiveRevision).where(
                             ResultArchiveRevision.run_id == run_id,
                             ResultArchiveRevision.dataset_key == "AutomationBench",
+                            ResultArchiveRevision.repeat_index == repeat_index,
                         )
                     )
                 ).all()
@@ -300,6 +305,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_id")
     parser.add_argument("archive")
+    parser.add_argument("--repeat-index", type=int, choices=range(1, 11))
     parser.add_argument("--batch-size", type=int, choices=range(1, 17), default=8)
     parser.add_argument("--batch-timeout", type=int, default=300)
     parser.add_argument("--dry-run", action="store_true")

@@ -8,7 +8,13 @@
 
 恢复要求终态任务、样本身份 / trial 名称 / 结束时间一致，两份原生 accuracy 一致且无执行异常。拒绝缺失、额外 trial、来源哈希不一致、修改原执行事实。Harbor 未知 token 保持 null。
 
-报告发布显式选择修订 UUID，不自动取“最近一条”。同内容重复恢复 / 发布幂等。已有不同内容的正式报告时拒绝覆盖，不能用此命令替换已发布成绩；本次 a1452c45 尚无正式报告，可以首次生成恢复报告。原有 planned-report 失败摘要继续保留。
+报告发布显式选择修订 UUID，同内容重复发布幂等。已发布报告保持不可变。对已有首轮报告追加恢复版本时，必须提供当前报告的 SHA-256。平台保留原报告及其他测评的归档，只更新所选测评的证据与得分。已进入后续执行轮次的报告不能用首轮原始产物恢复。
+
+## Badcase 对比与导出
+
+从任务进入时默认读取当前报告。从报告详情进入时，对比、详情、审批和导出使用页面对应的报告 ID。`badcase-comparison` 和 `badcase-case` 的查询参数、`badcase-export` 的请求体均支持可选的 `report_id`，报告必须属于该任务。
+
+同一份已审批报告中的各次同条件测评分别计入样本历史。报告数按报告 ID 去重。重复测评的历史证据目录为 `history/<报告 ID>-repeat-<测评序号>/`，单次测评沿用原路径。
 
 ## 本地部署与恢复入口
 
@@ -25,6 +31,12 @@ uv run alembic upgrade head
 
 ```text
 python -m autoeval.reporting.recover_results RUN_UUID /protected/native-score-files.json --reason "原始评分证据因内联额度丢失，从同次 Harbor 产物恢复"
+```
+
+AutomationBench 在同一任务内测评多次时，原生成绩恢复和 `autoeval.reporting.trace_recovery` 都需要传入 `--repeat-index`。序号从 1 开始，单次测评可省略。以下命令为第 2 次测评追加恢复版本，使用当前首轮报告的哈希校验来源。
+
+```powershell
+python -m autoeval.reporting.recover_results RUN_UUID /protected/second-trial.json --repeat-index 2 --expected-report-sha256 CURRENT_REPORT_SHA256 --reason "恢复第 2 次测评的原生证据"
 ```
 
 命令不启动执行器、不调用模型、不更新任务终态；从原始 raw_result 对象核对输入，先追加 AutomationBench 修订，再为任务所有数据集生成一份报告。事务失败时回滚数据库；已上传的内容寻址对象不会引用为有效报告，后续重试可复用。

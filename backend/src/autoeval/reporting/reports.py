@@ -2,6 +2,7 @@
 
 import asyncio
 import uuid
+from collections import Counter
 from contextlib import closing
 from datetime import UTC, datetime
 from functools import partial
@@ -18,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from autoeval.analysis import ReportAnalysis, analysis_status_for
 from autoeval.catalog.benchmarks import compare_baseline
+from autoeval.catalog.dataset_identity import report_dataset
 from autoeval.catalog.datasets import read_manifest, storage
 from autoeval.catalog.models import BenchmarkBaseline
 from autoeval.evaluation.models import EvaluationReport
@@ -61,6 +63,7 @@ class ReportView(BaseModel):
     remote_model: Any
     config_version_id: Any = None
     manifest_id: Any = None
+    custom_configurations: list[dict] = Field(default_factory=list)
     nomination_conditions: dict
     execution_origin: str
     gate_status: str
@@ -484,6 +487,12 @@ async def evidence(report_id: uuid.UUID, request: Request):
     return {"data": data, "request_id": request.state.request_id}
 
 
+def grouped_dataset_names(labels):
+    return ", ".join(
+        name if count == 1 else f"{name} × {count}" for name, count in Counter(labels).items()
+    )
+
+
 def archived_dataset_label(summary, snapshot, fallback):
     labels = [d.get("dataset_key") for d in summary.get("dataset_results") or []]
     if not labels or not all(labels):
@@ -493,7 +502,7 @@ def archived_dataset_label(summary, snapshot, fallback):
         tasks = (snapshot.get("inputs") or {}).get("tasks") or []
         labels = [task.get("dataset") for task in tasks]
     if labels and all(isinstance(label, str) and label for label in labels):
-        return ", ".join(labels)
+        return grouped_dataset_names(labels)
     return snapshot.get("dataset_key") or fallback
 
 
@@ -501,7 +510,7 @@ def attach_datasets(data, body, baselines, *, summary_only=False):
     if body is None or body.get("schema_version") != "task-report.v2":
         return
 
-    data["dataset_key"] = ", ".join(d["dataset_key"] for d in body["datasets"])
+    data["dataset_key"] = grouped_dataset_names(d["dataset_key"] for d in body["datasets"])
     if summary_only:
         return
 
@@ -510,6 +519,12 @@ def attach_datasets(data, body, baselines, *, summary_only=False):
             **d,
             "evidence_status": "verified" if d["archive"] else "missing",
             "baseline_comparison": compare_baseline(d["summary"], d["context"], baselines),
+            "nomination_dataset": report_dataset(d["context"]),
+            "nomination_conditions": {
+                **d["context"]["parameters"],
+                "manifest_sha256": d["context"]["manifest_sha256"],
+                "tool_revision": d["context"]["tool"]["revision"],
+            },
         }
         for d in body["datasets"]
     ]

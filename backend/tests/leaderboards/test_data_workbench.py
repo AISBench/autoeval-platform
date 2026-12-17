@@ -163,3 +163,69 @@ def test_best_score_preserves_models_zero_and_newest_ties():
     ]
     assert [r["id"] for r in best_per_model(rows, "lower_is_better")] == ["new-low", "other-model"]
     assert len(rows) == 4
+
+
+@pytest.mark.parametrize("scope", ["Lite", "full"])
+@pytest.mark.parametrize("repeat_index", [None, 1, 2])
+async def test_report_scope_and_score_remain_valid(monkeypatch, scope, repeat_index):
+    identifier = uuid.uuid4()
+    frozen = {
+        "remote_model": "model",
+        "manifest_sha256": "b" * 64,
+        "tool": {"revision": "fixed"},
+        "parameters": {"scope": scope},
+    }
+    entry = EntryInput.model_validate(
+        {
+            **payload(),
+            "source_type": "report",
+            "report_id": str(identifier),
+            "source_key": "report-" + str(identifier),
+            "source_name": "AutoEval",
+            "source_version": str(identifier),
+            "model_name": "model",
+            "dataset": "GPQA",
+            "scope": scope.lower(),
+            "conditions": {"manifest_sha256": "b" * 64, "tool_revision": "fixed", "scope": scope},
+        }
+    )
+    report = SimpleNamespace(
+        id=identifier,
+        run_id=uuid.uuid4(),
+        validity="complete",
+        execution_origin="real",
+        summary={"accuracy": 75},
+        sha256="a" * 64,
+    )
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=None)))
+    session = SimpleNamespace(
+        get=AsyncMock(
+            side_effect=[report, SimpleNamespace(trigger_scope="local-operator:evaluation")]
+        ),
+        scalar=AsyncMock(return_value=SimpleNamespace(canonical_body=frozen)),
+    )
+    body = {"schema_version": "gpqa-report.v1"}
+    if repeat_index:
+        body = {
+            "schema_version": "task-report.v2",
+            "datasets": [
+                {"repeat_index": i, "repeat_count": 2, "context": frozen, "validity": "complete",
+                 "summary": {"accuracy": value}}
+                for i, value in enumerate([0, 75], 1)
+            ],
+        }
+        entry = EntryInput.model_validate({
+            **entry.model_dump(),
+            "source_key": f"report-{identifier}:GPQA:{repeat_index}",
+            "repeat_index": repeat_index, "value": 0 if repeat_index == 1 else 75,
+        })
+    monkeypatch.setattr(
+        "autoeval.reporting.data_workbench.verified_report_body",
+        AsyncMock(return_value=("verified", body)),
+    )
+    assert await validate_report(request, session, entry) == frozen
+    if repeat_index:
+        session.get.side_effect = [report, SimpleNamespace(trigger_scope="local-operator:evaluation")]
+        with pytest.raises(HTTPException) as error:
+            await validate_report(request, session, entry.model_copy(update={"repeat_index": 3 - repeat_index}))
+        assert error.value.status_code == 422

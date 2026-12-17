@@ -25,6 +25,7 @@ class AttemptInput(BaseModel):
     run_id: uuid.UUID
     dataset_key: str = Field(min_length=1, max_length=128)
     sample_id: str = Field(min_length=1, max_length=256)
+    repeat_index: int = Field(default=1, ge=1, le=10, strict=True)
     attempt_no: int = Field(ge=1)
     operation_key: str = Field(min_length=1, max_length=256)
 
@@ -70,8 +71,9 @@ async def begin_attempt(sessions, body: AttemptInput):
             )
         )
         if old:
-            if (old.dataset_key, old.sample_id, old.attempt_no) != (
+            if (old.dataset_key, old.repeat_index, old.sample_id, old.attempt_no) != (
                 body.dataset_key,
+                body.repeat_index,
                 body.sample_id,
                 body.attempt_no,
             ):
@@ -81,6 +83,7 @@ async def begin_attempt(sessions, body: AttemptInput):
             select(CaseExecutionRecord.id).where(
                 CaseExecutionRecord.run_id == body.run_id,
                 CaseExecutionRecord.dataset_key == body.dataset_key,
+                CaseExecutionRecord.repeat_index == body.repeat_index,
                 CaseExecutionRecord.sample_id == body.sample_id,
                 CaseExecutionRecord.attempt_no == body.attempt_no,
             )
@@ -120,9 +123,15 @@ async def finish_attempt(sessions, settings, identifier: uuid.UUID, evidence: At
         row.state, row.error_code = evidence.state, evidence.error_code
         row.finished_at = datetime.now(UTC)
         row.object_key, row.sha256 = key, digest
+        from autoeval_runtime.answer_quality import reply
+
+        row.tool_metadata = {**(row.tool_metadata or {}), "quality_replies": [
+            reply(evidence.model_dump(), evidence.state == "succeeded")
+        ]}
 
 
 class CaseExecutionItem(BaseModel):
+    repeat_index: int = 1
     metadata_provenance: dict | None = None
     trace_status: str
     trace_id: str | None
@@ -145,11 +154,49 @@ class CaseExecutionItem(BaseModel):
 router = APIRouter(prefix="/api/autoeval/v1", tags=["case execution history"])
 
 
+async def attempt_items(session, request, run_id, rows, evidence_version):
+    from autoeval.reporting.langfuse_integration import TraceImport, trace_view
+
+    imports = (
+        await session.scalars(
+            select(TraceImport).where(TraceImport.attempt_id.in_([r.id for r in rows]))
+        )
+    ).all()
+    trace_rows = {r.attempt_id: r for r in imports}
+    from autoeval.reporting.case_metrics import current_metrics
+
+    metrics = (
+        await current_metrics(session, request.app.state.settings, run_id, rows)
+        if evidence_version == "current"
+        else {r.id: (r.tool_metadata, None) for r in rows}
+    )
+    return [
+        {
+            **trace_view(trace_rows.get(r.id), request.app.state.settings),
+            "id": str(r.id),
+            "dataset_key": r.dataset_key,
+            "repeat_index": r.repeat_index,
+            "sample_id": r.sample_id,
+            "attempt_no": r.attempt_no,
+            "state": r.state,
+            "error_code": r.error_code,
+            "evidence_sha256": r.sha256,
+            "evidence_available": r.sha256 is not None,
+            "created_at": r.created_at.isoformat(),
+            "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+            "tool_metadata": metrics[r.id][0],
+            "metadata_provenance": metrics[r.id][1],
+        }
+        for r in rows
+    ]
+
+
 @router.get("/runs/{run_id}/case-executions", response_model=TotalPageEnvelope[CaseExecutionItem])
 async def history(
     run_id: uuid.UUID,
     request: Request,
     dataset_key: str | None = None,
+    repeat_index: int | None = None,
     sample_id: str | None = None,
     state: Literal["started", "succeeded", "failed", "current_errors"] | None = None,
     prioritize_retries: bool = False,
@@ -166,6 +213,8 @@ async def history(
             filters = [CaseExecutionRecord.run_id == run_id]
             if dataset_key is not None:
                 filters.append(CaseExecutionRecord.dataset_key == dataset_key)
+            if repeat_index is not None:
+                filters.append(CaseExecutionRecord.repeat_index == repeat_index)
             if sample_id is not None:
                 filters.append(CaseExecutionRecord.sample_id == sample_id)
             if state == "current_errors":
@@ -205,40 +254,8 @@ async def history(
                     .limit(limit + 1)
                 )
             ).all()
-            from autoeval.reporting.langfuse_integration import TraceImport, trace_view
-
-            imports = (
-                await session.scalars(
-                    select(TraceImport).where(TraceImport.attempt_id.in_([r.id for r in rows]))
-                )
-            ).all()
-            trace_rows = {r.attempt_id: r for r in imports}
-            from autoeval.reporting.case_metrics import current_metrics
-
-            metrics = (
-                await current_metrics(session, request.app.state.settings, run_id, rows[:limit])
-                if evidence_version == "current"
-                else {r.id: (r.tool_metadata, None) for r in rows[:limit]}
-            )
             return {
-                "data": [
-                    {
-                        **trace_view(trace_rows.get(r.id), request.app.state.settings),
-                        "id": str(r.id),
-                        "dataset_key": r.dataset_key,
-                        "sample_id": r.sample_id,
-                        "attempt_no": r.attempt_no,
-                        "state": r.state,
-                        "error_code": r.error_code,
-                        "evidence_sha256": r.sha256,
-                        "evidence_available": r.sha256 is not None,
-                        "created_at": r.created_at.isoformat(),
-                        "finished_at": r.finished_at.isoformat() if r.finished_at else None,
-                        "tool_metadata": metrics[r.id][0],
-                        "metadata_provenance": metrics[r.id][1],
-                    }
-                    for r in rows[:limit]
-                ],
+                "data": await attempt_items(session, request, run_id, rows[:limit], evidence_version),
                 "next_offset": offset + limit if len(rows) > limit else None,
                 "total": total or 0,
                 "request_id": request.state.request_id,
@@ -300,6 +317,7 @@ async def result_revisions(run_id: uuid.UUID, request: Request):
                 {
                     "id": str(r.id),
                     "dataset_key": r.dataset_key,
+                    "repeat_index": r.repeat_index,
                     "sha256": r.sha256,
                     "created_at": r.created_at.isoformat(),
                     "provenance": r.provenance,
@@ -321,6 +339,7 @@ async def recovered_cases(
     state: str | None = None,
     prioritize_retries: bool = False,
     dataset_key: str | None = None,
+    repeat_index: int | None = None,
 ):
     from autoeval.evaluation.models import ResultArchiveRevision
     from autoeval.reporting.models import UnifiedCollection
@@ -348,6 +367,7 @@ async def recovered_cases(
             c
             for c in cases
             if (not sample_id or c["sample_id"] == sample_id)
+            and (repeat_index is None or getattr(row, "repeat_index", 1) == repeat_index)
             and (not dataset_key or c["dataset_key"] == dataset_key)
             and (not state or ("succeeded" if c["status"] == "success" else "failed") == state)
         ]
@@ -361,6 +381,7 @@ async def recovered_cases(
                 select(CaseExecutionRecord).where(
                     CaseExecutionRecord.run_id == run_id,
                     CaseExecutionRecord.dataset_key == row.dataset_key,
+                    CaseExecutionRecord.repeat_index == getattr(row, "repeat_index", 1),
                     CaseExecutionRecord.sample_id.in_([c["sample_id"] for c in page_cases]),
                 )
             )
@@ -383,6 +404,7 @@ async def recovered_cases(
                 {
                     "id": c["sample_id"] + ":" + str(c["attempt_no"]),
                     "dataset_key": c["dataset_key"],
+                    "repeat_index": getattr(row, "repeat_index", 1),
                     "sample_id": c["sample_id"],
                     "attempt_no": c["attempt_no"],
                     "state": "succeeded" if c["status"] == "success" else "failed",

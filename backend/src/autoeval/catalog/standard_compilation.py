@@ -335,6 +335,18 @@ def leaves(value, prefix=""):
     return result
 
 
+def compilation_fields(compiled):
+    """Locks may refer to settings moved out of params by the pinned adapter."""
+    from autoeval.catalog.adaptor_versions import RUNTIME_FIELDS
+
+    runtime = compiled.get("runtime_config") or {}
+    fields = leaves(compiled["config"])
+    for key in RUNTIME_FIELDS & runtime.keys():
+        for path, value in leaves({key: runtime[key]}, "params").items():
+            fields.setdefault(path, value)
+    return fields
+
+
 def merge(base, overlay):
     result = copy.deepcopy(base)
     for key, value in overlay.items():

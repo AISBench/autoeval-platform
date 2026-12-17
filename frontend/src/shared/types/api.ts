@@ -605,6 +605,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/autoeval/v1/planning/resolve-custom-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resolve Custom Config */
+        post: operations["resolve_custom_config_api_autoeval_v1_planning_resolve_custom_config_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/autoeval/v1/planning/compilations/{compilation_id}/copy": {
         parameters: {
             query?: never;
@@ -1185,6 +1202,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/answer-quality": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Answer Quality */
+        get: operations["answer_quality_api_autoeval_v1_evaluation_tasks__run_id__answer_quality_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/answer-quality/replies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Quality Replies */
+        get: operations["quality_replies_api_autoeval_v1_evaluation_tasks__run_id__answer_quality_replies_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/answer-quality/attempts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Quality Attempts
+         * @description Page by case attempt, including observations already visible before case archival.
+         */
+        get: operations["quality_attempts_api_autoeval_v1_evaluation_tasks__run_id__answer_quality_attempts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/configuration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Dataset Configuration */
+        get: operations["dataset_configuration_api_autoeval_v1_evaluation_tasks__run_id__configuration_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/rounds/{number}/configuration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Round Configuration */
+        get: operations["round_configuration_api_autoeval_v1_evaluation_tasks__run_id__rounds__number__configuration_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/autoeval/v1/evaluation-tasks/{run_id}/executor-files": {
         parameters: {
             query?: never;
@@ -1333,6 +1438,23 @@ export interface paths {
         put?: never;
         /** Create Version */
         post: operations["create_version_api_autoeval_v1_test_configs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/test-configs/standard-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Standard Options */
+        get: operations["standard_options_api_autoeval_v1_test_configs_standard_options_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2331,6 +2453,11 @@ export interface components {
         };
         /** CaseExecutionItem */
         CaseExecutionItem: {
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
             /** Metadata Provenance */
             metadata_provenance?: {
                 [key: string]: unknown;
@@ -2372,6 +2499,8 @@ export interface components {
         };
         /** CaseRetryConfirmation */
         CaseRetryConfirmation: {
+            /** Repeat Index */
+            repeat_index?: number | null;
             /** Dataset Key */
             dataset_key: string;
             /** Sample Id */
@@ -2383,6 +2512,8 @@ export interface components {
         };
         /** CaseTarget */
         CaseTarget: {
+            /** Repeat Index */
+            repeat_index?: number | null;
             /** Dataset Key */
             dataset_key: string;
             /** Sample Id */
@@ -2500,6 +2631,15 @@ export interface components {
             /** Resource Ids */
             resource_ids?: string[];
         };
+        /** ConfigDifference */
+        ConfigDifference: {
+            /** Field */
+            field: string;
+            /** Before */
+            before?: unknown;
+            /** After */
+            after?: unknown;
+        };
         /** ConfigListItem */
         ConfigListItem: {
             /**
@@ -2529,6 +2669,8 @@ export interface components {
             created_at: string;
             /** Updated At */
             updated_at: string;
+            /** Model Key */
+            model_key?: string | null;
             /** Source Url */
             source_url: string | null;
             /** Source Revision */
@@ -2544,6 +2686,12 @@ export interface components {
                 [key: string]: {
                     [key: string]: unknown;
                 };
+            };
+            /** Model Asset Id */
+            model_asset_id?: string | null;
+            /** Standard Inputs */
+            standard_inputs?: {
+                [key: string]: string;
             };
             /** Profile Bindings */
             profile_bindings: {
@@ -2624,6 +2772,25 @@ export interface components {
             /** Expected Sha256 */
             expected_sha256: string;
         };
+        /** Counts */
+        Counts: {
+            /** Replies */
+            replies: number;
+            /** Known Length */
+            known_length: number;
+            /** Average */
+            average: number | null;
+            /** Maximum */
+            maximum: number | null;
+            /** Truncated */
+            truncated: number;
+            /** Known Truncated */
+            known_truncated: number;
+            /** Empty */
+            empty: number;
+            /** Known Empty */
+            known_empty: number;
+        };
         /** CreateConfig */
         CreateConfig: {
             /** Config Key */
@@ -2638,6 +2805,12 @@ export interface components {
             };
             /** Expected Version */
             expected_version: number;
+            /** Model Asset Id */
+            model_asset_id?: string | null;
+            /** Standard Inputs */
+            standard_inputs?: {
+                [key: string]: string;
+            };
             /** Profile Bindings */
             profile_bindings?: {
                 [key: string]: string;
@@ -2734,6 +2907,20 @@ export interface components {
             resource_kind?: unknown;
             /** Measured At */
             measured_at?: unknown;
+        };
+        /** DatasetConfigDetail */
+        DatasetConfigDetail: {
+            binding: components["schemas"]["ExecutionBinding"];
+            /** Fields */
+            fields: {
+                [key: string]: number | string | null;
+            };
+            /** Parameters */
+            parameters: {
+                [key: string]: unknown;
+            };
+            /** Differences */
+            differences: components["schemas"]["ConfigDifference"][];
         };
         /** DatasetEnvironmentPreview */
         DatasetEnvironmentPreview: {
@@ -2845,6 +3032,8 @@ export interface components {
             source_sha256: string;
             /** Report Id */
             report_id?: string | null;
+            /** Repeat Index */
+            repeat_index?: number | null;
             /**
              * Notes
              * @default
@@ -2890,6 +3079,12 @@ export interface components {
         /** Envelope[CreatedConfig] */
         Envelope_CreatedConfig_: {
             data: components["schemas"]["CreatedConfig"];
+            /** Request Id */
+            request_id: string;
+        };
+        /** Envelope[DatasetConfigDetail] */
+        Envelope_DatasetConfigDetail_: {
+            data: components["schemas"]["DatasetConfigDetail"];
             /** Request Id */
             request_id: string;
         };
@@ -2944,6 +3139,18 @@ export interface components {
         /** Envelope[ProbeReconciled] */
         Envelope_ProbeReconciled_: {
             data: components["schemas"]["ProbeReconciled"];
+            /** Request Id */
+            request_id: string;
+        };
+        /** Envelope[QualityView] */
+        Envelope_QualityView_: {
+            data: components["schemas"]["QualityView"];
+            /** Request Id */
+            request_id: string;
+        };
+        /** Envelope[ReplyPage] */
+        Envelope_ReplyPage_: {
+            data: components["schemas"]["ReplyPage"];
             /** Request Id */
             request_id: string;
         };
@@ -3042,12 +3249,51 @@ export interface components {
             /** Request Id */
             request_id: string;
         };
+        /** Envelope[list[ResolvedDataset]] */
+        Envelope_list_ResolvedDataset__: {
+            /** Data */
+            data: components["schemas"]["ResolvedDataset"][];
+            /** Request Id */
+            request_id: string;
+        };
+        /** Envelope[list[RoundDatasetConfig]] */
+        Envelope_list_RoundDatasetConfig__: {
+            /** Data */
+            data: components["schemas"]["RoundDatasetConfig"][];
+            /** Request Id */
+            request_id: string;
+        };
         /** Envelope[list[StandardConfigOption]] */
         Envelope_list_StandardConfigOption__: {
             /** Data */
             data: components["schemas"]["StandardConfigOption"][];
             /** Request Id */
             request_id: string;
+        };
+        /** ExecutionBinding */
+        ExecutionBinding: {
+            /** Config Name */
+            config_name: string | null;
+            /** Version Label */
+            version_label: string | null;
+            /** Version Id */
+            version_id: string | null;
+            /** Service Name */
+            service_name: string | null;
+            /** Service Version */
+            service_version: string | null;
+            /** Remote Model */
+            remote_model: string | null;
+            /** Standard Input */
+            standard_input: string | null;
+            /** Standard Revision */
+            standard_revision: string | null;
+            /** Manifest Name */
+            manifest_name: string | null;
+            /** Manifest Id */
+            manifest_id: string | null;
+            /** Sample Count */
+            sample_count: number | null;
         };
         /** ExecutionConclusion */
         ExecutionConclusion: {
@@ -3103,6 +3349,16 @@ export interface components {
             id: string;
             /** Dataset */
             dataset: string;
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /**
+             * Repeat Count
+             * @default 1
+             */
+            repeat_count: number;
             /** Round */
             round: number;
         };
@@ -3186,8 +3442,12 @@ export interface components {
         };
         /** ExportInput */
         ExportInput: {
+            /** Report Id */
+            report_id?: string | null;
             /** Dataset Key */
             dataset_key?: string | null;
+            /** Repeat Index */
+            repeat_index?: number | null;
             /**
              * Scope
              * @default suspicious
@@ -3210,7 +3470,7 @@ export interface components {
             round: number;
             /** Target */
             target: {
-                [key: string]: string;
+                [key: string]: string | number;
             };
         };
         /** FollowUpConfirmation */
@@ -3229,7 +3489,7 @@ export interface components {
             operation: string;
             /** Target */
             target: {
-                [key: string]: string;
+                [key: string]: string | number;
             };
             /** Samples */
             samples: components["schemas"]["FollowUpSample"][];
@@ -3244,6 +3504,16 @@ export interface components {
         };
         /** FollowUpSample */
         FollowUpSample: {
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /**
+             * Repeat Count
+             * @default 1
+             */
+            repeat_count: number;
             /** Dataset Key */
             dataset_key: string;
             /** Sample Id */
@@ -3269,6 +3539,48 @@ export interface components {
             config_sha256: string;
             /** Items */
             items: components["schemas"]["ConfigSpecItem"][];
+        };
+        /** FrozenConfigurationReview */
+        FrozenConfigurationReview: {
+            /** Service Name */
+            service_name: string | null;
+            /** Target Version Id */
+            target_version_id: string | null;
+            /** Remote Model */
+            remote_model: string | null;
+            /** Datasets */
+            datasets: components["schemas"]["FrozenDatasetSelection"][];
+        };
+        /** FrozenDatasetSelection */
+        FrozenDatasetSelection: {
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /**
+             * Repeat Count
+             * @default 1
+             */
+            repeat_count: number;
+            /** Dataset */
+            dataset: string | null;
+            /** Config Name */
+            config_name: string | null;
+            /** Version Label */
+            version_label: string | null;
+            /** Version Id */
+            version_id: string | null;
+            /** Scope */
+            scope: string | null;
+            /** Manifest Name */
+            manifest_name: string | null;
+            /** Manifest Id */
+            manifest_id: string | null;
+            /** Sample Count */
+            sample_count: number | null;
+            /** Output Limit */
+            output_limit?: number | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -3316,6 +3628,16 @@ export interface components {
             id: string;
             /** Dataset */
             dataset: string;
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /**
+             * Repeat Count
+             * @default 1
+             */
+            repeat_count: number;
             /** Round */
             round: number;
             /** State */
@@ -3323,6 +3645,16 @@ export interface components {
         };
         /** JobEnvironmentView */
         JobEnvironmentView: {
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /**
+             * Repeat Count
+             * @default 1
+             */
+            repeat_count: number;
             /** Round */
             round: number;
             /** Job Id */
@@ -3389,6 +3721,16 @@ export interface components {
         };
         /** LeaderboardEntry */
         LeaderboardEntry: {
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /**
+             * Repeat Count
+             * @default 1
+             */
+            repeat_count: number;
             /** Report Id */
             report_id: string;
             /** Run Id */
@@ -3566,6 +3908,15 @@ export interface components {
         PageEnvelope_SSHNodeView_: {
             /** Data */
             data: components["schemas"]["SSHNodeView"][];
+            /** Next Offset */
+            next_offset: number | null;
+            /** Request Id */
+            request_id: string;
+        };
+        /** PageEnvelope[StandardOption] */
+        PageEnvelope_StandardOption_: {
+            /** Data */
+            data: components["schemas"]["StandardOption"][];
             /** Next Offset */
             next_offset: number | null;
             /** Request Id */
@@ -3804,6 +4155,73 @@ export interface components {
             /** Display Name */
             display_name: string;
         };
+        /** QualityAttempt */
+        QualityAttempt: {
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /** Metadata Provenance */
+            metadata_provenance?: {
+                [key: string]: unknown;
+            } | null;
+            /** Trace Status */
+            trace_status: string;
+            /** Trace Id */
+            trace_id: string | null;
+            /** Trace Url */
+            trace_url: string | null;
+            /** Trace Error */
+            trace_error?: string | null;
+            /** Trace Content Mode */
+            trace_content_mode?: ("structural" | "full") | null;
+            /** Id */
+            id: string;
+            /** Dataset Key */
+            dataset_key: string;
+            /** Sample Id */
+            sample_id: string;
+            /** Attempt No */
+            attempt_no: number;
+            /** State */
+            state: string;
+            /** Error Code */
+            error_code: string | null;
+            /** Evidence Sha256 */
+            evidence_sha256: string | null;
+            /** Evidence Available */
+            evidence_available: boolean;
+            /** Created At */
+            created_at: string | null;
+            /** Finished At */
+            finished_at: string | null;
+            /** Tool Metadata */
+            tool_metadata: {
+                [key: string]: unknown;
+            } | null;
+            /** Round No */
+            round_no: number;
+            /** Reply Count */
+            reply_count: number;
+            /**
+             * Observed Only
+             * @default false
+             */
+            observed_only: boolean;
+        };
+        /** QualityView */
+        QualityView: {
+            total: components["schemas"]["Counts"];
+            /** Datasets */
+            datasets: {
+                [key: string]: components["schemas"]["Counts"];
+            };
+            /** Sources */
+            sources: string[];
+            /** Observed At */
+            observed_at: string | null;
+        };
         /** RegisterExecutor */
         RegisterExecutor: {
             /** Binding Key */
@@ -3820,6 +4238,16 @@ export interface components {
         };
         /** ReplayJob */
         ReplayJob: {
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /**
+             * Repeat Count
+             * @default 1
+             */
+            repeat_count: number;
             /** Job Round */
             job_round: number;
             /** Dataset */
@@ -3830,6 +4258,47 @@ export interface components {
             payload_sha256: string;
             /** Metered */
             metered: boolean;
+        };
+        /** ReplyItem */
+        ReplyItem: {
+            /** Dataset */
+            dataset: string;
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /** Sample */
+            sample: string;
+            /** Round */
+            round: number;
+            /** Attempt */
+            attempt: number;
+            /** Number */
+            number: number | null;
+            /** Tokens */
+            tokens: number | null;
+            /** Reason */
+            reason: string | null;
+            /** Kind */
+            kind: string;
+            /** Truncated */
+            truncated: boolean | null;
+            /** Empty */
+            empty: boolean | null;
+            /** Source */
+            source: string;
+            /** Observed At */
+            observed_at: string | null;
+            /** Attempt Tokens */
+            attempt_tokens: number | null;
+        };
+        /** ReplyPage */
+        ReplyPage: {
+            /** Items */
+            items: components["schemas"]["ReplyItem"][];
+            /** Total */
+            total: number;
         };
         /** ReportFilters */
         ReportFilters: {
@@ -3899,6 +4368,10 @@ export interface components {
             config_version_id?: unknown;
             /** Manifest Id */
             manifest_id?: unknown;
+            /** Custom Configurations */
+            custom_configurations?: {
+                [key: string]: unknown;
+            }[];
             /** Nomination Conditions */
             nomination_conditions: {
                 [key: string]: unknown;
@@ -3924,6 +4397,59 @@ export interface components {
             /** Review Note */
             review_note?: string | null;
         };
+        /** ResolveVersion */
+        ResolveVersion: {
+            /**
+             * Config Version Id
+             * Format: uuid
+             */
+            config_version_id: string;
+            /**
+             * Target Id
+             * Format: uuid
+             */
+            target_id: string;
+            /** Resource Ids */
+            resource_ids?: string[];
+        };
+        /** ResolvedDataset */
+        ResolvedDataset: {
+            /**
+             * Dataset
+             * @enum {string}
+             */
+            dataset: "GPQA" | "MMMU-Pro" | "DeepSWE" | "AutomationBench";
+            /** Compilation Id */
+            compilation_id?: string | null;
+            /** Display Name */
+            display_name?: string | null;
+            /** Input Id */
+            input_id?: string | null;
+            /** Manifest Ids */
+            manifest_ids?: string[] | null;
+            /** Blocking Reasons */
+            blocking_reasons?: string[];
+            /**
+             * Version Id
+             * Format: uuid
+             */
+            version_id: string;
+            /**
+             * Manifest Id
+             * Format: uuid
+             */
+            manifest_id: string;
+            /** Manifest Name */
+            manifest_name: string;
+            /** Sample Count */
+            sample_count: number;
+            /** Scope */
+            scope: string;
+            /** Parameters */
+            parameters: {
+                [key: string]: unknown;
+            };
+        };
         /** ReviewInput */
         ReviewInput: {
             /**
@@ -3933,6 +4459,31 @@ export interface components {
             decision: "approve" | "revoke";
             /** Note */
             note?: string | null;
+        };
+        /** RoundDatasetConfig */
+        RoundDatasetConfig: {
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /**
+             * Repeat Count
+             * @default 1
+             */
+            repeat_count: number;
+            /** Dataset */
+            dataset: string | null;
+            /** Name */
+            name: string | null;
+            /** Version */
+            version: string | null;
+            /** Selected */
+            selected: string[];
+            /** Dispatched */
+            dispatched: string[] | null;
+            /** Status */
+            status: string;
         };
         /** RunListItem */
         RunListItem: {
@@ -4091,6 +4642,20 @@ export interface components {
              */
             created_at: string;
         };
+        /** StandardOption */
+        StandardOption: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Source Model */
+            source_model: string;
+            /** Benchmark */
+            benchmark: string;
+            /** Revision */
+            revision: string;
+        };
         /** Submission */
         Submission: {
             /**
@@ -4195,6 +4760,16 @@ export interface components {
         };
         /** TaskDatasetView */
         TaskDatasetView: {
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /**
+             * Repeat Count
+             * @default 1
+             */
+            repeat_count: number;
             /** State */
             state: string;
             outcome?: components["schemas"]["ExecutionConclusion"] | null;
@@ -4206,6 +4781,7 @@ export interface components {
             /** Job Environments */
             job_environments?: components["schemas"]["JobEnvironmentView"][];
             outcome?: components["schemas"]["ExecutionConclusion"] | null;
+            configuration_review?: components["schemas"]["FrozenConfigurationReview"] | null;
             /**
              * Job Retry Enabled
              * @default false
@@ -4227,6 +4803,12 @@ export interface components {
         };
         /** TaskInput */
         TaskInput: {
+            /**
+             * Repeat Count
+             * @description 完整测评次数
+             * @default 1
+             */
+            repeat_count: number;
             /** Concurrency */
             concurrency?: number | null;
             /**
@@ -4303,6 +4885,12 @@ export interface components {
         };
         /** TaskSelection */
         TaskSelection: {
+            /**
+             * Repeat Count
+             * @description 完整测评次数
+             * @default 1
+             */
+            repeat_count: number;
             /** Concurrency */
             concurrency?: number | null;
             /**
@@ -4375,6 +4963,17 @@ export interface components {
         TotalPageEnvelope_CaseExecutionItem_: {
             /** Data */
             data: components["schemas"]["CaseExecutionItem"][];
+            /** Next Offset */
+            next_offset: number | null;
+            /** Total */
+            total: number;
+            /** Request Id */
+            request_id: string;
+        };
+        /** TotalPageEnvelope[QualityAttempt] */
+        TotalPageEnvelope_QualityAttempt_: {
+            /** Data */
+            data: components["schemas"]["QualityAttempt"][];
             /** Next Offset */
             next_offset: number | null;
             /** Total */
@@ -5407,6 +6006,7 @@ export interface operations {
         parameters: {
             query?: {
                 dataset_key?: string | null;
+                repeat_index?: number;
                 round_number?: number | null;
                 shard_id?: string | null;
             };
@@ -5576,6 +6176,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_list_ConfiguredDataset__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resolve_custom_config_api_autoeval_v1_planning_resolve_custom_config_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveVersion"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_list_ResolvedDataset__"];
                 };
             };
             /** @description Validation Error */
@@ -6352,6 +6985,7 @@ export interface operations {
             query: {
                 dataset_key: string;
                 sample_id: string;
+                repeat_index?: number | null;
             };
             header?: never;
             path: {
@@ -6602,7 +7236,9 @@ export interface operations {
     };
     task_detail_api_autoeval_v1_evaluation_tasks__run_id__get: {
         parameters: {
-            query?: never;
+            query?: {
+                include_tool_parameters?: boolean;
+            };
             header?: never;
             path: {
                 run_id: string;
@@ -6773,6 +7409,186 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_dict_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    answer_quality_api_autoeval_v1_evaluation_tasks__run_id__answer_quality_get: {
+        parameters: {
+            query?: {
+                basis?: "latest" | "all";
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_QualityView_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    quality_replies_api_autoeval_v1_evaluation_tasks__run_id__answer_quality_replies_get: {
+        parameters: {
+            query: {
+                dataset: string;
+                metric?: "all" | "empty" | "truncated";
+                sample_id?: string | null;
+                repeat_index?: number | null;
+                attempt_no?: number | null;
+                round_no?: number | null;
+                case_execution_id?: string | null;
+                basis?: "latest" | "all";
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_ReplyPage_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    quality_attempts_api_autoeval_v1_evaluation_tasks__run_id__answer_quality_attempts_get: {
+        parameters: {
+            query: {
+                dataset_key: string;
+                sample_id?: string | null;
+                repeat_index?: number | null;
+                metric?: "all" | "empty" | "truncated";
+                basis?: "latest" | "all";
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotalPageEnvelope_QualityAttempt_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dataset_configuration_api_autoeval_v1_evaluation_tasks__run_id__configuration_get: {
+        parameters: {
+            query: {
+                dataset: string;
+                repeat_index?: number;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_DatasetConfigDetail_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    round_configuration_api_autoeval_v1_evaluation_tasks__run_id__rounds__number__configuration_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_list_RoundDatasetConfig__"];
                 };
             };
             /** @description Validation Error */
@@ -7058,6 +7874,8 @@ export interface operations {
                 offset?: number;
                 limit?: number;
                 config_id?: string | null;
+                model_asset_id?: string | null;
+                config_key?: string | null;
                 include_test?: boolean;
                 mine?: boolean;
             };
@@ -7120,10 +7938,44 @@ export interface operations {
             };
         };
     };
+    standard_options_api_autoeval_v1_test_configs_standard_options_get: {
+        parameters: {
+            query?: {
+                model_asset_id?: string | null;
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageEnvelope_StandardOption_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     history_api_autoeval_v1_runs__run_id__case_executions_get: {
         parameters: {
             query?: {
                 dataset_key?: string | null;
+                repeat_index?: number | null;
                 sample_id?: string | null;
                 state?: ("started" | "succeeded" | "failed" | "current_errors") | null;
                 prioritize_retries?: boolean;
@@ -7232,6 +8084,7 @@ export interface operations {
                 state?: string | null;
                 prioritize_retries?: boolean;
                 dataset_key?: string | null;
+                repeat_index?: number | null;
             };
             header?: never;
             path: {
@@ -7427,6 +8280,8 @@ export interface operations {
                 offset?: number;
                 limit?: number;
                 include_test?: boolean;
+                standard_input_id?: string | null;
+                model_asset_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -8744,7 +9599,9 @@ export interface operations {
     };
     badcase_comparison_api_autoeval_v1_runs__run_id__badcase_comparison_get: {
         parameters: {
-            query?: never;
+            query?: {
+                report_id?: string | null;
+            };
             header?: never;
             path: {
                 run_id: string;
@@ -8778,6 +9635,8 @@ export interface operations {
             query: {
                 sample_id: string;
                 dataset_key?: string | null;
+                repeat_index?: number;
+                report_id?: string | null;
             };
             header?: never;
             path: {

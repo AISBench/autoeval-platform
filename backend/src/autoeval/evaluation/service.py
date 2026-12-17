@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from autoeval.catalog.datasets import read_manifest
+from autoeval.evaluation.configuration_review import configuration_review
 from autoeval.evaluation.inputs import manifest_dataset_matches as manifest_dataset_matches
 from autoeval.evaluation.inputs import resolve_inputs as resolve_inputs
 from autoeval.evaluation.inputs import selection_identity as selection_identity
@@ -18,6 +19,7 @@ from autoeval.evaluation.models import (
     ExecutionShard,
     ExecutionShardEnvironment,
 )
+from autoeval.evaluation.repetitions import repetition_fields
 from autoeval.evaluation.resource_allocation import acquire as acquire
 from autoeval.evaluation.resource_allocation import demand_for as demand_for
 from autoeval.evaluation.resource_allocation import fits as fits
@@ -88,6 +90,7 @@ async def load_execution_jobs(session, run_id):
             "round": number,
             "job_id": str(child.id),
             "dataset": child.payload["dataset"],
+            **repetition_fields(child.payload),
             "environment": view,
         }
         for number, child, env in jobs
@@ -214,6 +217,7 @@ async def evaluation_run_detail(sessions, settings, run_id):
                 if row.cancel_requested_at
                 else None,
                 "run_mode": row.run_mode,
+                "configuration_review": await configuration_review(session, snapshot) if snapshot else None,
                 "snapshot": {
                     "sha256": snapshot.sha256,
                     **{

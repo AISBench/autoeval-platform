@@ -5,9 +5,12 @@ from datetime import UTC, datetime, timedelta
 from fastapi import HTTPException
 from sqlalchemy import select, text
 
-from autoeval.catalog.standard_inputs import digest, leaves
+from autoeval.catalog.standard_compilation import compilation_fields
+from autoeval.catalog.standard_inputs import digest
+from autoeval.evaluation.configuration_review import capture_display_labels
 from autoeval.evaluation.inputs import resolve_inputs
 from autoeval.evaluation.models import DatasetExecution
+from autoeval.evaluation.repetitions import expand_tasks, repetition_fields
 from autoeval.evaluation.resource_allocation import (
     demand_for,
     fits,
@@ -101,11 +104,14 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
                 409, "Selected dataset/concurrency exceeds execution resource capability"
             )
         compiled = item["compilation"]
+        fields = compilation_fields(compiled)
         if any(
-            leaves(compiled["config"]).get(k) != v
+            fields.get(k) != v
             for k, v in compiled.get("locked_fields", {}).items()
         ):
             raise HTTPException(409, "Selected sample range conflicts with standard locks")
+    if any(t.get("repeat_count", 1) > 1 for t in inputs["tasks"]):
+        inputs["tasks"] = list(expand_tasks(inputs["tasks"]))
     target = await session.get(TargetBinding, body.target_id)
     try:
         model_url = execution_url(target, settings.allowed_model_hosts)
@@ -131,8 +137,12 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
         "resource_id": inputs["resource_id"],
         "resource_kind": inputs["resource_kind"],
         "remote_model": target.remote_model,
+        "service_name": target.service_name,
+        "dataset_display_labels": await capture_display_labels(session, inputs["tasks"]),
         "execution_origin": settings.evaluation_origin,
     }
+    if any(t.get("repeat_count", 1) > 1 for t in inputs["tasks"]):
+        frozen["model_version_id"] = str(target.model_version_id)
     if model_url.startswith("http://"):
         frozen["http_endpoint"] = model_url
     frozen["task_type"] = "performance" if inputs.get("performance") else "accuracy"
@@ -215,6 +225,7 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
                 identity={
                     "task_name": str(child_id),
                     "dataset": item["dataset"],
+                    **repetition_fields(item),
                     "child_id": str(child_id),
                 },
             )

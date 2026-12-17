@@ -116,6 +116,24 @@ async def publish(sessions, settings, run_id, child, progress):
         "progress_description": description,
         "online_badcase": progress.get("online_badcase"),
     }
+    if source == "harbor_result_files" and isinstance(progress.get("finished_case_ids"), list):
+        contract = harbor_dispatch_contract(child.payload)
+        aliases = contract["aliases"] if contract else {}
+        finished = {
+            aliases.get(item, item)
+            for item in progress["finished_case_ids"]
+            if isinstance(item, str)
+        }
+        task["finished_sample_ids"] = [
+            sample["sample_id"]
+            for sample in child.payload["samples"]
+            if sample.get("tool_case_id") in finished
+        ]
+    if progress.get("answer_observations"):
+        allowed = {s["sample_id"] for s in child.payload["samples"]}
+        task["answer_observations"] = [
+            item for item in progress["answer_observations"] if item.get("sample") in allowed
+        ]
     accepted = await save_observation(
         sessions,
         settings,
