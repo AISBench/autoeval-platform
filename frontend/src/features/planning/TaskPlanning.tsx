@@ -21,6 +21,7 @@ import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { StandardInputs, missingLabel, useRepositoryTags } from "../catalog/StandardInputs";
 import { ExecutionBindings } from "../catalog/ExecutionBindings";
 import { DatasetManifests } from "../catalog/DatasetManifests";
+import { deniedHint, usePermissions } from "../identity/permissions";
 
 type Options = {
   compilations: { standard_revision?: string | null; standard_version_name?: string | null; tool_revisions?: string[]; display_name?: string | null; adaptor_revision?: string; runtime_config?: Record<string, unknown>; id: string; label?: string; sha256: string; target_id: string; dataset: string; input_ready: boolean; config: { subcommand: string; params: Record<string, unknown> } }[];
@@ -91,6 +92,7 @@ type ListedConfig = Options["compilations"][number] & { name: string };
 function ConfigActions({ config: c, model, manifests, refresh }: {
   config: ListedConfig; model: string; manifests: Options["manifests"]; refresh: () => Promise<void>;
 }) {
+  const canManageConfig = usePermissions().can("action.config.manage");
   const agent = c.config.subcommand === "harbor_agent";
   const values = { ...c.config.params, ...c.runtime_config };
   const defaults = () => ({
@@ -133,13 +135,14 @@ function ConfigActions({ config: c, model, manifests, refresh }: {
         <label>{agent ? "任务目录" : "数据集目录"}<input required={!agent} value={draft.directory} onChange={e => set("directory", e.target.value)} /></label>
         <label>默认并发<input required type="number" min={1} max={256} value={draft.concurrency} onChange={e => set("concurrency", e.target.value)} /></label>
         {error && <p role="alert">{error}</p>}
-        <button className="primary" disabled={busy || !draft.name.trim()}>保存为新配置</button>
+        <button className="primary" disabled={busy || !draft.name.trim() || !canManageConfig} title={canManageConfig ? undefined : deniedHint("action.config.manage")}>保存为新配置</button>
       </form>
     </ManagementDrawer>
   </>;
 }
 
 function ConfigNameEditor({ id, current, onSaved }: { id: string; current: string; onSaved: (name: string) => void }) {
+  const canManageConfig = usePermissions().can("action.config.manage");
   const [open, setOpen] = useState(false);
   const [name, setName] = useState(current);
   const [error, setError] = useState("");
@@ -160,12 +163,17 @@ function ConfigNameEditor({ id, current, onSaved }: { id: string; current: strin
     }}>
       <label>执行配置名称<input autoFocus required maxLength={128} value={name} onChange={e => setName(e.target.value)} /></label>
       {error && <p role="alert">{error}</p>}
-      <button className="primary" disabled={saving || !name.trim()}>保存名称</button>
+      <button className="primary" disabled={saving || !name.trim() || !canManageConfig} title={canManageConfig ? undefined : deniedHint("action.config.manage")}>保存名称</button>
     </form>
   </ManagementDrawer>;
 }
 
 export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }: { initialTarget?: string; poolRevision: number; onManagePool: (add?: boolean) => void }) {
+  const { can } = usePermissions();
+  const canSubmit = can("action.evaluation.submit");
+  const submitHint = deniedHint("action.evaluation.submit");
+  const canManageConfig = can("action.config.manage");
+  const configHint = deniedHint("action.config.manage");
   const targets = useOptions<Target>("/target-bindings");
   const ssh = useOptions<Resource>("/ssh-resources?nodes=true");
   const retryResources = useRef(ssh.retry);
@@ -649,7 +657,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     <div className="console-section-heading planning-dataset-heading">
       <h2 className="console-step-title">2. 数据集与样本范围</h2>
       <div className="inline" role="group" aria-label="数据集配置操作">
-        <button type="button" className="primary" disabled={!target || !enabled.length || configuring} title="按最新标准重新生成所有已启用数据集的执行配置" onClick={() => void configureDatasets()}>{configuring ? "正在配置…" : "重新生成全部"}</button>
+        <button type="button" className="primary" disabled={!target || !enabled.length || configuring || !canManageConfig} title={canManageConfig ? "按最新标准重新生成所有已启用数据集的执行配置" : configHint} onClick={() => void configureDatasets()}>{configuring ? "正在配置…" : "重新生成全部"}</button>
         <ManagementDrawer title="执行配置列表">
           <section className="config-list"><div className="config-list-toolbar"><ManagementDrawer title="新增执行配置" onDismiss={() => void action(refresh)}>{standardInputs}</ManagementDrawer></div>
           {listedConfigs.length ? <div className="table-wrap"><table>
@@ -859,8 +867,8 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     </dl>
     <div className="planning-duration" role="status"><span>预计总耗时</span><div className="estimate-status-line"><strong>{job?.state === "pending" ? "估算排队中" : estimating || job?.state === "running" ? "正在估算…" : report ? duration(report.estimate.total_duration_sec) : "暂无可靠估算"}</strong>{(estimating || (job && ["pending", "running"].includes(job.state))) && <ElapsedTime label="估算已耗时" />}</div><small>{report ? "不含排队及报告分析耗时" : !curve ? "未提供吞吐曲线；可直接按当前配置发起测评" : "按当前参数估算"}</small></div>
     {job?.state === "failed" && <p role="alert">当前参数估算失败：{job.result?.reason || "请重试"}</p>}
-    <div className="estimate-actions"><button disabled={busy || estimating || !ready || !curve || (job != null && ["pending", "running"].includes(job.state))} onClick={() => void action(async () => { const revision = generation.current; setEstimating(true); setJob(null); try { const next = await apiPost<Job>("/planning/plans", { ...payload, recommend: false }); if (revision === generation.current) { setStaleEstimate(false); setJob(next); } } finally { setEstimating(false); } })}>重新估算</button>
-    <button className={adviceActive ? "advice-in-progress" : undefined} disabled={busy || !ready || !curve || adviceActive} onClick={() => void action(async () => { const revision = generation.current; const next = await apiPost<Job>("/planning/plans", { ...payload, recommend: true }); if (revision === generation.current) setAdviceJob(next); })}>
+    <div className="estimate-actions"><button title={submitHint} disabled={busy || estimating || !ready || !curve || !canSubmit || (job != null && ["pending", "running"].includes(job.state))} onClick={() => void action(async () => { const revision = generation.current; setEstimating(true); setJob(null); try { const next = await apiPost<Job>("/planning/plans", { ...payload, recommend: false }); if (revision === generation.current) { setStaleEstimate(false); setJob(next); } } finally { setEstimating(false); } })}>重新估算</button>
+    <button className={adviceActive ? "advice-in-progress" : undefined} title={submitHint} disabled={busy || !ready || !curve || adviceActive || !canSubmit} onClick={() => void action(async () => { const revision = generation.current; const next = await apiPost<Job>("/planning/plans", { ...payload, recommend: true }); if (revision === generation.current) setAdviceJob(next); })}>
       {adviceQueued && <Clock3 size={16} aria-hidden="true" />}
       {adviceRunning && <LoaderCircle size={16} aria-hidden="true" />}
       <span aria-live="polite">{adviceQueued ? "优化建议排队中" : adviceRunning ? "正在生成建议" : "获取优化建议"}</span>
@@ -883,7 +891,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
         <p>测评按所选数据集和样本范围执行。本次测评及其智能分析不受平台预算金额和范围限制，标准参数校验、资源预检和任务超时仍然生效。</p>
       </details>
     </div>
-    <button className="primary" disabled={busy || !ready || !preflight?.result?.execution_ready} onClick={() => void action(async () => {
+    <button className="primary" disabled={busy || !ready || !preflight?.result?.execution_ready || !canSubmit} title={submitHint} onClick={() => void action(async () => {
       const submission = { target_id: target, resource_id: resource, resource_kind: resourceKind, resource_ids: resourceIds, tasks: payload.tasks, dataset_concurrency: parallel, ignore_budget: true };
       const body = JSON.stringify(submission);
       if (pending.current?.body !== body) pending.current = { body, key: crypto.randomUUID() };

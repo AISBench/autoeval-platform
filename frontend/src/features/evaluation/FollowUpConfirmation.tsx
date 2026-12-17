@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, apiGet, apiPost } from "../../shared/api";
+import { deniedHint } from "../identity/permissions";
 import type { components } from "../../shared/types/api";
 
 export type CaseTarget = Pick<components["schemas"]["CaseRetryConfirmation"], "dataset_key" | "sample_id">;
@@ -52,7 +53,13 @@ export function FollowUpConfirmation({
     request
       .then(setPreview)
       .catch(error => {
-        if (!controller.signal.aborted) setError(error instanceof ApiError && error.message === "Frozen snapshot unavailable"
+        if (controller.signal.aborted) return;
+        // 权限拒绝是明确终态：请求未进入重试流程，不提示“重试同一请求”。
+        if (error instanceof ApiError && error.status === 403) {
+          setError(`${deniedHint("action.evaluation.submit")}。本次预览与重试未被受理。`);
+          return;
+        }
+        setError(error instanceof ApiError && error.message === "Frozen snapshot unavailable"
           ? reasons.frozen_inputs_missing : "无法取得执行预览。请关闭后重试。");
       });
     return () => controller.abort();
@@ -68,8 +75,13 @@ export function FollowUpConfirmation({
         ...target, ...(cases && { cases }), source_round: preview.source_round, scope_sha256: preview.scope_sha256,
       }, key.current);
       onAccepted();
-    } catch {
-      setError("提交未确认。可以重试同一请求，或关闭后刷新预览。");
+    } catch (error: unknown) {
+      if (error instanceof ApiError && error.status === 403) {
+        // 明确拒绝：请求未受理，不存在需要核对或重投的不确定结果。
+        setError(`${deniedHint("action.evaluation.submit")}。本次重试请求已被拒绝，未受理，不会产生重复执行或费用。`);
+      } else {
+        setError("提交未确认。可以重试同一请求，或关闭后刷新预览。");
+      }
     } finally {
       submitting.current = false;
       setBusy(false);
