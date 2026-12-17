@@ -434,7 +434,7 @@ def blocking_detail(code, context):
             "code": code,
             "title": "数据集挂载内容不符",
             "detail": f"数据文件不在登记挂载内或无法按切片读取：{data_path}",
-            "action": "核对挂载目标是否覆盖数据文件，并检查数据集切片范围。",
+            "action": "核对数据文件和切片范围。若镜像未内置所需数据，请选择带对应只读挂载的资源并重新预检。",
         }
     if code == "tool_root_unavailable":
         return {

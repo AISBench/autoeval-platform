@@ -153,10 +153,10 @@ async def preflight_isolated_task(
             for dataset_check in result["dataset_checks"]:
                 dataset_check["assigned_resource_id"] = resource_id
                 dataset_check["preflight_evidence"] = evidence
-                if "shared_image" in frozen:
-                    dataset_check["execution_mode"] = item["compilation"]["config"]["subcommand"]
-                    dataset_check["image_id"] = frozen["image_id"]
-                    dataset_check["readonly_mounts"] = frozen["readonly_mounts"]
+                # Legacy bindings can share an image but mount different datasets.
+                dataset_check["execution_mode"] = item["compilation"]["config"]["subcommand"]
+                dataset_check["image_id"] = frozen["image_id"]
+                dataset_check["readonly_mounts"] = frozen["readonly_mounts"]
         except NodeEnvironmentUnavailable as exc:
             result = blocked_dataset(item, str(exc))
         except HarborDaemonUnavailable as exc:
