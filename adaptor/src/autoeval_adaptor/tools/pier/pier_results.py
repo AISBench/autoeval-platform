@@ -153,13 +153,15 @@ def _build_case(
 
 
 def _case_id(trial_dir: Path, result: dict | None) -> str:
-    """Pier trial 目录为 ``<task>__<id>``，样本标识取任务名。"""
-    if "__" in trial_dir.name:
-        return trial_dir.name.split("__", 1)[0]
+    """优先使用 trial 结果里的完整任务名；目录名会在长任务名时被截断。"""
     if result is not None:
         task_name = result.get("task_name")
         if isinstance(task_name, str) and task_name:
-            return task_name.split("__", 1)[0]
+            name = task_name.split("/", 1)[-1]
+            if name:
+                return name
+    if "__" in trial_dir.name:
+        return trial_dir.name.split("__", 1)[0]
     return trial_dir.name
 
 

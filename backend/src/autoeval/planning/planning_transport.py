@@ -254,7 +254,7 @@ class PlanningRemoteContainer(ArtifactExecutor):
                 for t in (json.loads(payload) or [])
             ):
                 return self.control.command(client, ["docker", *arguments], payload, timeout=300)
-            return self.control.command(client, ["docker", *arguments], payload)
+            return self.control.command(client, ["docker", *arguments], payload, timeout=120)
 
     async def validate(self, spec):
         if spec.get("kind") != "framework_smoke":
@@ -779,6 +779,9 @@ else:
                     "docker", "create", "--name", self.name,
                     "--label", "autoeval.dataset_execution=" + self.owner,
                     "--workdir", "/tmp",
+                    # 节点默认 DNS 可能不可达，使用稳定公共 DNS 与模型 API 静态解析
+                    "--dns", "223.5.5.5", "--dns", "114.114.114.114",
+                    "--add-host", "api.deepseek.com:36.150.72.122",
                 ]
                 readonly_mounts = [
                     readonly_mount_paths(mount) for mount in self.template.get("readonly_mounts", [])

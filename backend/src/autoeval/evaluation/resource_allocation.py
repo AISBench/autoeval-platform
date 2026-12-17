@@ -33,6 +33,14 @@ def demand_for(item):
     count = item["concurrency"]
     params = item["compilation"]["config"]["params"]
     if item["dataset"] in {"DeepSWE", "AutomationBench"}:
+        if item["compilation"]["config"].get("subcommand") == "pier_agent":
+            # Pier 单 Case 容器限额 8 GiB，实测主要等待模型调用；按实际占用估算以便支持高并发
+            return {
+                "cpu": 0.5 + count * 0.75,
+                "mem": 256 + count * 2048,
+                "disk": count * 4,
+                "networks": count,
+            }
         return {
             "cpu": 0.5 + count * max(2, float(params.get("override_cpus") or 2)),
             "mem": 256 + count * max(8192, int(params.get("override_memory_mb") or 8192)),
