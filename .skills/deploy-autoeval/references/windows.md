@@ -98,4 +98,4 @@ Invoke-RestMethod http://127.0.0.1:8000/health/live
 Invoke-RestMethod http://127.0.0.1:5173/api/autoeval/v1/system/capabilities
 ~~~
 
-浏览器打开 http://127.0.0.1:5173，从 Network 核实 API 返回 JSON。本地回环开发路径使用 HTTP，内网 TLS/网关认证另行验收。503 按响应中的 database、temporal 或 storage 排查；Vite 返回 502 时先查 API；提交停在 accepted 时检查分发与队列。继续执行[固定产物验收](acceptance-recovery.md)。停机时结束对应独立终端，再用原 Compose 文件和项目执行 stop，保留卷。
+浏览器打开 http://127.0.0.1:5173，从 Network 核实 API 返回 JSON。本地回环开发路径使用 HTTP，共享环境的 TLS 和平台登录另行验收。503 按响应中的 database、temporal 或 storage 排查；Vite 返回 502 时先查 API；提交停在 accepted 时检查分发与队列。继续执行[固定产物验收](acceptance-recovery.md)。停机时结束对应独立终端，再用原 Compose 文件和项目执行 stop，保留卷。

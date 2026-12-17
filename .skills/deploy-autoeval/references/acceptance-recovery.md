@@ -4,15 +4,16 @@ Linux 示例在当前目标 release 使用[内网单机发布](intranet.md)的 d
 
 ## 入口与服务
 
-1. 内网从用户实际使用的客户端访问；回环网关如需 SSH 转发，在客户端运行 ssh -N -L 127.0.0.1:18443:127.0.0.1:18443 "$SSH_HOST" 并保留会话。用证书 SAN 中的名称访问；必要时配置该客户端到回环的名称解析。统一入口按实际地址测试，不重复建隧道。用受信 CA，首次不带认证应返回 401，交互输入密码后首页及 API 应返回 200。浏览器重新加载后能看到页面及成功的真实 API 请求，API 响应体应为 JSON。nginx.conf 的 /health/ 路径可能落在 SPA 回退，健康探针直接访问 API。
+1. 内网从用户实际使用的客户端访问；回环网关如需 SSH 转发，在客户端运行 ssh -N -L 127.0.0.1:18443:127.0.0.1:18443 "$SSH_HOST" 并保留会话。用证书 SAN 中的名称访问；必要时配置该客户端到回环的名称解析。统一入口按实际地址测试，不重复建隧道。用受信 CA，在无会话的新浏览器窗口打开首页，应直接看到“登录工作空间”。完成平台登录后核对当前身份。浏览器重新加载后能看到页面及成功的真实 API 请求，API 响应体应为 JSON。nginx.conf 的 /health/ 路径可能落在 SPA 回退，健康探针直接访问 API。
 2. 在网关客户端 Linux shell 中执行：
 
 ~~~bash
-curl --cacert "$CA_FILE" -sS -o /dev/null -w '%{http_code}\n' "$BASE_URL/"
-curl --cacert "$CA_FILE" -fu "$WEB_USER" "$BASE_URL/api/autoeval/v1/system/capabilities"
+for path in / /api/autoeval/v1/auth/providers /api/autoeval/v1/auth/me /api/autoeval/v1/admin/config; do
+  curl --cacert "$CA_FILE" -sS -D - -o /dev/null "${BASE_URL%/}$path"
+done
 ~~~
 
-证书错误先查 SAN、有效期、信任链与隧道解析。401 查 htpasswd 及 Nginx worker 读取权限。502 查网关与 API 是否共用预期网络命名空间。Windows 本地入口用[本地部署](windows.md)的 5173 代理检查。
+无凭据的四次请求应依次返回 200、200、401、401，响应均无 Basic 类型的 WWW-Authenticate。出现浏览器密码框时，逐层检查 AutoEval 路由的反向代理和 Nginx 实际加载的配置。受保护接口返回 200 时，先关闭对外入口并核对 API 的身份模式。证书错误先查 SAN、有效期、信任链与隧道解析。502 查网关与 API 是否共用预期网络命名空间。Windows 本地入口用[本地部署](windows.md)的 5173 代理检查。
 
 3. 目标 release 内核对存活、三个依赖的就绪状态及运行镜像。同步检查 dispatcher、planning、reconciler 进程和最近错误（只在受保护终端查看日志，交付时脱敏）。
 
@@ -105,7 +106,7 @@ finally:
 
 例如把上段存为受保护临时文件 verify-object.py，在目标 release 分别执行 `dc exec -T api python - "$OBJECT_KEY" "$EXPECTED_SHA" < verify-object.py`。Windows 可在 backend 目录执行 `uv run --frozen python 验证脚本路径 对象键 摘要`。
 
-7. 若用自动化替代第 4 步，在具备 Chromium 和本机回环前端的 Windows 后端目录运行以下命令。该测试会提交一次，要求预先确认其选择的首个标准配置；同一轮从手工或自动化中选一种。浏览器用例没有内网 Basic Auth 凭据支持，目标网关仍需从实际客户端登录核对。
+7. 若用自动化替代第 4 步，在具备 Chromium 和本机回环前端的 Windows 后端目录运行以下命令。该测试会提交一次，要求预先确认其选择的首个标准配置；同一轮从手工或自动化中选一种。共享环境另用实际客户端完成平台登录并核对权限。
 
 ~~~powershell
 $env:AE_BROWSER_TEST='1'
@@ -146,10 +147,12 @@ fi
 dc run --rm --no-deps -v "$B:/backups" api python /backups/backup_objects.py
 ~~~
 
-确保容器用户实际可访问 B（尤其旧镜像 UID）。备份 protected env、凭据文件、TLS、htpasswd、实际生效的 Compose、镜像清单/离线包与源码标识。配置若用符号链接，解析具体路径并仅备份已核实的目标文件；旧 release 与引用目标都要能重建。可用以下命令备份常规模板布局；另加实际启用的配置。备份与服务密钥同级保护。
+确保容器用户实际可访问 B（尤其旧镜像 UID）。备份 protected env、凭据文件、TLS、旧版回滚所需的 htpasswd（如有）、实际生效的 Compose、镜像清单/离线包与源码标识。配置若用符号链接，解析具体路径并仅备份已核实的目标文件；旧 release 与引用目标都要能重建。可用以下命令备份常规模板布局；另加实际启用的配置。备份与服务密钥同级保护。
 
 ~~~bash
-tar -chzf "$B/credentials.tar.gz" -C shared secrets tls backend.env postgres.env temporal-db.env temporal.env storage.env htpasswd
+files=(secrets tls backend.env postgres.env temporal-db.env temporal.env storage.env)
+if [[ -f shared/htpasswd ]]; then files+=(htpasswd); fi
+tar -chzf "$B/credentials.tar.gz" -C shared "${files[@]}"
 (cd "$B" && find . -type f ! -path './SHA256SUMS' -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && sha256sum -c SHA256SUMS)
 ~~~
 
