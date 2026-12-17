@@ -51,7 +51,7 @@ export function CustomConfigRow({ profile, version, onSelect, onEdit, onLaunch }
       <button type="button" className="link" disabled={!launch}
         title={launch ? `在控制台使用 ${version}` : "请先补全执行绑定并保存为新版本"}
         onClick={() => launch && onLaunch(launch)}>发起测评</button>
-      <button type="button" className="link" onClick={onEdit}>维护配置</button>
+      <button type="button" className="link" onClick={onEdit}>{launch ? "维护配置" : "补全执行绑定"}</button>
     </div></td>
   </tr>;
 }

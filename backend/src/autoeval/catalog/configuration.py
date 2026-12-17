@@ -549,7 +549,7 @@ async def create_version(body: CreateConfig, request: Request, principal: Princi
             if latest and latest.kind == "standard":
                 raise HTTPException(403, "Standard configurations are read-only")
             if latest and latest.model_asset_id and not body.model_asset_id:
-                raise HTTPException(409, "请在配置维护中保留模型和标准输入绑定")
+                raise HTTPException(409, "当前版本已绑定模型，请刷新页面并在配置维护中保留模型和标准输入绑定后再保存")
             if latest and not body.profile_bindings:
                 has_binding = await session.scalar(
                     select(ConfigDatasetBinding.id)

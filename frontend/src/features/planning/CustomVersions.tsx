@@ -70,6 +70,7 @@ export function CustomVersionPicker({modelId, enabled, onApply}: {
         {rows.map(r => <option key={r.id} value={r.id}>{r.display_name} · {r.version_label} · {r.id.slice(0, 8)}</option>)}
       </select></label>
       {message && <p role="status">{message}</p>}
+      <a className="link" href="#config/legacy">查看并补全未绑定模型的历史版本</a>
       {version && <p>载入 {datasets.join("、")}{conflicts.length > 0 && "。将替换已选择的 " + conflicts.join("、")}</p>}
       <button type="button" className="primary" disabled={!version} onClick={() => {
         if (version) { onApply(version); setOpen(false); }

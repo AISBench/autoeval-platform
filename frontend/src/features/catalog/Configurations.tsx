@@ -13,7 +13,8 @@ import { VersionBindings } from "./VersionBindings";
 import type { VersionBinding } from "../evaluation/types";
 import { ParameterCards } from "./parameterCards";
 
-export function Configurations({ profiles, setProfiles, go, notify, owner, onOwnerChange, onLaunch }: {
+export function Configurations({ legacy = false, profiles, setProfiles, go, notify, owner, onOwnerChange, onLaunch }: {
+  legacy?: boolean;
   onLaunch: (config: ConfigLaunch) => void;
   profiles: Profile[];
   setProfiles: (p: Profile[]) => void;
@@ -29,7 +30,8 @@ export function Configurations({ profiles, setProfiles, go, notify, owner, onOwn
     apiGetOptions<{benchmark: string}[]>("/test-configs/standard-options", controller.signal).then(({data}) => setCatalogNames([...new Set(data.map(row => row.benchmark === "GPQA_Diamond" ? "GPQA" : row.benchmark))])).catch(() => { if (!controller.signal.aborted) setCatalogError("AISBench 数据集目录加载失败，请重新打开页面。"); });
     return () => controller.abort();
   }, []);
-  const [kind, setKind] = useState("标准配置");
+  const [kind, setKind] = useState(legacy ? "自定义配置" : "标准配置");
+  const [unboundOnly, setUnboundOnly] = useState(legacy);
   const [officialVersion, setOfficialVersion] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(5);
@@ -54,7 +56,10 @@ export function Configurations({ profiles, setProfiles, go, notify, owner, onOwn
     : standardVersions[0] || "";
   const officialRows = profiles.filter((p) => p.official && p.versions.includes(currentOfficialVersion));
   // “只看我”由后端在分页前过滤（见 useProfiles），这里只做名称搜索。
-  const filtered = (kind === "历史标准配置" ? officialRows : profiles.filter((p) => !p.official))
+  const customRows = profiles.filter(p => !p.official).map(p => unboundOnly ? {
+    ...p, versions: p.versions.filter(v => !p.versionMeta?.[v]?.binding?.modelId),
+  } : p).filter(p => p.versions.length);
+  const filtered = (kind === "历史标准配置" ? officialRows : customRows)
     .filter((p) => [p.name, p.source, p.model, p.modelId].join(" ").toLowerCase().includes(query.toLowerCase()));
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, pageCount);
@@ -96,6 +101,12 @@ export function Configurations({ profiles, setProfiles, go, notify, owner, onOwn
         标准配置只读；自定义配置保存为新版本，历史版本保持不变。
       </Note>
       <div className="config-toolbar">
+        {kind === "自定义配置" && <label>
+          <input type="checkbox" checked={unboundOnly} onChange={event => {
+            setUnboundOnly(event.target.checked);
+            setPage(1);
+          }} /> 仅看未绑定模型的历史版本
+        </label>}
         <input aria-label="搜索配置" placeholder="搜索配置名称或来源" value={query} onChange={(e) => setQuery(e.target.value)} />
         <label className="select-field"><span>创建人</span>
           <select aria-label="配置创建人筛选" value={owner} onChange={(e) => onOwnerChange(e.target.value)}>
@@ -272,6 +283,7 @@ export function Configurations({ profiles, setProfiles, go, notify, owner, onOwn
                         };
                         setProfiles(target ? profiles.map((p) => p.id === key ? saved : p) : [...profiles, saved]);
                         setVersions(current => ({...current, [key]: versionName.trim()}));
+                        setUnboundOnly(false);
                         setEditing(null);
                         notify("配置已保存到后端，刷新后可重新加载。");
                       } catch (error) {
