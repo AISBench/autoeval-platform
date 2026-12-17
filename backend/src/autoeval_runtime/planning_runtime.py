@@ -1615,6 +1615,12 @@ def execute(folder, spec):
             "Config.dump = _safe_dump\n"
         )
         environment = dict(os.environ)
+        if config.get("subcommand") == "pier_agent":
+            # Pier 在进程内用 tempfile 生成额外的 compose 资源覆盖文件（含 Node CPU clamp 挂载）。
+            # 容器内 /tmp 对宿主机 Docker daemon 不可见，改到宿主与容器同路径挂载的输出目录。
+            pier_tmp = output / ".autoeval-tmp"
+            pier_tmp.mkdir(exist_ok=True)
+            environment["TMPDIR"] = str(pier_tmp)
         contract = spec.get("case_contract")
         tool_root = config["params"].get("ais_bench_root")
         if config.get("subcommand") == "llm_accuracy" and contract:

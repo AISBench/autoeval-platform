@@ -72,6 +72,11 @@ def build_configs(mode):
         options["extra_body"] = {"thinking": {"type": "disabled"}}
     if max_tokens := os.getenv("MINISWE_MAX_TOKENS"):
         options["max_tokens"] = int(max_tokens)
+    if raw_options := os.getenv("MINISWE_MODEL_KWARGS"):
+        extra = json.loads(raw_options)
+        if not isinstance(extra, dict):
+            raise ValueError("MINISWE_MODEL_KWARGS must be a JSON object")
+        options.update(extra)
     return config
 
 

@@ -27,7 +27,8 @@ FAMILY_PYTHON = {"harbor": "/opt/venvs/harbor/bin/python", "pier": "/opt/venvs/p
 IN_IMAGE_TOOL_ROOT = "/benchmark"
 AISBENCH_DATASETS_TARGET = "/benchmark/ais_bench/datasets"
 # Harbor 场景在网络上的预算：预检要求该值大于节点已占用的 Docker 网络数
-HARBOR_NETWORK_CAPACITY = "16"
+# 兼容 64 并发评测（每个 DeepSWE Case 使用独立容器网络）
+HARBOR_NETWORK_CAPACITY = "128"
 # 宿主机辅助资产在运行容器内的挂载点（Harbor 从此目录按 agent 名挑选离线包）
 HOST_ASSET_TARGETS = {"mini-swe-agent": "/opt/autoeval/agent-deps"}
 # Harbor 场景镜像内运行 AISBench/Harbor 的解释器（场景描述符声明，与节点无关）

@@ -49,6 +49,7 @@ PROCESS_ENV = [
     "MINISWE_COST_LIMIT",
     "MINISWE_REQUEST_TIMEOUT",
     "MINISWE_MAX_TOKENS",
+    "MINISWE_MODEL_KWARGS",
     "MINISWE_THINKING_DISABLED",
 ]
 
@@ -139,7 +140,7 @@ class ControllerMiniSwe(BaseAgent):
             child_env = {key: os.environ[key] for key in PROCESS_ENV if key in os.environ}
             child_env.update(
                 MINISWE_TRIAL_CONTAINER=container_id,
-                MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT="1",
+                MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT="8",
                 LITELLM_LOCAL_MODEL_COST_MAP="True",
                 LITELLM_TELEMETRY="False",
                 MSWEA_COST_TRACKING="ignore_errors",
@@ -148,6 +149,11 @@ class ControllerMiniSwe(BaseAgent):
                 MSWEA_SILENT_STARTUP="1",
                 PYTHONDONTWRITEBYTECODE="1",
             )
+            # 模型 API 直连（任务容器通过 --add-host 解析），避免外部 HTTP 代理不可用时中断评测
+            no_proxy = ",".join(
+                part for part in (child_env.get("NO_PROXY", ""), "api.deepseek.com") if part
+            )
+            child_env.update(NO_PROXY=no_proxy, no_proxy=no_proxy)
             payload = {"model": self.model_name, "instruction": instruction, "trajectory": str(raw)}
             with console.open("wb") as log:
                 proc = await asyncio.create_subprocess_exec(

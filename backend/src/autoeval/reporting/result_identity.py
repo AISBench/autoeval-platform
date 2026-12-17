@@ -59,12 +59,29 @@ def result_case_aliases(dataset, samples):
     and unknown sample IDs remain invalid.
     """
     aliases = {s["tool_case_id"]: s["sample_id"] for s in samples}
+    # Pier 用 trial 目录名 ``<task>__<随机>`` 汇总结果：任务名按 ``name[:32].rstrip("_-")`` 截断；
+    # 仅当截断结果能唯一对应一个样本时补别名，避免碰撞误映射。
+    prefixes: dict[str, set[str]] = {}
+    for sample in samples:
+        for key in (sample["sample_id"], sample["tool_case_id"]):
+            if len(key) > 32:
+                short = key[:32]
+                prefixes.setdefault(short, set()).add(sample["sample_id"])
+                prefixes.setdefault(short.rstrip("_-"), set()).add(sample["sample_id"])
+    for prefix, targets in prefixes.items():
+        if len(targets) == 1:
+            aliases.setdefault(prefix, next(iter(targets)))
     namespace = {"AutomationBench": "automationbench/", "DeepSWE": "datacurve/"}.get(dataset)
     if namespace:
         for sample in samples:
             native = sample["tool_case_id"]
             if not native.startswith(namespace):
                 aliases[namespace + native] = sample["sample_id"]
+                if len(native) > 32:
+                    for short in (native[:32], native[:32].rstrip("_-")):
+                        targets = prefixes.get(short)
+                        if targets and len(targets) == 1:
+                            aliases.setdefault(namespace + short, next(iter(targets)))
     return aliases
 
 
