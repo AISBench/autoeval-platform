@@ -2,7 +2,7 @@
 
 ## 新部署与升级
 
-共享 HTTPS 入口直接显示平台的“登录工作空间”。在受保护的环境文件配置登录提供方或平台账号，保留 TLS 私钥和 CA 信任链。使用无会话浏览器验收首页，未登录访问 `/api/autoeval/v1/admin/config` 应返回 401 且无 Basic 挑战。旧站点使用[平台升级脚本](../../docs/operations/platform-update.md)迁移网关配置。
+共享 HTTPS 入口直接显示平台的“登录工作空间”。在受保护的 shared/backend.env 中明确选择 `AE_AUTH_MODE=oauth`、`aiclusterhub` 或 `password`。隔离内网按[首位超级管理员初始化](../../backend/README.md#隔离内网的首位超级管理员)准备密码账号。保留 TLS 私钥和 CA 信任链。使用无会话浏览器验收首页，未登录访问 `/api/autoeval/v1/admin/config` 应返回 401 且无 Basic 挑战。旧站点使用[平台升级脚本](../../docs/operations/platform-update.md)迁移网关配置。
 
 ## 历史试用发布记录
 

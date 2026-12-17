@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     planning_container_config: str | None = None
     model_config = SettingsConfigDict(env_prefix="AE_", env_file=".env", extra="ignore")
     environment: Literal["development", "test", "production"] = "development"
-    auth_mode: Literal["local", "oauth", "aiclusterhub"] = "local"
+    auth_mode: Literal["local", "oauth", "aiclusterhub", "password"] = "local"
     # AiClusterHub 对接层注入的预共享 token：仅 auth_mode=aiclusterhub 时使用
     aiclusterhub_token: SecretStr = SecretStr("")
     # 逗号分隔的纯文本列表（NoDecode 跳过 pydantic-settings 的 JSON 解码）
@@ -137,8 +137,11 @@ class Settings(BaseSettings):
         if self.auth_mode == "local":
             # 免登录（local）模式仅限开发/测试环境。
             raise ValueError(
-                "Production requires OAuth identity; AE_AUTH_MODE=local is development only"
+                "Production requires platform login; AE_AUTH_MODE=local is development only"
             )
+        if self.auth_mode == "password":
+            self._ensure_secure_public_endpoints()
+            return self
         if self.auth_mode == "aiclusterhub":
             # 由 AiClusterHub 对接层注入 token 与用户头，不依赖 OAuth provider 凭据，
             # 但前端源与回调地址仍需为非本机的 HTTPS 地址。

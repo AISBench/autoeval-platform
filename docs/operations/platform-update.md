@@ -31,7 +31,11 @@ bash "$SCRIPT" check
 
 check 校验包、架构和提交，导入本地镜像，在新目录解包网页并验证网关配置；临时 API 容器读取当前迁移版本和目标 head。此阶段不切换服务。检查输出中的服务清单；运行中与 API 使用同一镜像的可选 Worker 会被纳入。其他需要同步升级的同项目角色在 check 前设置，例如 `export EXTRA_SERVICES=langfuse`。独立 Compose 项目中的进程需单独协调。
 
-共享入口使用平台内登录。先在受保护的 API 环境文件设置 `AE_AUTH_MODE=oauth`，配置可用的登录方式以及本环境的 HTTPS 回调地址。check 从当前网关复制站点配置到本次发布目录，只迁移仓库旧试用版的 Basic 认证。自定义认证规则需要按域名和路由核对，原配置保留供回滚。外层统一网关也要对 AutoEval 入口取消 Basic 挑战。离线升级包必须携带本次源码的升级脚本。
+在执行 check 前完成以下准备。离线升级包必须携带本次源码的升级脚本。
+
+- 在受保护的 API 环境文件明确设置 `AE_AUTH_MODE`，检查旧 Compose 的 `environment` 是否覆盖了 `env_file`。生产环境使用 HTTPS，按[后端身份配置](../../backend/README.md#生产-oauth-与诊断接口)配置前端和回调地址。OAuth 站点选择 `oauth`，升级前验证提供方可访问且已完成管理员登录。AiClusterHub 子应用选择 `aiclusterhub` 并核对透传令牌与管理员原生登录。
+- 隔离内网选择 `password`。已有超管时，先在原系统创建、提升并验证密码超管。仅在尚无任何超管的首次部署或旧系统升级时，在 check 和 apply 前设置 `export BOOTSTRAP_ADMIN=site-admin`，按现场需要替换用户名。apply 在数据库升级后、服务启动前通过交互终端收取密码，完成后执行 `unset BOOTSTRAP_ADMIN`。不得把密码写入脚本或环境变量。未指定初始化用户名时，密码模式会在停机前检查现有密码超管。详见[离线建号](../../backend/README.md#隔离内网的首位超级管理员)。
+- check 和 apply 都要求当前网关运行。脚本复制容器的 `/etc/nginx/conf.d/default.conf`，只迁移旧试用版 Basic 认证。自定义 Basic 规则会中止升级，先逐域名和路由核对。新网关只读挂载本次发布目录下的配置，修改原部署目录的 nginx.conf 不再生效。保留原配置、挂载目录和外层网关设置用于回滚，平台登录验证后再解除外层 Basic。
 
 ## 三、维护窗口内升级
 
@@ -44,8 +48,8 @@ export BACKUP_DIR="/srv/backups/platform-${REV:0:12}-$(date +%Y%m%d-%H%M%S)"
 bash "$SCRIPT" apply
 ```
 
-3. 将输出的 `platform.override.json` 作为最后一个 Compose 文件加入日常启动配置。保留 REL 内本次生成的 web 目录，网关持续挂载其中的 dist 和 nginx.conf。用真实客户端登录并核对侧栏版本与构建时记录的前端版本一致、API readiness、原 Temporal 命名空间中的 Worker 轮询、历史报告与证据对象。已有 Langfuse 的环境另验导入 Worker 和历史 Trace。用无会话浏览器验证首页直接进入“登录工作空间”，匿名请求 auth/me 和 admin/config 返回 401 且无 Basic 挑战。平台内登录验证通过后开放提交。
+3. 将 `$REL/platform.override.json` 作为最后一个 Compose 文件加入日常启动配置。该路径仅在网关启动成功后原子更新。重复 apply 会先把旧文件备份到 `$BACKUP_DIR/platform.override.json`。保留 REL 内本次生成的 web 目录，网关持续挂载其中的 dist 和 nginx.conf。用真实客户端登录并核对侧栏版本与构建时记录的前端版本一致、API readiness、原 Temporal 命名空间中的 Worker 轮询、历史报告与证据对象。已有 Langfuse 的环境另验导入 Worker 和历史 Trace。用无会话浏览器验证首页直接进入“登录工作空间”，匿名请求 auth/me 和 admin/config 返回 401 且无 Basic 挑战。平台内登录验证通过后开放提交。
 
 ## 四、失败处理
 
-check 失败时，按报错核对发布摘要、平台架构、现网项目文件、受保护配置和数据库身份。apply 在停服务后出错会中止并保留现场；先确认备份是否完整、迁移执行到了哪一步，以及新应用是否已开始写入。若迁移尚未开始，可用旧 Compose 和旧网页恢复原服务。迁移已开始且兼容性未知时，将同一备份点恢复到独立空卷，核对旧版本业务库、Temporal、S3 和报告后再切回。不要直接降级数据库或覆盖故障卷。脚本的 pg_restore 目录检查不替代隔离恢复演练。
+回滚时核对上一次生效的 Compose 文件顺序和挂载来源。若同一发布目录已更新，用备份中的 override 和对应旧版 web 目录恢复原站点配置，同时核对外层网关认证。check 失败时，按报错核对发布摘要、平台架构、现网项目文件、受保护配置和数据库身份。apply 在停服务后出错会中止并保留现场；先确认备份是否完整、迁移执行到了哪一步，以及新应用是否已开始写入。若迁移尚未开始，可用旧 Compose 和旧网页恢复原服务。迁移已开始且兼容性未知时，将同一备份点恢复到独立空卷，核对旧版本业务库、Temporal、S3 和报告后再切回。不要直接降级数据库或覆盖故障卷。脚本的 pg_restore 目录检查不替代隔离恢复演练。

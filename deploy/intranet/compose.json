@@ -153,7 +153,6 @@
       ]
     },
     "api": {
-      "environment": {"AE_AUTH_MODE": "oauth"},
       "image": "sha256:14eafb5379c53f2523a08809229a9c914b0a13a35adb201b682d3801618f187b",
       "restart": "unless-stopped",
       "env_file": [
