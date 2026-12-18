@@ -257,35 +257,58 @@ class SSHNodeTransport:
             )
         return out
 
-    def image_digest(self, reference: str) -> str | None:
+    def image_identity(self, reference: str) -> dict | None:
+        """读取镜像 inspect JSON；跨后端身份校验不能只看 ``.Id``。"""
         with self.executor.connect() as client:
             code, out, _ = self._run(
-                client, ["docker", "image", "inspect", "--format", "{{.Id}}", reference], 60
+                client,
+                ["docker", "image", "inspect", "--format", "{{json .}}", "--", reference],
+                60,
             )
-        value = out.strip().splitlines()
-        return value[0].strip() if code == 0 and value else None
+        if code != 0 or not out.strip():
+            return None
+        try:
+            payload = json.loads(out)
+        except ValueError:
+            return None
+        return payload if isinstance(payload, dict) else None
 
-    def image_digests(self, references: list[str]) -> dict[str, str | None]:
-        """一次连接批量核对镜像身份；case 数量大时避免逐条建连。"""
+    def image_identities(self, references: list[str]) -> dict[str, dict | None]:
+        """一次连接批量读取镜像 inspect JSON，避免逐条 SSH。"""
         if not references:
             return {}
         script = (
             'for ref in "$@"; do '
-            'id=$(docker image inspect --format "{{.Id}}" "$ref" 2>/dev/null) || id=""; '
-            'printf "%s\\t%s\\n" "$ref" "$id"; done'
+            'out=$(docker image inspect --format "{{json .}}" -- "$ref" 2>/dev/null) || out=""; '
+            'printf "%s\\t%s\\n" "$ref" "$out"; done'
         )
         with self.executor.connect() as client:
-            code, out, _ = self._run(
-                client, ["bash", "-c", script, "_", *references], 1800
-            )
-        result: dict[str, str | None] = {}
+            code, out, _ = self._run(client, ["bash", "-c", script, "_", *references], 1800)
+        result: dict[str, dict | None] = {}
         if code != 0:
             return {reference: None for reference in references}
         for line in out.splitlines():
-            reference, _, digest = line.partition("\t")
-            if reference:
-                result[reference] = digest.strip() or None
+            reference, _, payload = line.partition("\t")
+            if not reference:
+                continue
+            try:
+                parsed = json.loads(payload) if payload.strip() else None
+            except ValueError:
+                parsed = None
+            result[reference] = parsed if isinstance(parsed, dict) else None
+        for reference in references:
+            result.setdefault(reference, None)
         return result
+
+    def image_digest(self, reference: str) -> str | None:
+        identity = self.image_identity(reference)
+        return _image_identity_actual(identity)
+
+    def image_digests(self, references: list[str]) -> dict[str, str | None]:
+        return {
+            reference: _image_identity_actual(identity)
+            for reference, identity in self.image_identities(references).items()
+        }
 
     def upload(
         self,
@@ -464,6 +487,92 @@ def _image_digest(image_id: str) -> str:
     return str(image_id).split("@")[-1]
 
 
+def _image_content_id(document: dict | None) -> str | None:
+    """跨 Docker 存储后端稳定的镜像内容指纹。
+
+    containerd image store 下 ``docker image inspect .Id`` 是 manifest/index digest，
+    传统 overlay2 下是 config digest；两者数值不同但 ``Config`` 与 ``RootFS.Layers``
+    一致。对规范化后的公共内容字段求 SHA-256，可在任意后端复核同一镜像。
+    """
+    if not isinstance(document, dict):
+        return None
+    config = document.get("Config")
+    layers = (document.get("RootFS") or {}).get("Layers")
+    if config is None or not isinstance(layers, list):
+        return None
+    payload = {
+        "architecture": document.get("Architecture"),
+        "os": document.get("Os"),
+        "created": document.get("Created"),
+        "config": config,
+        "layers": layers,
+    }
+    raw = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def _image_identity_actual(document: dict | None) -> str | None:
+    if not isinstance(document, dict):
+        return None
+    value = document.get("Id")
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _image_identity_digests(document: dict | None) -> set[str]:
+    if not isinstance(document, dict):
+        return set()
+    digests: set[str] = set()
+
+    def add(value) -> None:
+        if not isinstance(value, str):
+            return
+        text = value.strip()
+        if len(text) == 71 and text.startswith("sha256:"):
+            digests.add(text)
+            return
+        if "@sha256:" in text:
+            digest = text.rsplit("@", 1)[1]
+            if len(digest) == 71 and digest.startswith("sha256:"):
+                digests.add(digest)
+
+    add(document.get("Id"))
+    descriptor = document.get("Descriptor")
+    if isinstance(descriptor, dict):
+        add(descriptor.get("digest"))
+    for item in document.get("RepoDigests") or []:
+        add(item)
+    content = _image_content_id(document)
+    if content:
+        digests.add(content)
+    return digests
+
+
+def _image_identity_matches(document: dict | None, expected: str) -> bool:
+    if not isinstance(document, dict):
+        return False
+    expected_digest = _image_digest(expected)
+    if expected_digest in _image_identity_digests(document):
+        return True
+    # 兼容只返回单个 Id 的轻量测试节点/旧适配器
+    actual = _image_identity_actual(document)
+    return actual is not None and _image_digest(actual) == expected_digest
+
+
+def _loaded_image_reference(output: object) -> str | None:
+    if not isinstance(output, str):
+        return None
+    for line in reversed(output.splitlines()):
+        text = line.strip()
+        for prefix in ("Loaded image ID:", "Loaded image:"):
+            if text.startswith(prefix):
+                reference = text[len(prefix) :].strip()
+                if reference:
+                    return reference
+    return None
+
+
 def _require_space(node, required: int | None, path: str) -> None:
     if not required:
         return
@@ -543,11 +652,18 @@ def execute_runtime_component(
     if report is not None:
         report("checking", 0)
     log("checking", f"核对目标机镜像身份 {spec.image_id}")
-    actual = node.image_digest(spec.image_id)
-    if actual == expected and not (force or spec.force):
+    if hasattr(node, "image_identity"):
+        identity = node.image_identity(spec.image_id)
+        actual = _image_identity_actual(identity)
+        matched = _image_identity_matches(identity, expected)
+    else:
+        actual = node.image_digest(spec.image_id)
+        matched = actual is not None and _image_digest(actual) == expected
+    if matched and not (force or spec.force):
         if report is not None:
             report("verifying", 0)
         log("verifying", "目标机已存在同一镜像，跳过下载与导入")
+        actual = actual or expected
         return {
             "state": "skipped",
             "stage": "verifying",
@@ -569,17 +685,43 @@ def execute_runtime_component(
     remote = _remote_archive(node, spec)
     if report is not None:
         report("installing", fetched.size)
-    node.run(["docker", "load", "-i", remote], timeout=7200)
+    load_output = node.run(["docker", "load", "-i", remote], timeout=7200)
     if report is not None:
         report("verifying", fetched.size)
     log("installing", "docker load 完成，复核导入后镜像身份")
-    actual = node.image_digest(spec.image_id)
-    if actual != expected:
-        raise DeploymentStepError(
-            "image_identity_mismatch",
-            "导入后镜像身份与清单不一致",
-            {"expected": expected, "actual": actual},
-        )
+    loaded_reference = _loaded_image_reference(load_output)
+    if hasattr(node, "image_identity") and loaded_reference:
+        loaded_identity = node.image_identity(loaded_reference)
+        actual = _image_identity_actual(loaded_identity)
+        if not actual:
+            raise DeploymentStepError(
+                "image_identity_mismatch",
+                "导入后无法核对已加载镜像身份",
+                {
+                    "expected": expected,
+                    "loaded_reference": loaded_reference,
+                },
+            )
+    else:
+        if hasattr(node, "image_identity"):
+            identity = node.image_identity(spec.image_id)
+            actual = _image_identity_actual(identity)
+            matched = _image_identity_matches(identity, expected)
+        else:
+            actual = node.image_digest(spec.image_id)
+            matched = actual is not None and _image_digest(actual) == expected
+        if not matched or not actual:
+            raise DeploymentStepError(
+                "image_identity_mismatch",
+                "导入后镜像身份与清单不一致",
+                {
+                    "expected": expected,
+                    "actual": actual,
+                    "loaded_reference": loaded_reference,
+                },
+            )
+    # 入库记录目标机实际可用的镜像 ID：containerd 与 classic daemon 的 Id 口径可能不同，
+    # 后续创建任务容器必须使用目标机自己的 Docker 能解析的 ID。
     node.remove(remote)
     return {
         "state": "succeeded",
@@ -861,14 +1003,29 @@ def execute_dataset_component(
     missing_cases: list[dict] = []
     if spec.cases:
         references = [str(case["reference"]) for case in spec.cases]
-        if hasattr(node, "image_digests"):
+        if hasattr(node, "image_identities"):
+            identities = node.image_identities(references)
+        elif hasattr(node, "image_identity"):
+            identities = {
+                reference: node.image_identity(reference) for reference in references
+            }
+        elif hasattr(node, "image_digests"):
             digests = node.image_digests(references)
+            identities = {
+                reference: ({"Id": digests.get(reference)} if digests.get(reference) else None)
+                for reference in references
+            }
         else:
-            digests = {reference: node.image_digest(reference) for reference in references}
+            identities = {}
+            for reference in references:
+                digest = node.image_digest(reference)
+                identities[reference] = {"Id": digest} if digest else None
         for case in spec.cases:
-            actual = digests.get(str(case["reference"]))
-            if actual == case["image_id"]:
+            reference = str(case["reference"])
+            identity = identities.get(reference)
+            if _image_identity_matches(identity, str(case["image_id"])):
                 continue
+            actual = _image_identity_actual(identity)
             missing_cases.append(
                 {
                     "case_id": case["case_id"],
@@ -1164,7 +1321,10 @@ async def _fail_component(sessions, component_id, exc: Exception) -> None:
         await _mark_logs_complete(session, row.deployment_id, row.component_key, row.attempt_id)
 
 
-async def _upsert_runtime_inventory(session, deployment, entry: dict) -> None:
+async def _upsert_runtime_inventory(
+    session, deployment, entry: dict, image_id: str | None = None
+) -> None:
+    selected_image_id = str(image_id or entry.get("image_id") or "")
     row = await session.scalar(
         select(RuntimeInventory).where(
             RuntimeInventory.ssh_resource_id == deployment.ssh_resource_id,
@@ -1179,14 +1339,14 @@ async def _upsert_runtime_inventory(session, deployment, entry: dict) -> None:
             runtime_version=deployment.runtime_version,
             os=str(entry.get("os") or "linux"),
             arch=deployment.arch,
-            image_id=str(entry.get("image_id") or ""),
+            image_id=selected_image_id,
             manifest_sha256=deployment.manifest_sha256,
             installed_at=datetime.now(UTC),
         )
         session.add(row)
     else:
         row.state = "installed"
-        row.image_id = str(entry.get("image_id") or row.image_id)
+        row.image_id = selected_image_id
         row.installed_at = datetime.now(UTC)
 
 
@@ -1284,7 +1444,15 @@ async def _finalize(sessions, deployment_id, entry: dict) -> str:
             and all(row.state in completed for row in runtime_rows)
             and all(row.state in completed for row in host_rows)
         ):
-            await _upsert_runtime_inventory(session, deployment, entry)
+            actual_image_id = None
+            for row in runtime_rows:
+                receipt = row.receipt if isinstance(row.receipt, dict) else {}
+                if str(receipt.get("image_digest") or "").strip():
+                    actual_image_id = str(receipt["image_digest"])
+                    break
+            await _upsert_runtime_inventory(
+                session, deployment, entry, actual_image_id
+            )
         for row in host_rows:
             # 已就绪而跳过（stage=skipped）的项库存不变；只有经过执行端复验的项才写入
             if row.state in completed and row.stage != "skipped":

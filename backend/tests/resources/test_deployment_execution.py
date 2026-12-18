@@ -239,6 +239,100 @@ def test_runtime_component_force_reimports_present_image():
     assert source.calls
 
 
+def test_runtime_component_accepts_cross_backend_loaded_identity():
+    class CrossBackendNode(FakeNode):
+        def __init__(self):
+            super().__init__(image=None)
+            self.loaded = False
+            self.tag = "autoeval/pier-pier_agent:test"
+            self.actual = "sha256:" + "d" * 64
+
+        def image_identity(self, reference):
+            if self.loaded and reference == self.tag:
+                return {
+                    "Id": self.actual,
+                    "Architecture": "amd64",
+                    "Os": "linux",
+                    "Created": "2026-01-01T00:00:00Z",
+                    "Config": {"Cmd": ["/bin/sh"]},
+                    "RootFS": {"Layers": ["sha256:" + "e" * 64]},
+                }
+            return None
+
+        def run(self, argv, *, timeout=300):
+            super().run(argv, timeout=timeout)
+            if list(argv[:2]) == ["docker", "load"]:
+                self.loaded = True
+                return f"Loaded image: {self.tag}\n"
+            return ""
+
+    node = CrossBackendNode()
+    result = execute_runtime_component(
+        runtime_spec(), source=FakeSource(), node=node, key_prefix="p", log=lambda *_: None
+    )
+    assert result["state"] == "succeeded"
+    assert result["image_digest"] == node.actual
+    assert result["receipt"]["image_digest"] == node.actual
+
+
+def test_runtime_component_skips_by_descriptor_identity():
+    class DescriptorNode(FakeNode):
+        def image_identity(self, reference):
+            return {
+                "Id": "sha256:" + "d" * 64,
+                "Descriptor": {"digest": IMAGE_DIGEST},
+            }
+
+    node = DescriptorNode(image=None)
+    result = execute_runtime_component(
+        runtime_spec(), source=FakeSource(), node=node, key_prefix="p", log=lambda *_: None
+    )
+    assert result["state"] == "skipped"
+    assert result["image_digest"] == "sha256:" + "d" * 64
+
+
+def test_dataset_component_matches_case_by_content_identity():
+    document = {
+        "Id": "sha256:" + "d" * 64,
+        "Architecture": "amd64",
+        "Os": "linux",
+        "Created": "2026-01-01T00:00:00Z",
+        "Config": {"Cmd": ["/bin/sh"]},
+        "RootFS": {"Layers": ["sha256:" + "e" * 64]},
+    }
+    payload = {
+        "architecture": document["Architecture"],
+        "os": document["Os"],
+        "created": document["Created"],
+        "config": document["Config"],
+        "layers": document["RootFS"]["Layers"],
+    }
+    content_id = "sha256:" + hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+    class IdentityNode(FakeNode):
+        def image_identities(self, references):
+            return {reference: document for reference in references}
+
+    node = IdentityNode(
+        shas={f"{PRIMARY}/task.toml": FILE_SHA},
+        counts={PRIMARY: 113},
+    )
+    spec = dataset_spec(
+        cases=(
+            {
+                "case_id": "case-1",
+                "reference": "registry/case:1",
+                "image_id": content_id,
+            },
+        )
+    )
+    result = execute_dataset_component(spec, node=node, log=lambda *_: None)
+    assert result["state"] == "succeeded"
+    assert result["receipt"]["cases_verified"] == 1
+
+
 def test_runtime_component_reports_identity_drift():
     source = FakeSource()
     node = FakeNode(image=None)

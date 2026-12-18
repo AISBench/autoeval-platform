@@ -9,10 +9,17 @@ from __future__ import annotations
 
 import hashlib
 import subprocess
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any
 
+from .image_identity import (
+    actual_image_id,
+    image_identity_matches,
+    inspect_document,
+    loaded_image_reference,
+)
 from .protocol import ContractError, ErrorCode
 
 CommandResult = subprocess.CompletedProcess
@@ -53,11 +60,7 @@ def image_digest(image_id: str) -> str:
 
 def inspect_image(reference: str, *, runner: Runner = run_command) -> str | None:
     """返回目标机上的完整镜像摘要；不存在或命令失败时返回 ``None``。"""
-    completed = runner(["docker", "image", "inspect", "--format", "{{.Id}}", reference])
-    if completed.returncode != 0:
-        return None
-    value = completed.stdout.decode("utf-8", "replace").strip().splitlines()
-    return value[0].strip() if value else None
+    return actual_image_id(inspect_document(reference, runner=runner))
 
 
 @dataclass(frozen=True)
@@ -121,13 +124,15 @@ def import_image(
             {"archive": str(archive), "stderr": _tail(completed.stderr)},
         )
 
-    actual = inspect_image(expected_image_id, runner=runner)
-    if actual != expected:
+    reference = loaded_image_reference(completed.stdout) or expected_image_id
+    document = inspect_document(reference, runner=runner)
+    if document is None or not image_identity_matches(document, expected_image_id):
         raise ContractError(
             ErrorCode.RELEASE_REJECTED,
             "导入后镜像身份与清单不一致",
-            {"expected": expected, "actual": actual},
+            {"expected": expected, "actual": actual_image_id(document)},
         )
+    actual = actual_image_id(document)
     return {
         "image_id": expected_image_id,
         "image_digest": actual,
@@ -192,19 +197,20 @@ def check_install(
 ) -> dict:
     """只读或落盘校验：镜像身份必须匹配；辅助资产按需校验并解包。"""
     expected = image_digest(expected_image_id)
-    actual = inspect_image(expected_image_id, runner=runner)
-    if actual is None:
+    document = inspect_document(expected_image_id, runner=runner)
+    if document is None:
         raise ContractError(
             ErrorCode.RUNTIME_MISSING,
             "目标机未安装该镜像",
             {"image_id": expected_image_id},
         )
-    if actual != expected:
+    if not image_identity_matches(document, expected_image_id):
         raise ContractError(
             ErrorCode.RELEASE_REJECTED,
             "目标机镜像身份与清单不一致",
-            {"expected": expected, "actual": actual},
+            {"expected": expected, "actual": actual_image_id(document)},
         )
+    actual = actual_image_id(document)
 
     record: dict[str, Any] = {
         "image_id": expected_image_id,
