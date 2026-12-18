@@ -1,6 +1,7 @@
 """核对原生 Pier 的 Linux x86_64 Docker 引擎与 DeepSWE v1.1 任务镜像。"""
 
 import argparse
+import hashlib
 import json
 import platform
 import re
@@ -17,6 +18,30 @@ def docker(*args):
     if proc.returncode:
         raise ValueError(f"Docker 命令失败：{' '.join(args)}")
     return proc.stdout.strip()
+
+
+def image_content_id(document):
+    payload = {
+        "architecture": document.get("Architecture"),
+        "os": document.get("Os"),
+        "created": document.get("Created"),
+        "config": document.get("Config"),
+        "layers": (document.get("RootFS") or {}).get("Layers"),
+    }
+    raw = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def image_identity_matches(document, expected):
+    digests = {document.get("Id"), image_content_id(document)}
+    descriptor = document.get("Descriptor")
+    if isinstance(descriptor, dict):
+        digests.add(descriptor.get("digest"))
+    for item in document.get("RepoDigests") or []:
+        digests.add(str(item).split("@")[-1])
+    return expected in digests
 
 
 def task_images(path):
@@ -70,11 +95,19 @@ def check(args):
             image_id = expected.get(tag, "")
             if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
                 raise ValueError(f"{name} 的镜像未锁定在发布清单：{tag}")
-            found = docker(
-                "image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", "--", tag
+            found = json.loads(
+                docker("image", "inspect", "--format", "{{json .}}", "--", tag)
             )
-            if found != f"{image_id} linux/amd64":
-                raise ValueError(f"{name} 的本地镜像 ID 或架构不符：{tag} ({found})")
+            arch = str(found.get("Architecture") or "").lower()
+            if (
+                not image_identity_matches(found, image_id)
+                or found.get("Os") != "linux"
+                or arch not in {"amd64", "x86_64"}
+            ):
+                raise ValueError(
+                    f"{name} 的本地镜像身份或架构不符：{tag} "
+                    f"({found.get('Id')} {found.get('Os')}/{arch})"
+                )
             checked[tag] = image_id
     if args.all and primary_tags != set(expected):
         raise ValueError("全量任务引用的镜像与此版任务镜像清单不符")
