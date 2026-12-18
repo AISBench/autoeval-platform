@@ -157,12 +157,10 @@ def _case_id(trial_dir: Path, result: dict | None) -> str:
     if result is not None:
         task_name = result.get("task_name")
         if isinstance(task_name, str) and task_name:
-            name = task_name.split("/", 1)[-1]
-            if name:
-                return name
-    if "__" in trial_dir.name:
-        return trial_dir.name.split("__", 1)[0]
-    return trial_dir.name
+            if "/" in task_name:
+                return task_name.split("/", 1)[1]
+            return task_name.split("__", 1)[0] if "__" in task_name else task_name
+    return trial_dir.name.split("__", 1)[0]
 
 
 def _case_status(exception_info: object) -> str:
