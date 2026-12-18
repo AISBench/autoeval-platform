@@ -187,9 +187,12 @@ async def copy_compilation(compilation_id: uuid.UUID, body: CompilationCopy, req
         config = payload["config"]
         params = config["params"]
         runtime = payload.setdefault("runtime_config", {})
-        agent = config["subcommand"] == "harbor_agent"
+        agent = config["subcommand"] in {"harbor_agent", "pier_agent"}
+        from autoeval.evaluation.tool_dispatch import tool_for
+
+        concurrency_field = tool_for({"compilation": payload}).concurrency_field
         changes = {"execution": body.execution, "ais_bench_root": body.tool_root,
-                   "n_concurrent_trials" if agent else "batch_size": body.concurrency}
+                   concurrency_field: body.concurrency}
         if body.directory or not agent or params.get("path"):
             changes["path" if agent else "datasets_dir"] = body.directory
         for key in ("ais_bench_root", "path", "datasets_dir"):
@@ -464,6 +467,8 @@ class DatasetEnvironmentPreview(BaseModel):
     image_id: str | None
     readonly_mounts: list[str | dict[str, str]]
     blocking_reasons: list[str]
+    # 场景库存解析结果：唯一 Runtime 身份、数据集准备状态与阻塞原因
+    runtime_selection: dict | None = None
 
 
 @router.post("/resources/preview", response_model=Envelope[list[DatasetEnvironmentPreview]])

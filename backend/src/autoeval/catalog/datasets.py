@@ -54,7 +54,14 @@ def storage(settings):
         aws_access_key_id=settings.s3_access_key.get_secret_value(),
         aws_secret_access_key=settings.s3_secret_key.get_secret_value(),
         region_name="us-east-1",
-        config=Config(connect_timeout=3, read_timeout=5, retries={"max_attempts": 1}),
+        config=Config(
+            connect_timeout=3,
+            read_timeout=5,
+            retries={"max_attempts": 1},
+            # 兼容 Moto S3：分段上传对象的校验和头与整对象不一致，按需计算/校验避免误报
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+        ),
     )
 
 

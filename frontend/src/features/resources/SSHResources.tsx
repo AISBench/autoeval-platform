@@ -3,8 +3,10 @@ import { Card } from "../../shared/ui/Card";
 import { TableWrap } from "../../shared/ui/TableWrap";
 import { REGISTRY_PAGE_SIZE } from "../../shared/constants";
 import { OffsetPagination } from "../../shared/ui/OffsetPagination";
+import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { useEffect, useState } from "react";
 import { apiGetOptions, apiPost } from "../../shared/api";
+import { RuntimeDeployments } from "./RuntimeDeployments";
 
 import type { NodeRegistration } from "../evaluation/types";
 import { groupSshHosts, matchesSshHost } from "../planning/sshHosts";
@@ -40,6 +42,7 @@ export function SSHResources({ adding: routeAdding, onAdd, onCancel, onSaved, on
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [deployTarget, setDeployTarget] = useState<Resource | null>(null);
   useEffect(() => {
     if (adding) return;
     const controller = new AbortController();
@@ -157,6 +160,7 @@ export function SSHResources({ adding: routeAdding, onAdd, onCancel, onSaved, on
                 <strong>{resource.binding_key}</strong><small>工作目录 {resource.workdir}</small>
                 {resource.native_tool_revision && <small>AISBench 原生 · {resource.native_tool_revision.slice(0, 12)}</small>}
                 {checks[resource.id] && <small>{checks[resource.id].time} · {checks[resource.id].detail}</small>}
+                <button type="button" onClick={() => setDeployTarget(resource)}>部署测评镜像</button>
               </div>)}
             </details> : row.shared_image ? <details>
               <summary>AISBench · {row.shared_image.version} · {Object.keys(row.datasets || {}).length} 个数据集</summary>
@@ -165,12 +169,24 @@ export function SSHResources({ adding: routeAdding, onAdd, onCancel, onSaved, on
                 {registration.mounts.map(mount => <small key={mount.target}>{mount.source} → {mount.target}</small>)}
               </div>)}
             </details> : row.native_tool_revision ? <span title={row.native_tool_revision}>AISBench 原生 · {row.native_tool_revision.slice(0, 12)}</span> : "按服务端配置"}</td>
-            <td><button disabled={busy} onClick={() => void validate(host.resources.map(resource => resource.id))}>
-              {grouped ? `验证 ${host.resources.length} 项连接` : "验证 SSH 连接"}</button></td>
+            <td><div className="deploy-row-actions">
+              <button disabled={busy} onClick={() => void validate(host.resources.map(resource => resource.id))}>
+                {grouped ? `验证 ${host.resources.length} 项连接` : "验证 SSH 连接"}</button>
+              {!grouped && <button disabled={busy} onClick={() => setDeployTarget(row)}>部署测评镜像</button>}
+            </div></td>
           </tr>;
         })}
       </tbody></table></TableWrap> : <p>没有匹配的节点。</p>}
       <OffsetPagination label="SSH 节点" offset={offset} nextOffset={offset + REGISTRY_PAGE_SIZE < filtered.length ? offset + REGISTRY_PAGE_SIZE : null} onChange={setOffset} disabled={busy} />
     </>}
+    <ManagementDrawer
+      title={`部署测评镜像${deployTarget ? ` · ${deployTarget.binding_key}` : ""}`}
+      open={Boolean(deployTarget)}
+      onOpenChange={open => { if (!open) setDeployTarget(null); }}
+      hideTrigger
+      onDismiss={() => setDeployTarget(null)}
+    >
+      {deployTarget && <RuntimeDeployments nodeId={deployTarget.id} nodeLabel={deployTarget.binding_key} />}
+    </ManagementDrawer>
   </Card>;
 }

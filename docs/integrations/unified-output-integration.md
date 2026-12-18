@@ -7,6 +7,7 @@
 - 新版编译默认不生成 `--no-template`；Docker、容器、挂载等字段移入 `runtime_config`。旧版参数与不可变编译历史保留，新编译可显式选择旧提交。不会将旧配置原地升级。
 - `adaptor_bridge.invocation` 生成独立提交键、作业目录及固定参数的调用计划；仅允许显式指定本作业输出目录收集，拒绝其他目录。它不连接服务器、不执行命令；尚未接到任务提交入口。
 - 统一输出 v1 解析校验工具、子命令、case 数量、冻结样本身份、attempt、状态与数值类型，拒绝重复尝试和未知格式。Harbor 缺少 dataset 时必须提供冻结的默认数据集。
+- 除 `ais_bench/harbor_agent` 外，统一输出也接受 `pier/pier_agent`（DeepSWE）。Pier 结果取自 `jobs/<job>/<trial>/result.json` 的 `verifier_result.rewards.reward`、`agent_result` token 与 `exception_info`；`tool` 与 `subcommand` 必须成对匹配。负数奖励、`apply_failed` 与尝试计数的判定口径与 Harbor Agent 相同。
 - Harbor 的有限负奖励按 0 分记录，逐次尝试的 `score_raw` 保留原值，`diagnostics` 标记 `negative_reward`。上游聚合值按原值保存在 `upstream_total_score`。执行失败仍计入失败样本，报告按原有完整性规则核定准确率。
 - `archive_output` 对原文及逐尝试证据归档到对象存储；数据库记录索引、工具时间、token、诊断及原始分数来源。并发重复收集幂等，内容冲突拒绝；成功重试不覆盖旧失败。原文保留字节及 SHA-256。
 - 平台 `created_at/finished_at` 是归档观测时间；`tool_metadata` 中的时间是工具报告值。缺失值保持空，时间异常仅作为诊断，不改变评分。token 合计包含当前收集的每次独立尝试，记录已知值与覆盖率；不跨多次收集叠加。

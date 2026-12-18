@@ -17,7 +17,7 @@ from autoeval.catalog.standard_inputs import StandardInputCompilation, StandardI
 
 class ToolContract(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    family: Literal["aisbench", "harbor"]
+    family: Literal["aisbench", "harbor", "pier"]
     source_url: str = Field(pattern=r"^https://[^\s]+$", max_length=1024)
     revision: str = Field(pattern=r"^[0-9a-f]{40}([0-9a-f]{24})?$")
     scorer_reference: str = Field(min_length=1, max_length=1024)
@@ -107,9 +107,11 @@ async def register_profile(body: ProfileInput, request: Request):
                 if lite is None or lite.scope != "lite" or lite.parent_id != full.id:
                     raise HTTPException(422, "Lite must belong to the selected full manifest")
             if (body.dataset_name in {"DeepSWE", "AutomationBench"}) != (
-                body.tool.family == "harbor"
+                body.tool.family in {"harbor", "pier"}
             ):
                 raise HTTPException(422, "Dataset and tool family do not match")
+            if body.tool.family == "pier" and body.dataset_name != "DeepSWE":
+                raise HTTPException(422, "Pier agent evaluates DeepSWE only")
             if body.compilation_id is not None:
                 compilation = await session.get(StandardInputCompilation, body.compilation_id)
                 if compilation is None:

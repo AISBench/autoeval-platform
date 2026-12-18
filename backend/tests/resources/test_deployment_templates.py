@@ -1,0 +1,172 @@
+"""部署合成执行模板的纯逻辑测试。"""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from autoeval.evaluation import freeze
+from autoeval.planning.planning_transport import current_template_matches
+from autoeval.resources.deployment_templates import (
+    dataset_asset_key,
+    scenario_for_benchmark,
+    template_from_selection,
+)
+
+SELECTION = {
+    "runtime": {
+        "runtime_version": "v3.1-20261119-master-r2",
+        "arch": "x86_64",
+        "manifest_sha256": "a" * 64,
+        "image_id": "autoeval/ais_bench-harbor_agent@sha256:" + "a" * 64,
+        "resolved_from": "default",
+    },
+    "datasets": [
+        {
+            "dataset_key": "deepswe",
+            "dataset_version": "0b9fabb",
+            "manifest_sha256": "b" * 64,
+            "node_path": "/home/yanhe/datasets/deep-swe/tasks",
+            "bindings": {"tasks": "/home/yanhe/datasets/deep-swe/tasks"},
+        }
+    ],
+}
+
+
+def test_template_uses_inventory_image_and_asset_mount():
+    template = template_from_selection(
+        SELECTION, family="harbor", revision="c" * 40, dataset="DeepSWE"
+    )
+    # 执行模板记录可核对的镜像身份，发布引用留在 deployed_runtime
+    assert template["image_id"] == "sha256:" + "a" * 64
+    assert template["deployed_runtime"]["image_reference"] == SELECTION["runtime"]["image_id"]
+    assert template["revision"] == "c" * 40
+    assert template["environment"] == {
+        "BFCL_PROJECT_ROOT": "/tmp/autoeval-bfcl",
+        "AE_HARBOR_NETWORK_CAPACITY": "16",
+    }
+    assert template["host_docker_socket"] is True
+    assert template["python_executable"] == "/opt/venvs/harbor/bin/python"
+    assert template["readonly_mounts"] == [
+        {
+            "source": "/home/yanhe/datasets/deep-swe/tasks",
+            "target": "/home/yanhe/datasets/deep-swe/tasks",
+        }
+    ]
+    assert template["deployed_runtime"]["dataset_key"] == "deepswe"
+    assert template["deployed_runtime"]["asset_manifest_sha256"] == "b" * 64
+
+
+def test_template_honours_container_target_override():
+    template = template_from_selection(
+        SELECTION,
+        family="harbor",
+        revision="c" * 40,
+        dataset="DeepSWE",
+        mount_target="/tasks",
+    )
+    assert template["readonly_mounts"] == [
+        {"source": "/home/yanhe/datasets/deep-swe/tasks", "target": "/tasks"}
+    ]
+
+
+def test_template_requires_runtime_and_matching_asset():
+    assert template_from_selection({"runtime": None, "datasets": SELECTION["datasets"]}, family="harbor", revision=None) is None
+    assert template_from_selection({"runtime": SELECTION["runtime"], "datasets": []}, family="harbor", revision=None) is None
+    assert (
+        template_from_selection(SELECTION, family="aisbench", revision=None, dataset="GPQA")
+        is None
+    )
+
+
+def test_dataset_and_scenario_mapping():
+    assert dataset_asset_key("DeepSWE") == "deepswe"
+    assert dataset_asset_key("GPQA") == "gpqa"
+    assert dataset_asset_key("Unknown") is None
+    assert scenario_for_benchmark("DeepSWE") == ("DeepSWE", "harbor_agent")
+    assert scenario_for_benchmark("GPQA_Diamond")[1] == "llm_accuracy"
+
+
+def test_aisbench_default_mounts_to_in_image_datasets_dir():
+    selection = {
+        "runtime": SELECTION["runtime"],
+        "datasets": [
+            {
+                "dataset_key": "gpqa",
+                "dataset_version": "smoke-v1",
+                "manifest_sha256": "b" * 64,
+                "node_path": "/home/yanhe/runtime-build/smoke/data/gpqa",
+                "bindings": {"root": "/home/yanhe/runtime-build/smoke/data/gpqa"},
+            }
+        ],
+    }
+    template = template_from_selection(
+        selection, family="aisbench", revision="c" * 40, dataset="GPQA"
+    )
+    # 精度场景不使用节点 Docker：只有 BFCL 可写目录，无网络预算与 socket 标记
+    assert template["environment"] == {"BFCL_PROJECT_ROOT": "/tmp/autoeval-bfcl"}
+    assert "host_docker_socket" not in template
+    assert "python_executable" not in template
+    # 镜像内数据目录约定：挂到 /benchmark/ais_bench/datasets
+    assert template["readonly_mounts"] == [
+        {
+            "source": "/home/yanhe/runtime-build/smoke/data/gpqa",
+            "target": "/benchmark/ais_bench/datasets",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_deployed_template_rechecks_inventory_instead_of_planning_config(monkeypatch):
+    """部署合成的模板不能从规划配置重算，改按冻结身份与当前库存比较。"""
+    task = {
+        "assigned_resource_id": "node",
+        "execution_template": {
+            "family": "harbor",
+            "image_id": "sha256:" + "a" * 64,
+            "deployed_runtime": {"dataset_key": "deepswe", "dataset_version": "0b9fabb"},
+        },
+    }
+    monkeypatch.setattr(freeze, "frozen_drift", AsyncMock(return_value=[]))
+    assert await current_template_matches(MagicMock(), None, task) is True
+    monkeypatch.setattr(
+        freeze, "frozen_drift", AsyncMock(return_value=[{"field": "runtime.image_id"}])
+    )
+    assert await current_template_matches(MagicMock(), None, task) is False
+
+
+def test_template_mounts_deployed_host_assets():
+    selection = {
+        **SELECTION,
+        "host_assets": [
+            {
+                "asset_key": "mini-swe-agent",
+                "asset_version": "debian-12-x86_64",
+                "sha256": "d" * 64,
+                "node_path": "/home/yanhe/agent-deps/mini-swe-agent",
+            },
+            {
+                "asset_key": "unknown-agent",
+                "asset_version": "v1",
+                "sha256": "e" * 64,
+                "node_path": "/home/yanhe/agent-deps/unknown",
+            },
+        ],
+    }
+    template = template_from_selection(
+        selection, family="harbor", revision="c" * 40, dataset="DeepSWE"
+    )
+    assert template["readonly_mounts"] == [
+        {
+            "source": "/home/yanhe/datasets/deep-swe/tasks",
+            "target": "/home/yanhe/datasets/deep-swe/tasks",
+        },
+        {
+            "source": "/home/yanhe/agent-deps/mini-swe-agent",
+            "target": "/opt/autoeval/agent-deps",
+        },
+    ]
+    (host,) = template["host_assets"]
+    assert host["asset_key"] == "mini-swe-agent"
+    assert host["target"] == "/opt/autoeval/agent-deps"

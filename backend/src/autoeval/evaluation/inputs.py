@@ -128,10 +128,11 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                 }
         if config["subcommand"] == "llm_accuracy" and len(params.get("datasets", [])) != 1:
             raise HTTPException(422, "Each compilation must select exactly one dataset")
-        if (spec.dataset in {"DeepSWE", "AutomationBench"}) != (
-            config["subcommand"] == "harbor_agent"
-        ):
+        agent_family = config["subcommand"] in {"harbor_agent", "pier_agent"}
+        if (spec.dataset in {"DeepSWE", "AutomationBench"}) != agent_family:
             raise HTTPException(422, "Dataset tool family mismatch")
+        if config["subcommand"] == "pier_agent" and spec.dataset != "DeepSWE":
+            raise HTTPException(422, "Pier agent evaluates DeepSWE only")
         from autoeval.planning.planning_transport import select_execution_template
 
         assignment = select_execution_template(
@@ -160,6 +161,34 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                 )
                 assignment = assigned, None
         if assignment is None:
+            # 平台部署的 Runtime + 数据集资产可直接合成执行模板，不再要求手工登记 SSH 模板
+            from autoeval.resources.deployment_templates import deployment_template
+
+            mount_target = (
+                (compiled.get("runtime_config") or {}).get("datasets_dir")
+                if config["subcommand"] == "llm_accuracy"
+                else params.get("path")
+            )
+            family = (
+                "pier"
+                if config["subcommand"] == "pier_agent"
+                else "harbor"
+                if config["subcommand"] == "harbor_agent"
+                else "aisbench"
+            )
+            for candidate in body.resource_ids or [body.resource_id]:
+                deployed_template = await deployment_template(
+                    session,
+                    candidate,
+                    dataset=spec.dataset,
+                    family=family,
+                    revision=(profile.contract or {}).get("revision"),
+                    mount_target=mount_target,
+                )
+                if deployed_template is not None:
+                    assignment = str(candidate), deployed_template
+                    break
+        if assignment is None:
             raise HTTPException(
                 422,
                 f"所选 SSH 节点缺少 {spec.dataset} 的执行模板"
@@ -167,6 +196,37 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                 "请配置节点的工具版本、镜像和数据挂载。模板匹配后，平台会自动创建独立容器。",
             )
         assigned_resource, template = assignment
+        if template is not None:
+            if config["subcommand"] in {"harbor_agent", "pier_agent"} and template.get(
+                "python_executable"
+            ):
+                # 镜像默认解释器不含场景工具，工具检查与执行统一用场景解释器
+                params["python_executable"] = template["python_executable"]
+            if config["subcommand"] == "harbor_agent":
+                deps = next(
+                    (
+                        item
+                        for item in template.get("host_assets") or []
+                        if item.get("asset_key") == "mini-swe-agent" and item.get("target")
+                    ),
+                    None,
+                )
+                if deps:
+                    # 部署模型下 Harbor 从节点已部署的离线包目录安装 Agent 依赖
+                    params["deps_path"] = deps["target"]
+        from autoeval.resources.runtime_selection import preflight_selection
+
+        # 预检接入场景库存：解析该节点已装 Runtime 与数据集准备状态（库存不可用时为 None）
+        runtime_selection = await preflight_selection(
+            session, assigned_resource, scenario=config["subcommand"], dataset=spec.dataset
+        )
+        if runtime_selection is not None and runtime_selection.get("runtime"):
+            missing_asset = any(
+                item["code"] == "dataset_asset_not_prepared"
+                for item in runtime_selection.get("blockers") or []
+            )
+            if missing_asset and resolution_error is None:
+                resolution_error = "dataset_asset_not_prepared"
         if preview:
             tasks.append(
                 {
@@ -176,6 +236,7 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                     "image_id": template["image_id"] if template else None,
                     "readonly_mounts": template["readonly_mounts"] if template else [],
                     "blocking_reasons": [resolution_error] if resolution_error else [],
+                    "runtime_selection": runtime_selection,
                 }
             )
             continue
@@ -230,34 +291,37 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
         concurrency = int(params.get(field, 1))
         if not 1 <= concurrency <= 256 or not 1 <= attempts <= 100:
             raise HTTPException(422, "Invalid concurrency or attempts")
-        tasks.append(
-            {
-                **spec.model_dump(mode="json"),
-                "assigned_resource_id": assigned_resource,
-                "assigned_resource_kind": body.resource_kind,
-                "execution_template": template,
-                **({"resolution_error": resolution_error} if resolution_error else {}),
-                "compilation": compiled,
-                "compilation_sha256": compilation.sha256,
-                "standard_baseline_source": {
-                    "source_model": source_input.source_model,
-                    "revision": source_input.revision,
-                    "repository": source_input.repository,
-                    "benchmark": source_input.benchmark,
-                    "file": copy.deepcopy(
-                        source_input.payload.get("files", {}).get("baseline.json")
-                    ),
-                },
-                "manifest_sha256": manifest.sha256,
-                "profile_sha256": profile.sha256,
-                "tool": profile.contract,
-                "samples": chosen,
-                "dataset_samples": full.sample_count,
-                "subset_scope": manifest.scope,
-                "attempts": attempts,
-                "concurrency": concurrency,
-            }
-        )
+        task = {
+            **spec.model_dump(mode="json"),
+            "assigned_resource_id": assigned_resource,
+            "assigned_resource_kind": body.resource_kind,
+            "execution_template": template,
+            "runtime_selection": runtime_selection,
+            **({"resolution_error": resolution_error} if resolution_error else {}),
+            "compilation": compiled,
+            "compilation_sha256": compilation.sha256,
+            "standard_baseline_source": {
+                "source_model": source_input.source_model,
+                "revision": source_input.revision,
+                "repository": source_input.repository,
+                "benchmark": source_input.benchmark,
+                "file": copy.deepcopy(
+                    source_input.payload.get("files", {}).get("baseline.json")
+                ),
+            },
+            "manifest_sha256": manifest.sha256,
+            "profile_sha256": profile.sha256,
+            "tool": profile.contract,
+            "samples": chosen,
+            "dataset_samples": full.sample_count,
+            "subset_scope": manifest.scope,
+            "attempts": attempts,
+            "concurrency": concurrency,
+        }
+        from autoeval.evaluation.freeze import build_frozen_identity
+
+        task["frozen_identity"] = build_frozen_identity(task)
+        tasks.append(task)
     return {
         **body.model_dump(mode="json"),
         "target": target,

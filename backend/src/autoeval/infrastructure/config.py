@@ -48,8 +48,15 @@ class Settings(BaseSettings):
     s3_bucket: str = "autoeval-evidence"
     s3_access_key: SecretStr = SecretStr("local-development")
     s3_secret_key: SecretStr = SecretStr("local-development-only")
+    # 发布索引与 Runtime/数据集对象可独立指向正式 OBS；未配置时复用 AE_S3_*
+    release_s3_endpoint: str | None = None
+    release_s3_bucket: str | None = None
+    release_s3_access_key: SecretStr | None = None
+    release_s3_secret_key: SecretStr | None = None
     dependency_timeout_seconds: float = 3.0
     poll_seconds: float = 5.0
+    # 部署下载端的对象缓存目录：以对象摘要为键，命中的重试报告零下载
+    deployment_cache_dir: Path = Path("/tmp/autoeval-deploy-cache")
     preflight_host_concurrency: int = Field(default=2, ge=1, le=2)
     secret_store_path: Path = Path(".secrets")
     unified_fixture_config: Path | None = None

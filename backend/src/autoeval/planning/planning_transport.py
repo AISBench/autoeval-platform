@@ -7,6 +7,7 @@ import errno
 import hashlib
 import importlib.metadata
 import json
+import re
 import shlex
 import stat
 import uuid
@@ -25,6 +26,71 @@ from autoeval_runtime.planning_runtime import blocking_detail, validate_spec
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = PACKAGE_ROOT.parent / "autoeval_runtime" / "planning_runtime.py"
+
+# Harbor/Pier 作业的运行中观测脚本：按 result.json 统计完成数，并给出逐 case 状态
+HARBOR_PROGRESS_SCRIPT = """import json, os, sys
+from pathlib import Path
+from datetime import datetime, timezone
+
+root = Path(sys.argv[1])
+spec = json.loads((root / 'spec.json').read_text())
+config = spec.get('compilation', {}).get('config', {})
+subcommand = config.get('subcommand')
+if subcommand not in ('harbor_agent', 'pier_agent'):
+    print((root / 'progress.json').read_text())
+    raise SystemExit(0)
+
+contract = spec.get('harbor_dispatch_contract') or {}
+expected = set(contract.get('case_ids', []))
+aliases = dict(contract.get('aliases', {}))
+if subcommand == 'pier_agent':
+    for case_id in expected:
+        aliases.setdefault('datacurve/' + case_id, case_id)
+        if len(case_id) > 32:
+            for short in (case_id[:32], case_id[:32].rstrip('_-')):
+                aliases.setdefault(short, case_id)
+                aliases.setdefault('datacurve/' + short, case_id)
+states = {}
+output = Path(os.environ.get('AE_JOB_OUTPUT_DIR', root / 'output'))
+for path in output.rglob('result.json'):
+    if path.is_symlink() or not path.resolve().is_relative_to(output.resolve()):
+        continue
+    try:
+        if not path.is_file() or path.stat().st_size > 2097152:
+            continue
+        result = json.loads(path.read_bytes())
+    except (ValueError, OSError):
+        continue
+    if not isinstance(result, dict) or not result.get('finished_at'):
+        continue
+    if subcommand == 'harbor_agent':
+        if 'agent_execution' not in result or 'verifier_result' not in result:
+            continue
+    elif not any(key in result for key in ('verifier_result', 'exception_info', 'agent_status')):
+        continue
+    name = result.get('task_name')
+    if not isinstance(name, str) or not name:
+        continue
+    case_id = aliases.get(name, name)
+    if subcommand == 'pier_agent' and '/' in name:
+        bare = name.split('/', 1)[1]
+        case_id = aliases.get(name, aliases.get(bare, bare))
+    if expected and case_id not in expected:
+        continue
+    failed = bool(result.get('exception_info'))
+    states[case_id] = 'failed' if failed or states.get(case_id) == 'failed' else 'succeeded'
+
+print(json.dumps({
+    'job_id': root.name,
+    'source': 'harbor_result_files' if subcommand == 'harbor_agent' else 'pier_result_files',
+    'finish_count': len(states), 'total_count': len(expected) or None,
+    'observed_at': datetime.now(timezone.utc).isoformat(), 'snapshot_kind': 'live',
+    'cases': [
+        {'sample_id': case_id, 'state': states[case_id]}
+        for case_id in sorted(states)[:1000]
+    ],
+}))
+"""
 
 
 def runtime_files():
@@ -81,47 +147,7 @@ async def read_container_progress(adapter, job):
     )
     value = json.loads(raw)
     if value.get("stage") == "tool_running" and not value.get("source"):
-        script = """import json, os, sys
-from pathlib import Path
-from datetime import datetime, timezone
-
-root = Path(sys.argv[1])
-spec = json.loads((root / 'spec.json').read_text())
-if spec.get('compilation', {}).get('config', {}).get('subcommand') != 'harbor_agent':
-    print((root / 'progress.json').read_text())
-    raise SystemExit(0)
-
-contract = spec.get('harbor_dispatch_contract') or {}
-expected = set(contract.get('case_ids', []))
-aliases = contract.get('aliases', {})
-done = set()
-output = Path(os.environ.get('AE_JOB_OUTPUT_DIR', root / 'output'))
-for path in output.rglob('result.json'):
-    if path.is_symlink() or not path.resolve().is_relative_to(output.resolve()):
-        continue
-    try:
-        if not path.is_file() or path.stat().st_size > 2097152:
-            continue
-        result = json.loads(path.read_bytes())
-    except (ValueError, OSError):
-        continue
-    if not isinstance(result, dict) or not result.get('finished_at'):
-        continue
-    if 'agent_execution' not in result or 'verifier_result' not in result:
-        continue
-    name = result.get('task_name')
-    if not isinstance(name, str) or not name:
-        continue
-    case_id = aliases.get(name, name)
-    if not expected or case_id in expected:
-        done.add(case_id)
-
-print(json.dumps({
-    'job_id': root.name, 'source': 'harbor_result_files',
-    'finish_count': len(done), 'total_count': len(expected) or None,
-    'observed_at': datetime.now(timezone.utc).isoformat(), 'snapshot_kind': 'live',
-}))
-"""
+        script = HARBOR_PROGRESS_SCRIPT
         extra = await asyncio.to_thread(
             adapter.command,
             ["exec", adapter.container_id, "python3", "-c", script, root + "/" + key],
@@ -192,7 +218,7 @@ class PlanningRemoteContainer(ArtifactExecutor):
                 for t in (json.loads(payload) or [])
             ):
                 return self.control.command(client, ["docker", *arguments], payload, timeout=300)
-            return self.control.command(client, ["docker", *arguments], payload)
+            return self.control.command(client, ["docker", *arguments], payload, timeout=120)
 
     async def validate(self, spec):
         if spec.get("kind") != "framework_smoke":
@@ -694,6 +720,9 @@ else:
                     "docker", "create", "--name", self.name,
                     "--label", "autoeval.dataset_execution=" + self.owner,
                     "--workdir", "/tmp",
+                    # 节点默认 DNS 可能不可达，使用稳定公共 DNS 与模型 API 静态解析
+                    "--dns", "223.5.5.5", "--dns", "114.114.114.114",
+                    "--add-host", "api.deepseek.com:36.150.72.122",
                 ]
                 if self.host_output_path:
                     path = self.host_output_path
@@ -716,14 +745,23 @@ else:
                         workspace = root + "/" + self.owner
                         argv += ["--env", "AE_RETAINED_JOB_ROOT=" + root,
                                  "--mount", f"type=bind,src={workspace},dst={workspace}"]
-                    if self.template["family"] != "harbor" or self.template.get("rootless_docker_helper"):
+                    if (
+                        self.template["family"] not in {"harbor", "pier"}
+                        or self.template.get("rootless_docker_helper")
+                        or self.template.get("host_docker_socket") is True
+                    ):
+                        # 与节点登录用户同身份运行，产物归属与平台回读一致
                         argv += ["--user", identity, "--env", "HOME=/tmp"]
+                        username = self.control.command(client, ["id", "-un"]).decode().strip()
+                        if re.fullmatch(r"[\w.-]{1,32}", username or ""):
+                            # 镜像内通常没有该 uid 的 passwd 记录，getpass/torch 依赖 USER
+                            argv += ["--env", f"USER={username}", "--env", f"LOGNAME={username}"]
                 for mount in self.template.get("readonly_mounts", []):
                     source, target = readonly_mount_paths(mount)
                     argv += ["--mount", f"type=bind,src={source},dst={target},readonly"]
                 for key, value in self.template.get("environment", {}).items():
                     argv += ["--env", key + "=" + value]
-                if self.template["family"] == "harbor":
+                if self.template["family"] in {"harbor", "pier"}:
                     argv += ["--env", "DOCKER_HOST=unix:///tmp/autoeval-docker.sock"]
                     if helper := self.template.get("host_docker_helper"):
                         gid = self.control.command(client, [helper, "ensure", self.owner]).decode().strip()
@@ -762,6 +800,29 @@ else:
                             "--entrypoint", "/bin/sh", self.image_id, "-c", "exec sleep infinity",
                         ]
                     else:
+                        if self.template.get("host_docker_socket") is True:
+                            # 部署模式没有宿主机 helper：直接复用节点 Docker socket，
+                            # 仅用于可受信外层 Runner，Case 容器不挂该 socket。
+                            try:
+                                self.control.command(client, ["test", "-S", "/var/run/docker.sock"])
+                                socket_group = self.control.command(
+                                    client, ["stat", "-c", "%g", "/var/run/docker.sock"]
+                                ).decode().strip()
+                            except RuntimeError as exc:
+                                raise NodeEnvironmentUnavailable(
+                                    "host_docker_socket_unavailable"
+                                ) from exc
+                            if not socket_group.isdecimal():
+                                raise NodeEnvironmentUnavailable("host_docker_socket_unavailable")
+                            argv += [
+                                "--group-add",
+                                socket_group,
+                                "--mount",
+                                (
+                                    "type=bind,src=/var/run/docker.sock,"
+                                    "dst=/tmp/autoeval-docker.sock,readonly"
+                                ),
+                            ]
                         argv += [self.image_id]
                 else:
                     argv += ["--entrypoint", "python3", self.image_id, "-c", "import time; time.sleep(10**8)"]
@@ -794,8 +855,8 @@ else:
 
     async def ensure(self):
         container_id = await asyncio.to_thread(self._ensure)
-        if self.template["family"] == "harbor":
-            # Wait for the in-container daemon before handing the runner to Harbor.
+        if self.template["family"] in {"harbor", "pier"}:
+            # Wait for the in-container daemon before handing the runner to the Agent tool.
             script = """
 import subprocess
 import time
@@ -1137,6 +1198,22 @@ def template_revision_matches(task, template):
         task.get("tool", {}).get("revision"),
         frozen.get("revision"),
     }
+
+
+async def current_template_matches(session, settings, task):
+    """复核任务冻结模板是否仍然成立。
+
+    手工登记的模板按规划配置重算后逐字段比较；平台部署合成的模板无法从规划配置重算，
+    改为用冻结身份与当前库存（Runtime 镜像、数据集资产版本/路径/绑定）逐项比较。
+    """
+    frozen = task.get("execution_template")
+    if not frozen:
+        return True
+    if frozen.get("deployed_runtime"):
+        from autoeval.evaluation.freeze import frozen_drift
+
+        return not await frozen_drift(session, task, task.get("assigned_resource_id"))
+    return execution_template(settings, task.get("assigned_resource_id"), task) == frozen
 
 
 def select_execution_template(settings, candidates, supported, task):

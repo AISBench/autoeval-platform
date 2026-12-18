@@ -17,20 +17,61 @@ except ImportError:  # Linux nodes with Python 3.9
         from pip._vendor import tomli as tomllib
 
 
+def _content_id(document):
+    config = document.get("Config")
+    layers = (document.get("RootFS") or {}).get("Layers")
+    if config is None or not isinstance(layers, list):
+        raise ValueError("docker image inspect JSON 缺少 Config 或 RootFS.Layers")
+    payload = {
+        "architecture": document.get("Architecture"),
+        "os": document.get("Os"),
+        "created": document.get("Created"),
+        "config": config,
+        "layers": layers,
+    }
+    raw = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def _inspect_document(tag):
+    document = json.loads(
+        subprocess.check_output(
+            ["docker", "image", "inspect", "--format", "{{json .}}", "--", tag],
+            text=True,
+        )
+    )
+    if not isinstance(document, dict):
+        raise TypeError(f"{tag}: docker image inspect 返回格式异常")
+    return document
+
+
+def _archive_matches_document(saved, document):
+    return (
+        saved.get("config") == document.get("Config")
+        and saved.get("architecture") == document.get("Architecture")
+        and saved.get("os") == document.get("Os")
+        and saved.get("created") == document.get("Created")
+        and (saved.get("rootfs") or {}).get("diff_ids")
+        == (document.get("RootFS") or {}).get("Layers")
+    )
+
+
 def prepare(tasks, cache):
     images = {}
+    documents = {}
     for path in sorted(tasks.glob("*/task.toml")):
         tag = tomllib.loads(path.read_text(encoding="utf-8"))["environment"][
             "docker_image"
         ]
         if tag not in images:
-            image_id = subprocess.check_output(
-                ["docker", "image", "inspect", "--format", "{{.Id}}", "--", tag],
-                text=True,
-            ).strip()
+            document = _inspect_document(tag)
+            image_id = _content_id(document)
             if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
                 raise ValueError(f"{path}: unexpected image ID for {tag}")
             images[tag] = image_id
+            documents[tag] = document
     if not images:
         raise ValueError(f"No DeepSWE cases under {tasks}")
     cache.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -47,8 +88,12 @@ def prepare(tasks, cache):
         for tag, expected in images.items():
             row = by_tag[tag]
             config = row["Config"]
-            actual = hashlib.sha256(archive.extractfile(config).read()).hexdigest()
-            if expected != "sha256:" + actual:
+            raw = archive.extractfile(config).read()
+            try:
+                saved = json.loads(raw)
+            except ValueError as exc:
+                raise ValueError(f"Image changed during export: {tag}") from exc
+            if not _archive_matches_document(saved, documents[tag]):
                 raise ValueError(f"Image changed during export: {tag}")
             for name in [config, *row["Layers"]]:
                 if name not in members:
@@ -58,7 +103,11 @@ def prepare(tasks, cache):
                             f"Expected regular Docker archive member: {name}"
                         )
                     members[name] = [member.offset_data, member.size]
-            entries[tag] = {"id": expected, "manifest": dict(row, RepoTags=[tag])}
+            entries[tag] = {
+                "id": expected,
+                "config_digest": "sha256:" + hashlib.sha256(raw).hexdigest(),
+                "manifest": dict(row, RepoTags=[tag]),
+            }
     index = cache / "index.tmp"
     index.write_text(
         json.dumps({"members": members, "images": entries}, sort_keys=True)
