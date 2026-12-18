@@ -103,3 +103,102 @@ def test_harbor_progress_ignores_unfinished_or_foreign_results(tmp_path):
     payload = run_script(root)
     assert payload["finish_count"] == 0
     assert payload["cases"] == []
+
+
+def _write_pier_spec(root, case_ids, aliases=None):
+    write_json(
+        root / "spec.json",
+        {
+            "compilation": {"config": {"subcommand": "pier_agent"}},
+            "harbor_dispatch_contract": {
+                "case_ids": case_ids,
+                **({"aliases": aliases} if aliases is not None else {}),
+            },
+        },
+    )
+
+
+def test_pier_progress_reports_finished_trials(tmp_path):
+    root = tmp_path / "job"
+    _write_pier_spec(
+        root,
+        ["abs-module-cache-flags", "abs-stepped-slices"],
+        {
+            "datacurve/abs-module-cache-flags": "abs-module-cache-flags",
+            "datacurve/abs-stepped-slices": "abs-stepped-slices",
+        },
+    )
+    job = root / "output" / "20261217_131831" / "jobs" / "pier_deepswe-model"
+    # Pier 的 job 级 result.json 没有 task_name，不能计入样本进度。
+    write_json(job / "result.json", {"n_total_trials": 2, "stats": {}})
+    write_json(
+        job / "abs-module-cache-flags__ib6AtdA" / "result.json",
+        {
+            "task_name": "datacurve/abs-module-cache-flags",
+            "started_at": "2026-12-17T13:18:32Z",
+            "finished_at": "2026-12-17T13:31:07Z",
+            "exception_info": None,
+            "verifier_result": {"rewards": {"reward": 1}},
+            "agent_status": {"status": "submitted"},
+        },
+    )
+    write_json(
+        job / "abs-stepped-slices__qwerty" / "result.json",
+        {
+            "task_name": "datacurve/abs-stepped-slices",
+            "started_at": "2026-12-17T13:18:32Z",
+            "finished_at": "2026-12-17T13:35:11Z",
+            "exception_info": {"exception_type": "RuntimeError"},
+            "verifier_result": None,
+            "agent_status": {"status": "failed"},
+        },
+    )
+    write_json(
+        job / "running__abc" / "result.json",
+        {"task_name": "datacurve/foreign", "started_at": "t", "finished_at": None},
+    )
+    write_json(
+        job / "foreign__xyz" / "result.json",
+        {
+            "task_name": "datacurve/foreign",
+            "started_at": "t",
+            "finished_at": "t",
+            "exception_info": None,
+            "verifier_result": {},
+        },
+    )
+    payload = run_script(root)
+    assert payload["source"] == "pier_result_files"
+    assert payload["finish_count"] == 2
+    assert payload["total_count"] == 2
+    assert payload["cases"] == [
+        {"sample_id": "abs-module-cache-flags", "state": "succeeded"},
+        {"sample_id": "abs-stepped-slices", "state": "failed"},
+    ]
+
+
+def test_pier_progress_maps_truncated_task_names(tmp_path):
+    case_id = "fd-deterministic-multi-key-sorting"
+    assert len(case_id) > 32
+    root = tmp_path / "job"
+    _write_pier_spec(root, [case_id])
+    short = case_id[:32].rstrip("_-")
+    write_json(
+        root
+        / "output"
+        / "20261217_131831"
+        / "jobs"
+        / "pier_deepswe-model"
+        / "trial__x"
+        / "result.json",
+        {
+            "task_name": "datacurve/" + short,
+            "started_at": "t",
+            "finished_at": "t",
+            "exception_info": None,
+            "verifier_result": {"rewards": {"reward": 1}},
+        },
+    )
+    payload = run_script(root)
+    assert payload["finish_count"] == 1
+    assert payload["cases"] == [{"sample_id": case_id, "state": "succeeded"}]
