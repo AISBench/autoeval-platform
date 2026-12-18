@@ -210,8 +210,22 @@ async def test_current_deployment_rebuilds_template_and_identity(monkeypatch):
         "mount_target": "/data/deep-swe/tasks",
     }
     assert calls["selection"]["scenario"] == "harbor_agent"
+    assert calls["selection"]["tool"] == "ais_bench"
     assert calls["selection"]["dataset_keys"] == ["deepswe"]
     assert calls["identity_task"]["runtime_selection"]["datasets"] == [{"dataset_key": "deepswe"}]
+
+    pier_task = {
+        **task,
+        "tool": {"family": "pier", "revision": "p" * 40},
+        "execution_template": {**HARBOR_TEMPLATE, "family": "pier"},
+        "frozen_identity": {"scenario": "pier_agent", "assets": [{"dataset_key": "deepswe"}]},
+        "compilation": {
+            "config": {"subcommand": "pier_agent", "params": {"path": "/data/deep-swe/tasks"}}
+        },
+    }
+    await resume_preview.current_deployment(SimpleNamespace(), pier_task)
+    assert calls["selection"]["tool"] == "pier"
+    assert calls["selection"]["scenario"] == "pier_agent"
 
     monkeypatch.setattr(deployment_templates, "deployment_template", AsyncMock(return_value=None))
     assert await resume_preview.current_deployment(SimpleNamespace(), task) == (None, None)

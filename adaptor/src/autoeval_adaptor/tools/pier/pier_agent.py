@@ -80,7 +80,8 @@ class PierAgentAdapter(BaseAdapter):
         tasks_root = Path(str(values.get("path") or "")).expanduser()
         if not str(values.get("path") or "").strip():
             raise ConfigError("params 必须提供 path（DeepSWE 任务目录）")
-        task_path = _select_task(tasks_root, values.get("task_names") or [])
+        task_names = [str(name) for name in (values.get("task_names") or [])]
+        task_path, include_task_names = _select_tasks(tasks_root, task_names)
 
         model_names = values.get("model_names") or []
         if len(model_names) != 1 or not str(model_names[0]).strip():
@@ -106,6 +107,7 @@ class PierAgentAdapter(BaseAdapter):
             n_attempts=int(values.get("n_attempts") or 1),
             max_retries=int(values.get("max_retries") or 0),
             no_delete=bool(values.get("no_delete", True)),
+            include_task_names=include_task_names,
         )
 
         return PreparedRun(
@@ -143,6 +145,7 @@ class PierAgentAdapter(BaseAdapter):
                     "controller": AGENT_IMPORT_PATH,
                     "mini_venv": MINI_VENV,
                     "tasks": str(task_path),
+                    "task_names": include_task_names,
                     "model": str(model_names[0]),
                 }
             },
@@ -155,7 +158,9 @@ class PierAgentAdapter(BaseAdapter):
         report.environment["mini_venv"] = context.get("mini_venv")
 
         tasks = Path(str(context.get("tasks") or ""))
-        if tasks.is_dir() and (tasks / "task.toml").is_file():
+        task_names = [str(name) for name in context.get("task_names") or []]
+        candidates = [tasks / name for name in task_names] if task_names else [tasks]
+        if all(path.is_dir() and (path / "task.toml").is_file() for path in candidates):
             report.add("DeepSWE 任务目录", "pass", str(tasks))
         else:
             report.add(
@@ -190,16 +195,21 @@ class PierAgentAdapter(BaseAdapter):
         return collect_pier_results(prepared, output_dir)
 
 
-def _select_task(tasks_root: Path, task_names: list) -> Path:
-    """单 case 允许用 ``task_names`` 收敛到子目录，多 case 只接受任务根目录。"""
+def _select_tasks(tasks_root: Path, task_names: list[str]) -> tuple[Path, list[str]]:
+    """单 case 收窄到任务子目录；多 case 保留任务根目录并用 Pier include 过滤。"""
     if not task_names:
-        return tasks_root
-    if len(task_names) != 1:
-        raise ConfigError("pier_agent 目前只支持单个 task_names 或整目录任务")
-    candidate = tasks_root / str(task_names[0])
-    if not candidate.is_dir():
-        raise ConfigError(f"任务目录不存在: {candidate}")
-    return candidate
+        return tasks_root, []
+    if any(not name.strip() for name in task_names):
+        raise ConfigError("task_names 不能包含空任务名")
+    if len(task_names) == 1:
+        candidate = tasks_root / task_names[0]
+        if not candidate.is_dir():
+            raise ConfigError(f"任务目录不存在: {candidate}")
+        return candidate, []
+    missing = [name for name in task_names if not (tasks_root / name).is_dir()]
+    if missing:
+        raise ConfigError(f"任务目录不存在: {tasks_root / missing[0]}")
+    return tasks_root, task_names
 
 
 def _job_name(abbr: str) -> str:
@@ -218,6 +228,7 @@ def _build_command(
     n_attempts: int,
     max_retries: int,
     no_delete: bool,
+    include_task_names: list[str] | None = None,
 ) -> list[str]:
     # pier 控制台脚本与解释器同目录（POSIX 路径，避免 Windows 反斜杠污染命令）
     base = str(python_executable or "")
@@ -246,6 +257,8 @@ def _build_command(
         # 运行期不得重建/拉取镜像：任务镜像由数据集资产预导入
         "--no-force-build",
     ]
+    for name in include_task_names or []:
+        command += ["--include-task-name", str(name)]
     if no_delete:
         command.append("--no-delete")
     command.append("-y")
