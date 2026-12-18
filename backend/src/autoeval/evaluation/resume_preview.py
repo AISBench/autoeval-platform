@@ -384,7 +384,7 @@ async def current_deployment(session, task):
     from sqlalchemy.exc import SQLAlchemyError
 
     from autoeval.evaluation.freeze import build_frozen_identity
-    from autoeval.resources.deployment_templates import deployment_template
+    from autoeval.resources.deployment_templates import deployment_template, scenario_tool
     from autoeval.resources.runtime_selection import load_runtime_selection
 
     template = task.get("execution_template") or {}
@@ -397,6 +397,7 @@ async def current_deployment(session, task):
         if config.get("subcommand") == "llm_accuracy"
         else params.get("path")
     )
+    scenario = str(frozen.get("scenario") or config.get("subcommand") or "")
     try:
         resource_id = uuid.UUID(str(task.get("assigned_resource_id")))
         current = await deployment_template(
@@ -410,8 +411,8 @@ async def current_deployment(session, task):
         selection = await load_runtime_selection(
             session,
             resource_id,
-            tool="ais_bench",
-            scenario=str(frozen.get("scenario") or config.get("subcommand") or ""),
+            tool=scenario_tool(scenario),
+            scenario=scenario,
             dataset_keys=[str(item.get("dataset_key")) for item in frozen.get("assets") or []],
         )
     except (KeyError, TypeError, ValueError, OSError, SQLAlchemyError):

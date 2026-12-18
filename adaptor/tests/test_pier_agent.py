@@ -68,11 +68,34 @@ def test_single_task_name_narrows_task_path(tmp_path):
     assert _value(prepared.command, "-p").endswith("abs-module-cache-flags")
 
 
-def test_multiple_task_names_rejected(tmp_path):
+def test_multiple_task_names_use_include_filter(tmp_path):
     _tasks(tmp_path)
-    with pytest.raises(ConfigError, match="单个 task_names"):
+    other = tmp_path / "tasks" / "other"
+    other.mkdir()
+    (other / "task.toml").write_text("[task]\n", encoding="utf-8")
+    prepared = get_adapter("pier", "pier_agent").prepare(
+        _params(tmp_path, task_names=["abs-module-cache-flags", "other"])
+    )
+
+    command = prepared.command
+    assert _value(command, "-p") == str(tmp_path / "tasks")
+    include = [
+        command[index + 1]
+        for index, token in enumerate(command)
+        if token == "--include-task-name"
+    ]
+    assert include == ["abs-module-cache-flags", "other"]
+    assert prepared.preflight_context["pier"]["task_names"] == [
+        "abs-module-cache-flags",
+        "other",
+    ]
+
+
+def test_missing_task_name_is_rejected(tmp_path):
+    _tasks(tmp_path)
+    with pytest.raises(ConfigError, match="任务目录不存在"):
         get_adapter("pier", "pier_agent").prepare(
-            _params(tmp_path, task_names=["abs-module-cache-flags", "other"])
+            _params(tmp_path, task_names=["abs-module-cache-flags", "missing"])
         )
 
 
