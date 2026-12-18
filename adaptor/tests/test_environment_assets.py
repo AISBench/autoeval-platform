@@ -10,7 +10,6 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-
 from autoeval_adaptor.environment import ContractError, ErrorCode, cli
 from autoeval_adaptor.environment.assets import (
     ASSET_MARKER,
@@ -106,6 +105,38 @@ def _case_asset(tmp_path, cases: tuple[CaseImage, ...]) -> DatasetAsset:
         loader="harbor tasks",
         source="test fixture",
     )
+
+
+def test_check_asset_accepts_content_identity(tmp_path):
+    from autoeval_adaptor.environment.image_identity import image_content_id
+
+    document = {
+        "Id": "sha256:" + "b" * 64,
+        "Architecture": "amd64",
+        "Os": "linux",
+        "Created": "2026-01-01T00:00:00Z",
+        "Config": {"Cmd": ["/bin/sh"]},
+        "RootFS": {"Layers": ["sha256:" + "c" * 64]},
+    }
+
+    class DocRunner(FakeRunner):
+        def __call__(self, argv, **kwargs):
+            rest = self._rest(argv)
+            if rest[:2] == ["image", "inspect"]:
+                self.calls.append(list(argv))
+                return subprocess.CompletedProcess(
+                    argv, 0, (json.dumps(document) + "\n").encode(), b""
+                )
+            return super().__call__(argv, **kwargs)
+
+    asset = _case_asset(
+        tmp_path,
+        (CaseImage("case-1", "registry/case:1", image_content_id(document)),),
+    )
+    report = check_asset(asset, runner=DocRunner())
+    assert report["state"] == "ready"
+    assert report["cases"]["verified"] == 1
+    assert report["problems"] == []
 
 
 def test_catalog_declares_four_datasets_with_versions():

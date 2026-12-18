@@ -6,8 +6,12 @@ import hashlib
 import subprocess
 
 import pytest
-
 from autoeval_adaptor.environment import ContractError, ErrorCode
+from autoeval_adaptor.environment.image_identity import (
+    image_content_id,
+    image_identity_matches,
+    loaded_image_reference,
+)
 from autoeval_adaptor.environment.install import (
     HostAssetInstall,
     check_install,
@@ -44,6 +48,31 @@ def _archive(tmp_path, data: bytes = b"image-bytes"):
     path = tmp_path / "image.docker.tar.zst"
     path.write_bytes(data)
     return path
+
+
+def test_image_content_id_is_backend_independent():
+    common = {
+        "Architecture": "amd64",
+        "Os": "linux",
+        "Created": "2026-01-01T00:00:00Z",
+        "Config": {"Env": ["A=1"]},
+        "RootFS": {"Layers": ["sha256:" + "c" * 64]},
+    }
+    containerd = {**common, "Id": "sha256:" + "a" * 64}
+    classic = {**common, "Id": "sha256:" + "b" * 64}
+    assert image_content_id(containerd) == image_content_id(classic)
+    assert image_identity_matches(containerd, image_content_id(classic))
+    assert image_identity_matches(classic, image_content_id(containerd))
+    assert not image_identity_matches(classic, "sha256:" + "d" * 64)
+
+
+def test_loaded_image_reference_parses_docker_load_output():
+    assert loaded_image_reference(b"Loaded image: repo:tag\n") == "repo:tag"
+    assert (
+        loaded_image_reference(b"progress\nLoaded image ID: sha256:" + b"a" * 64 + b"\n")
+        == "sha256:" + "a" * 64
+    )
+    assert loaded_image_reference(b"") is None
 
 
 def test_image_digest_accepts_reference_and_rejects_tag_only():
