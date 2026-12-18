@@ -1,5 +1,17 @@
 # DeepSWE v1.1 数据部署
 
+## Pier 方式（当前推荐）
+
+DeepSWE 已支持平台化的 Pier 执行路径，不再依赖 Harbor 或手工离线控制容器：
+
+- **Runtime**：场景 `pier/pier_agent`（独立工具 `pier`，不属于 `ais_bench`），当前版本 `0.3.1-ds41-patch`，仅支持 DeepSWE 与 x86_64。镜像配方见 [adaptor/docker/pier/pier_agent](../../../adaptor/docker/pier/pier_agent/Dockerfile)：基于 `ghcr.io/aisbench/agent-runtime:v3.1-20261119-master-ubuntu24.04-py312-x86_64`，内置 Pier 0.3.1、DeepSeek `dsh-minimal.patch`、mini-swe-agent 2.4.6 离线环境（`/opt/venvs/mini-swe-agent`）与控制器（`/opt/pier-controller`，`MINISWE_MODEL_KWARGS`、`NO_PROXY` 直连 `api.deepseek.com`、`MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT=8`）。构建时 `wheels/` 与 `miniswe/` 为 `.gitignore` 忽略的离线载荷，需在 `adaptor/` 根目录构建前补齐。
+- **发布与部署**：镜像按 [发布流程](../../../deploy/README.md#运行时镜像发布与平台部署) 打包 `manifest.json`/`manifest.sig`/`image.docker.tar.zst`/`smoke-report.json`/`smoke-logs.tar.zst`，经 `autoeval-environment release verify/publish` 登记到 `obs://aisbench/images/autoeval_benchmark_runtimes/index.json`；平台用 `AE_RELEASE_S3_*`（未配置时复用 `AE_S3_*`）读取发布源。在控制台「测评配置 → SSH 资源 → 部署测评镜像」选择 Pier Agent 场景下发 Runtime，并按需部署 DeepSWE 数据集资产（只核对节点任务文件、目录布局与 case 镜像，不下载题目数据）。部署回执写入 `runtime_inventory`/`asset_inventory`，执行模板自动合成，说明见 [后端 Runtime 与数据集资源部署](../../../backend/README.md#runtime-与数据集资源部署)。
+- **编译与提交**：标准输入在 `standard_config.json` 声明 `tool=pier`、`subcommand=pier_agent`；并发字段为 `n_concurrent`，任务目录使用 `path`，编译不要求 `ais_bench_root` 也不注入 `deps_path`。随后按[统一测评任务](../../evaluation/tasks/unified-evaluation-tasks.md)提交。结果按 `pier/pier_agent` 解析 `jobs/<job>/<trial>/result.json` 的 `verifier_result.rewards.reward`、`agent_result` token 与 `exception_info`，口径见[统一输出](../unified-output-integration.md)。
+
+下文任务源、Harbor 与原生构建说明对应 AISBench/Harbor 路径及历史 R13 执行器，仍可用于 Harbor 方式与历史环境复现。
+
+## 官方任务源与安装脚本
+
 官方任务源为 https://github.com/datacurve-ai/deep-swe，固定提交 `0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea`。服务器已校验并解包任务至 `~/autoeval-platform/datasets/deepswe-v1.1-0b9fabbb/tasks`。
 
 从固定提交导出任务时使用 Git 对象中的原始文件。下面的命令在 DeepSWE 仓库目录中执行，生成可直接传到 Linux 节点的归档。
@@ -164,6 +176,8 @@ cat "$OUTPUT/images.json"
 构建脚本传入 `--build-context sources=$INPUTS/sources`、`--build-context build-wheels=$INPUTS/build-wheels`、`--build-context tool-locks=backend/tool-locks`，在 DeepSWE 阶段传入 `--build-context agent-wheels=$INPUTS/agent-wheels`。AISBench 和 Harbor 源码包包含锁定提交及其目录树和文件；Adaptor 包另含该提交的可达历史，以便 pip 从本地 Git 安装时记录 VCS 身份。脚本先校验实际输入字节，再在干净目录检出；预检可读取完整 Git 身份。每一级使用实测父镜像 ID，输出清单记录三套镜像各自的 ID、父 ID 和归档 SHA-256。
 
 ### 执行模板与资源预检
+
+> 以下手工执行模板与挂载登记适用于 Harbor/R13 历史快照。平台当前版本的执行模板由 `resources/deployment_templates.py` 根据部署库存自动合成；Pier 场景使用 `/opt/venvs/pier/bin/python`、`/benchmark` 工具根与平台部署的数据集资产路径，无需再手工登记 `deepswe_host_socket`。
 
 使用完整工具 revision `eb8e0522b50c33e4d6a7bb6e5482f0de7e2f562c`、工具根 `/benchmark` 和 Harbor 解释器 `/opt/venvs/harbor/bin/python`。候选节点的 `deepswe_host_socket.image_id` 取输出清单 host-socket 行，`readonly_mounts` 登记同路径只读任务目录及 `/opt/autoeval-cache/host-case-images.json`。该清单对应已预置的 Case 镜像。私有引擎执行 DeepSWE 时，`harbor@<完整 revision>` 使用带依赖包的中间 Runner 和已登记的 rootless helper。使用通用 Runner 执行其他 Harbor 任务。部署前核对 Docker 入口、工具源码、解释器、Adaptor 和依赖包都来自候选镜像。
 

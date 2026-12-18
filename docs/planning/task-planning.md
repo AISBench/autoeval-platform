@@ -6,7 +6,9 @@
 
 在「测评配置 → SSH 资源池」登记节点并验证 SSH 连接。在「控制台 → 精度测评」依次选择模型、配置数据集和样本范围、选择候选 SSH 节点。控制台按数据集显示环境预检结果，用户确认后手动提交测评。从控制台进入资源池时，「返回控制台」保留当前测评表单。
 
-连接验证检查主机指纹、凭据和基础环境。容器工具的版本、固定镜像、挂载与并发容量由部署侧配置，任务预检按所选数据集和节点检查运行环境。
+节点行提供「部署测评镜像」入口（`POST /api/autoeval/v1/ssh-resources/{binding_id}/deployments`）：按场景（LLM 精度 / Harbor Agent / Pier Agent）、架构与下载方式（直连 / 受管代理 / 中转）选择 Runtime 版本（必装），按需勾选宿主机辅助资产与数据集资产后由平台后台下发。发布源由 `AE_RELEASE_S3_*` 独立指向 OBS（索引 `images/autoeval_benchmark_runtimes/index.json`，未配置时复用 `AE_S3_*`），部署通过后写入 `runtime_inventory` / `asset_inventory`，执行模板由 `resources/deployment_templates.py` 自动合成，管理员不再需要为新节点手工登记镜像与挂载。失败组件可单独重试并查看部署日志；详见[后端 Runtime 与数据集资源部署](../../backend/README.md#runtime-与数据集资源部署)与[部署入口](../../deploy/README.md#运行时镜像发布与平台部署)。
+
+连接验证检查主机指纹、凭据和基础环境。容器工具的版本、固定镜像、挂载与并发容量取自平台部署库存（或旧节点的手工执行模板），任务预检按所选数据集和节点检查运行环境。预检按库存解析唯一 Runtime 与数据集资产并列出阻塞项；提交任务时冻结 Runtime 与资产身份，派发前复核库存漂移。
 
 
 控制台统一提交 GPQA、MMMU-Pro、DeepSWE 和 AutomationBench 测评。GPQA Lite 通过样本范围选择。规划器提供可选的耗时估算和参数建议。需要生成带吞吐、延迟和原生 CSV 的独立报告时，从「性能测评」页签提交普通推理或 AgentX 作业。[性能测评操作指南](../evaluation/performance/performance-evaluation.md)
@@ -47,7 +49,7 @@ python -m pip install 'git+https://github.com/SJTUyh/AutoEval-Benchmark-Adaptor@
 
 ## 页面流程
 
-1. 保存模型服务和执行资源；在标准输入管理中编译固定版本配置，选择正确目标服务、工具根目录和数据路径。
+1. 保存模型服务和执行资源；执行节点的 Runtime 与数据集资产通过「测评配置 → SSH 资源 → 部署测评镜像」下发；在标准输入管理中编译固定版本配置，选择正确目标服务、工具根目录和数据路径。
 2. 登记全量/Lite 清单与 Profile。有专属 Profile 的执行配置只展示专属规则覆盖的清单，其余配置展示同一数据集通用规则覆盖的清单。没有匹配规则时，可选清单为空。每个编译配置对应一个数据集，一个父任务最多包含四个不同数据集。
 3. 选择配置及清单，执行资源预检，选择已有吞吐曲线或启动探测。
 4. 计算当前配置耗时，或搜索更优顺序及并发。检查各数据集的单独耗时、计划内耗时和代表性时间线后采纳；采纳后使用后端返回的执行方案报告刷新预计耗时。
@@ -74,6 +76,8 @@ python -m pip install 'git+https://github.com/SJTUyh/AutoEval-Benchmark-Adaptor@
 恢复轮询时，如果远端作业已返回 `cleaned`，或在原节点按任务容器名和已登记的容器 ID 均确认容器消失，子任务按已有取消请求记为取消，否则记为失败。清理流程确认完成后归还容量。SSH 暂时不可用、容器身份不符或作业状态未知时，Worker 继续按原身份查证。
 
 ### 统一 AISBench 镜像与节点挂载
+
+> 当前版本优先使用「部署测评镜像」写入的 `runtime_inventory` / `asset_inventory`：`resources/deployment_templates.py` 按库存合成执行模板，`resources/runtime_selection.py` 按所选数据集解析唯一 Runtime 与资产并返回阻塞，`evaluation/freeze.py` 在提交时冻结身份并在派发前复核漂移。下文 `AE_PLANNING_CONTAINER_CONFIG` 中的 `datasets` / `executors` 手工配置仅用于旧节点与历史快照回放，`retained_aisbench` 规则同样只服务旧任务续跑。
 
 在 `AE_PLANNING_CONTAINER_CONFIG` 中为试点节点增加 `datasets` 后，该节点启用统一执行模式。API 和各 Worker 须读取同一份完整配置。以下为字段示意，部署时填入实际 ID 和完整提交号，并保留节点原有的固定规划容器与执行模板。
 

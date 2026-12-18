@@ -30,7 +30,7 @@ git archive "$REV" | tar -xf - -C "$STAGE"
 | 完整 ZIP | `release.json` 记录 source、frontend_version、migration_head，以及各镜像的 platform、tag、image_id、uri、bytes 和 sha256。将平台归档和同版前端放入 `payload/<sha256>.tar.gz`。随包提供 prepare.py、upgrade.sh、update-platform.sh、KIT-SHA256SUMS 和中文部署说明。 |
 | 轻量 ZIP | `offline-bundle.json` 指向完整 ZIP 的固定 OBS URI、长度和摘要。`download_offline.py` 在联网中转机下载到临时文件，校验成功后交付。两种 ZIP 分别生成外部 .sha256。 |
 
-平台侧更新沿用目标的模型、SSH 资源、执行模板和数据卷。涉及 DeepSWE 时，读取所选提交的工具锁与执行器发布清单。在上述示例提交中，`deploy/executors/deepswe/native/release.json` 的 promotion 为 `blocked_upstream_pip_check`，包内附该清单供核对，现场继续用已验收的 Runner。只有执行器更新也在范围内并通过对应发布条件时，才交付新的执行模板和切换步骤。原生 Pier 使用[独立验收流程](deepswe-pier-x86.md)。
+平台侧更新沿用目标的模型、SSH 资源、执行模板和数据卷。涉及 DeepSWE 时，读取所选提交的工具锁与执行器发布清单。在上述示例提交中，`deploy/executors/deepswe/native/release.json` 的 promotion 为 `blocked_upstream_pip_check`，包内附该清单供核对，现场继续用已验收的 Runner。只有执行器更新也在范围内并通过对应发布条件时，才交付新的执行模板和切换步骤。原生 Pier 的平台部署（`pier/pier_agent` Runtime `0.3.1-ds41-patch`、`AE_RELEASE_S3_*` 发布源、迁移 `0055`–`0059`）见[部署入口](../../../deploy/README.md#运行时镜像发布与平台部署)，历史离线验收流程见 [Pier x86 手册](deepswe-pier-x86.md)。任务所需 Runtime 与数据集资产在平台升级后通过「测评配置 → SSH 资源 → 部署测评镜像」下发，执行模板由 `deployment_templates.py` 自动合成。
 
 ## 发布 OBS 并从中转机回读
 

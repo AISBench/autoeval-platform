@@ -97,7 +97,7 @@ SSH 隔离预检使用 `GET /api/autoeval/v1/planning/probes/{job_id}` 查询进
 
 ## 远程执行与结果
 
-统一测评使用冻结的配置、工具版本、清单及资源身份。SSH 校验固定主机指纹；受控 runtime 独立下发到执行环境，不回退到任意宿主命令。工具依赖与工具镜像需要单独安装，修改本机源代码不等于远端已发布。
+统一测评使用冻结的配置、工具版本、清单及资源身份。SSH 校验固定主机指纹；受控 runtime 独立下发到执行环境，不回退到任意宿主命令。工具依赖与工具镜像由平台「部署测评镜像」按发布索引下发并写入节点库存（`runtime_inventory` / `asset_inventory`），修改本机源代码不等于远端已发布；旧手工执行模板仅用于历史快照回放。
 
 Harbor 通过宿主 Docker socket 执行时，日志与任务目录需要宿主机和 runner 的同绝对路径共享挂载。`planning-container.json` 的可选 `runtime_root` 只存在于后端受保护配置中。详情见 [Langfuse / AutomationBench 环境说明](../docs/integrations/langfuse/langfuse-integration.md)。
 
@@ -143,6 +143,17 @@ uv export --frozen --no-dev --no-emit-project --format requirements-txt --output
 
 PR 在已迁移的临时 PostgreSQL 上启用 `AE_CORE_POSTGRES_TEST=1`，验证标准配置导入、任务提交与去重、轮次确认和榜单评审。固定产物、浏览器与真实服务的运行入口见[核心业务回归](tests/README.md)。
 
+## Runtime 与数据集资源部署
+
+平台在 `resources/runtime_deployments.py` 与 `resources/deployment_execution.py` 中编排场景 Runtime、宿主机辅助资产与数据集资产的下发；部署作为 API 后台任务执行，进度与日志持久化，失败组件可单独重试。
+
+- **发布源配置**：`AE_RELEASE_S3_ENDPOINT`、`AE_RELEASE_S3_BUCKET`、`AE_RELEASE_S3_ACCESS_KEY`、`AE_RELEASE_S3_SECRET_KEY` 可独立指向正式 OBS（如 `https://obs.cn-north-4.myhuaweicloud.com` / `aisbench`）；未配置时复用 `AE_S3_*`。发布索引键为 `images/autoeval_benchmark_runtimes/index.json`，对象前缀为 `images/autoeval_benchmark_runtimes/<tool>/<scenario>/<runtime_version>/<arch>/`。下载端按对象摘要缓存到 `AE_DEPLOYMENT_CACHE_DIR`（默认 `/tmp/autoeval-deploy-cache`），命中时重试零下载。
+- **控制台入口**：在「测评配置 → SSH 资源」的节点行点击「部署测评镜像」，按场景（LLM 精度 / Harbor Agent / Pier Agent）、架构与下载方式（直连 / 受管代理 / 中转）选择可部署版本；勾选 Runtime（必装）、可选 host assets 与数据集资产后提交部署。数据集部署只核对节点文件摘要、目录布局与 case 镜像，不下载题目数据。
+- **API**：`GET /ssh-resources/{binding_id}/runtime-releases`、`GET /ssh-resources/{binding_id}/runtime-selection`、`GET /ssh-resources/{binding_id}/asset-inventory`、`POST /ssh-resources/{binding_id}/deployment-connectivity`、`POST /ssh-resources/{binding_id}/deployments`、`GET /deployments/{id}`、`POST /deployments/{id}/retry`、`GET /deployments/{id}/logs`、`POST /ssh-resources/{binding_id}/runtime-default`。场景与工具映射见 `resources/deployment_templates.py`（`aisbench/llm_accuracy`、`aisbench/harbor_agent`、`pier/pier_agent`）。
+- **库存与预检**：部署回执通过复验后更新 `runtime_inventory`（`tool/scenario/runtime_version/os/arch/image_id/manifest_sha256`）与 `asset_inventory`（数据集路径、摘要、case 数量与 case 镜像），`resources/runtime_selection.py` 按数据集选择唯一 Runtime 与资产并返回可定位阻塞。`deployment_templates.py` 由库存合成执行模板与环境绑定（`AE_HARBOR_NETWORK_CAPACITY=128`、`AE_VALIDATED_DATASETS`、Harbor 辅助资产 `/opt/autoeval/agent-deps` 等），管理员不再需要为新节点手工登记镜像与挂载；任务提交时冻结 Runtime 与资产身份，派发前由 `evaluation/freeze.py` 复核，库存变化会报告漂移并阻塞派发。
+- **Pier 场景**：`pier/pier_agent` 为独立工具（非 `ais_bench`），当前运行版本 `0.3.1-ds41-patch`，Runtime 镜像内置 Pier 0.3.1、DeepSeek `dsh-minimal.patch`、mini-swe-agent 2.4.6 与控制器；仅支持 DeepSWE 与 x86_64，镜像与发布流程见 [部署入口](../deploy/README.md#运行时镜像发布与平台部署)。
+- 发布目录核验与索引登记使用 `autoeval-environment release verify/publish`；当前数据库迁移头包含 `0055_runtime_deployments` 至 `0059_asset_bindings`，升级 API 与 Worker 前先执行 `alembic upgrade head`。
+
 ## 接入、部署与验收入口
 
 - [统一测评任务](../docs/evaluation/tasks/unified-evaluation-tasks.md)、[任务规划](../docs/planning/task-planning.md)、[标准输入](../docs/catalog/standard-inputs.md)、[统一输出](../docs/integrations/unified-output-integration.md)。
@@ -151,6 +162,8 @@ PR 在已迁移的临时 PostgreSQL 上启用 `AE_CORE_POSTGRES_TEST=1`，验证
 - [存储与恢复](../docs/operations/development-recovery.md)、[内网发布操作](../deploy/intranet/README.md)。
 
 ### R13 remote execution templates
+
+> 以下手工执行模板配置用于旧节点与历史快照回放。当前版本通过平台「部署测评镜像」写入库存并由 `resources/deployment_templates.py` 合成模板；`AE_PLANNING_CONTAINER_CONFIG` 中手工 `executors`/`datasets` 仍兼容读取。
 
 SSH 节点是执行资源，容器由平台按子任务创建。首次预检也会创建临时独立容器，
 完成检查后回收。正式任务获配容量后创建自己的容器。资源池无需手工新增每个容器。

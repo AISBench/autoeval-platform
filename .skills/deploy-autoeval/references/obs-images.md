@@ -2,6 +2,19 @@
 
 已有平台升级时，先按[平台发布与离线升级](platform-release.md)选取与目标提交匹配的应用包。以下快照用于准备基础设施、执行节点资源或复现历史环境。
 
+## 平台托管的运行时发布索引
+
+当前执行节点镜像不再手工逐个导入，而是发布到平台可读的运行时发布索引，再由控制台「测评配置 → SSH 资源 → 部署测评镜像」下发。索引与对象独立于证据桶：平台通过 `AE_RELEASE_S3_ENDPOINT`、`AE_RELEASE_S3_BUCKET`、`AE_RELEASE_S3_ACCESS_KEY`、`AE_RELEASE_S3_SECRET_KEY` 读取，未配置时复用 `AE_S3_*`。默认发布位置为：
+
+- 索引：`obs://aisbench/images/autoeval_benchmark_runtimes/index.json`（含 `releases` 与 `assets` 条目，本地 S3 中为同名键 `images/autoeval_benchmark_runtimes/index.json`）。
+- 场景 Runtime：`obs://aisbench/images/autoeval_benchmark_runtimes/<tool>/<scenario>/<runtime_version>/<arch>/`，目录内为 `manifest.json`、`manifest.sig`、`image.docker.tar.zst`、`smoke-report.json`、`smoke-logs.tar.zst`，按需附带 `host-assets.tar.zst`。场景与工具映射为 `ais_bench/llm_accuracy`、`ais_bench/harbor_agent`、`pier/pier_agent`。
+
+发布与核验使用 `autoeval-environment release verify --release-dir <dir>` 与 `autoeval-environment release publish --release-dir <dir> --index <index.json>`，同一 `tool/scenario/runtime_version/arch` 已登记不同摘要时拒绝覆盖；完整字段与核验顺序见 [Adaptor 环境契约](../../../adaptor/README.md#14-环境契约autoevalenvironmentv1)，平台部署入口见[部署入口](../../../deploy/README.md#运行时镜像发布与平台部署)。
+
+当前 DeepSWE 原生 Pier 的 Runtime 版本为 `0.3.1-ds41-patch`，对应 `pier/pier_agent/0.3.1-ds41-patch/x86_64/` 目录，镜像配方在 [adaptor/docker/pier/pier_agent](../../../adaptor/docker/pier/pier_agent/Dockerfile)，仅支持 DeepSWE 与 x86_64。数据任务目录与 case 镜像仍按本文后续快照分组准备；平台部署数据集资产时只核对文件摘要、目录布局与 case 镜像，不下载题目数据。
+
+以下 2026-11-24 / 11-25 快照与手工导入步骤保留为历史环境复现方式。
+
 2026-11-24 的 Linux AMD64 快照覆盖 GPQA、MMMU-Pro、AutomationBench、DeepSWE 使用的镜像，以及平台和 Langfuse 服务。9 个归档、136 个不同镜像 ID 均列在 `obs://aisbench/images/autoeval/runtime-20261124/manifest.json`。同目录 `README.md` 提供路径总表。后续快照需按新的清单和独立确认的摘要核对。
 
 复现 DeepSWE 原生 Pier x86 验收时使用 Ubuntu 24.04 / Python 3.12 执行镜像 `obs://aisbench/images/agent_time/ais_bench_agent_runtime_image_v3.1-20261119-master-ubuntu24.04-py312-x86_64.tar.gz`。先从该独立路径取得执行镜像，再从快照选取对应任务镜像。归档 SHA-256、Docker 标签、镜像 ID 及离线启动命令见 [DeepSWE x86 部署与验收](deepswe-pier-x86.md)。控制台的 AISBench/Harbor 任务按目标发布的工具锁和已验收的执行模板选镜像。
@@ -34,7 +47,7 @@ printf '%s  %s\n' "$(jq -er .zip_sha256 resources-manifest.json)" resources.zip 
 | 平台服务 | `platform` | 对应发布的前端、Compose、网关配置、TLS、凭据、数据库及对象存储 |
 | GPQA、MMMU-Pro | `dataset-executors` | 资源绑定、各自的数据目录、工具锁和只读挂载 |
 | AutomationBench | `dataset-executors`、`deepswe-lite`、`harbor-support` | 任务源和 Rootless Docker helper。Lite 包提供共用 Harbor runner、探测镜像和 sidecar；600 个任务共用的基础镜像在 harbor-support 包中 |
-| DeepSWE 原生 Pier，Linux x86_64 | 单题使用 `deepswe-lite` 中的任务镜像，全量使用 `deepswe-full` | 指定的 11 月 19 日执行镜像、Pier 控制端 ZIP、任务目录和所选 Agent 的依赖，见 [Pier x86 手册](deepswe-pier-x86.md) |
+| DeepSWE 原生 Pier，Linux x86_64 | 当前走平台 `pier/pier_agent` Runtime 发布索引；历史离线复现用单题 `deepswe-lite` 任务镜像、全量 `deepswe-full` | 平台部署：`0.3.1-ds41-patch` Runtime 与 DeepSWE 数据集资产；历史复现：指定的 11 月 19 日执行镜像、Pier 控制端 ZIP、任务目录和所选 Agent 的依赖，见 [Pier x86 手册](deepswe-pier-x86.md) |
 | DeepSWE Lite（平台 Harbor） | `dataset-executors`、`deepswe-lite` | 固定任务源、wheelhouse、helper 与样本离线归档挂载 |
 | DeepSWE 全量 | DeepSWE Lite 两包，再加 `deepswe-full` | 全量包覆盖 113 个任务标签，需将选中任务的镜像供给实际执行分片 |
 | 可选服务或兼容环境 | Langfuse 用 `langfuse`，分析及预算用 `analysis-budget`。独立执行容器或历史任务恢复按原配置选择 `standalone-dataset-runners` 或 `archived-task-runners` | 核对服务绑定的镜像 ID 和 Docker 引擎。只有需要恢复对应能力时才取包 |

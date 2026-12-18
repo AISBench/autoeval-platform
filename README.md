@@ -43,7 +43,7 @@ npm run dev
 
 ## 跑通首次测评
 
-1. **准备输入。** 在控制台登记或选择模型服务，选用匹配的 SSH 执行资源。精度任务还需要导入标准配置、编译输入快照、登记样本清单，并在节点上准备对应工具与数据。[模型服务接入](docs/evaluation/performance/performance-evaluation.md#接入模型服务) · [标准配置](docs/catalog/standard-inputs.md) · [执行资源准备](.skills/deploy-autoeval/references/evaluation-bootstrap.md)
+1. **准备输入。** 在控制台登记或选择模型服务，选用匹配的 SSH 执行资源。精度任务还需要导入标准配置、编译输入快照、登记样本清单，并在「测评配置 → SSH 资源 → 部署测评镜像」下发对应场景 Runtime 与数据集资产（旧手工挂载流程见[跨环境测评资源](.skills/deploy-autoeval/references/evaluation-bootstrap.md)）。[模型服务接入](docs/evaluation/performance/performance-evaluation.md#接入模型服务) · [标准配置](docs/catalog/standard-inputs.md) · [部署入口](deploy/README.md#运行时镜像发布与平台部署) · [Runtime 与数据集资源部署](backend/README.md#runtime-与数据集资源部署)
 2. **提交精度测评。** 在首页选择「发起精度测评」，选择服务、数据集、执行配置和清单。首次验证可选已登记的 Lite 清单。点击「环境检查」，核对通过的数据集、样本数和并发后，在授权范围内点击「提交测评」。[统一测评任务](docs/evaluation/tasks/unified-evaluation-tasks.md)
 3. **提交性能测评。** 在「控制台 → 性能测评」选择服务和节点。普通推理需填写长度、并发和请求数；AgentX 需填写轨迹、并发档位和时长。完成「环境预检」后点击「提交性能测评」。[性能测评指南](docs/evaluation/performance/performance-evaluation.md)
 

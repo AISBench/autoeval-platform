@@ -2,7 +2,9 @@
 
 基础 SQL 恢复模型、数据集、标准输入和外部榜单的目录信息。发起测评还要让目标平台读到 Full/Lite 样本清单对象、版本化 Profile、与目标模型服务对应的编译结果，并让目标执行节点读到题目、工具、评分器和依赖。以下使用 2026-11 Linux AMD64 快照，路径左侧是新节点，右侧是该版本工具在**容器内**读取的位置。切换发布后以当次工具锁、Profile 和资源清单为准。
 
-DeepSWE 若使用原生 Pier，按 [Pier x86 部署与验收](deepswe-pier-x86.md) 操作。下文的 DeepSWE 配置、SSH 模板和平台运行 ID 对应 AISBench/Harbor。
+> **当前版本优先走平台部署页**：`pier_test` 及之后的版本新增了平台托管的 Runtime 与数据集资产部署。在控制台「测评配置 → SSH 资源 → 部署测评镜像」选择目标节点、场景（LLM 精度 / Harbor Agent / Pier Agent）、架构与 Runtime 版本，按需勾选数据集与宿主机辅助资产并提交；平台从独立发布源（`AE_RELEASE_S3_*`，未配置时复用 `AE_S3_*`）读取 `images/autoeval_benchmark_runtimes/index.json`，经 SSH 下载、导入并复核镜像身份，数据集资产只核对节点文件摘要、目录布局与 case 镜像，不下载题目数据。部署回执写入 `runtime_inventory`/`asset_inventory`，执行模板由 `deployment_templates.py` 自动合成，不再需要手工编写 `executors`/`datasets`。说明见 [部署入口](../../../deploy/README.md#运行时镜像发布与平台部署) 与 [后端 Runtime 与数据集资源部署](../../../backend/README.md#runtime-与数据集资源部署)；当前迁移头已到 `0059_asset_bindings`。§1 的业务目录、Profile/清单与样本对象导入仍然适用；§3 的 `render_evaluation_resources.py` 和 `AE_PLANNING_CONTAINER_CONFIG` 手工模板仅用于历史快照恢复或未含部署页的旧版本。
+
+DeepSWE 若使用原生 Pier，当前按 [Pier x86 部署与验收](deepswe-pier-x86.md) 顶部的平台 `pier/pier_agent` 流程；该文其余部分为手工离线复现。下文的 DeepSWE 配置、SSH 模板和平台运行 ID 对应 AISBench/Harbor 历史路径。
 
 ## 1. 在执行节点准备文件
 
@@ -49,7 +51,7 @@ mkdir -m 0755 "$ASSETS"      # ASSETS 直接位于 PRIVATE 下；必须是新的
 | GPQA | `$ASSETS/gpqa` → `/benchmark/ais_bench/datasets/gpqa` | `gpqa_diamond.csv` 是完整 Diamond 数据，198 项；用发布的 `backend/tool-locks/gpqa-source.json` 验 CSV。按固定提交单独取源时还要核对 ZIP 和许可文件。 |
 | MMMU-Pro | `$ASSETS/mmmu` → `/benchmark/ais_bench/datasets/mmmu_pro` | `MMMU_Pro_10c.tsv` 为 1,730 项、140,919,931 字节，图像随文件提供；核对数据包摘要。执行镜像使用 `031a793` 系列的工具和评分器。源机快照已用断网的新容器，仅挂该 TSV，实际加载全部 1,730 条并获取 content 与 answer。原挂载 `/home/yanhe/agent_deps` 可从本组合的模板省去。此次检查为只读根镜像设置了 `BFCL_PROJECT_ROOT=/tmp`；新节点若报 BFCL 缓存目录无写权限，在派生镜像中将此变量设为可写的 `/tmp`。 |
 | AutomationBench | `$ASSETS/automationbench/tasks` → `/home/chenluwen/autoeval-automationbench-acceptance-20261116/tasks-public` | 右侧为快照编译所用的容器路径；保留 `_runtime` 和原生文件布局，核对 600 个任务。其他标准输入若锁了不同路径，调整挂载目标并重新预检。 |
-| DeepSWE | `$ASSETS/deepswe/tasks` → `/data/deep-swe/tasks`，`$ASSETS/wheelhouse` → `/acceptance/deepswe-lite-wheelhouse-20261120` | 固定提交 `0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea` 共 113 个任务，Lite 样本为 `abs-module-cache-flags`。保留 Git 原始 LF；`deploy/executors/deepswe/install-deepswe-tasks.sh` 包含验证脚本及补丁哈希。wheelhouse 对应 Python 3.12、MiniSwe 2.4.6，含 `requirements.lock`、wheels 和 `sha256sums`。 |
+| DeepSWE | `$ASSETS/deepswe/tasks` → `/data/deep-swe/tasks`，`$ASSETS/wheelhouse` → `/acceptance/deepswe-lite-wheelhouse-20261120` | 固定提交 `0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea` 共 113 个任务，Lite 样本为 `abs-module-cache-flags`。保留 Git 原始 LF；`deploy/executors/deepswe/install-deepswe-tasks.sh` 包含验证脚本及补丁哈希。wheelhouse 为历史 Harbor 路径的 MiniSwe 依赖（Python 3.12，含 `requirements.lock`、wheels 和 `sha256sums`）；当前 `pier/pier_agent` Runtime 已内置 mini-swe-agent 2.4.6 与 `/opt/venvs/pier`，部署数据集资产时无需再挂载 wheelhouse。 |
 
 ~~~bash
 set -euo pipefail
@@ -98,7 +100,9 @@ save_cache public.ecr.aws/d3j8x8q7/swe-bench-202605:kh75679ajj3b8dtd7se3h7z0a183
 2. 在 SSH 主机控制台从受信任的 host 公钥确定指纹，例如 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256`。按实际 SSH 握手使用的主机密钥类型核对。`POST /ssh-resources/credentials` 写入本环境 SSH 密码或私钥；`POST /ssh-resources` 登记 `binding_key,host,port,username,fingerprint,workdir,auth_kind,credential_ref`。`workdir` 为该用户能写的宿主绝对路径。保存返回的**新资源 UUID**，`POST /ssh-resources/{id}/validate` 检查指纹、登录、工作区及文件传输。任务使用 `customer_ssh`。把凭据卷和 `AE_SECRET_STORE_PATH` 供给同一发布中需要解析引用的服务；数据库里的 UUID 不能还原密钥。
 3. 选中的 Full/Lite 清单在目标 S3 应可读取。数据目录和逐样本 `sample_id`/`sha256` 对应。由 `GET /dataset-manifests/{id}`、`GET /profiles` 核对本次选用的 Profile 绑定了同一 Full/Lite，`tool.family,revision,scorer_reference,scorer_sha256,parallelism_owner` 完整。仅有基础 SQL 时需恢复/导入这组业务记录及 S3 原文，详见本次数据包的导入说明。若从已核验的 Full 建立新的最小 Lite，`POST /dataset-manifests` 传新的 `manifest_key`、`scope=lite`、`parent_id` 及选中一个原始 `sample_id,sha256`，随后用 `POST /profiles` 建新版本关联它；保留原清单与历史 Profile。
 
-## 3. 生成执行模板并部署到平台
+## 3. 生成执行模板并部署到平台（历史手工方式）
+
+> 当前版本请优先使用[平台部署页](../../../deploy/README.md#运行时镜像发布与平台部署)：部署 Runtime 与数据集资产后，`resources/deployment_templates.py` 会按 `runtime_inventory`/`asset_inventory` 自动合成执行模板。以下手工生成片段与 `AE_PLANNING_CONTAINER_CONFIG` 写入仅保留给历史快照恢复或未含部署页的旧版本。
 
 `scripts/render_evaluation_resources.py` 在**目标 Linux 执行节点**运行，需要 Python 3 和 Docker。一个 SSH 资源的 `executors` 每个工具家族只容纳一个镜像/提交。快照中 GPQA 和 MMMU-Pro 均属 `aisbench`，但工具提交不同；在同一主机登记两个不同 `binding_key` 的资源，各自生成一份。DeepSWE 与 AutomationBench 使用相同版本 Harbor 时可在同一项挂两套资源。脚本只生成一个新资源片段，不含凭据，也不会写配置或拉取镜像。
 

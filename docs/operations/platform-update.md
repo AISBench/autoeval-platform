@@ -44,6 +44,15 @@ bash "$SCRIPT" apply
 
 3. 将输出的 `platform.override.json` 作为最后一个 Compose 文件加入日常启动配置。保留 REL 内本次生成的 web 目录，网关持续挂载其中的 dist。用真实客户端登录并核对侧栏版本与构建时记录的前端版本一致、API readiness、原 Temporal 命名空间中的 Worker 轮询、历史报告与证据对象。已有 Langfuse 的环境另验导入 Worker 和历史 Trace。记录结果后开放提交。
 
-## 四、失败处理
+## 四、运行时镜像与数据集资产升级
+
+上述步骤只升级平台服务与业务库。执行节点上的测评 Runtime（如 `ais_bench/llm_accuracy`、`ais_bench/harbor_agent`、`pier/pier_agent`）、宿主机辅助资产与数据集资产通过平台部署页下发，不随平台升级自动更换。
+
+1. 在控制台或 API 环境配置发布源：`AE_RELEASE_S3_ENDPOINT`、`AE_RELEASE_S3_BUCKET`、`AE_RELEASE_S3_ACCESS_KEY`、`AE_RELEASE_S3_SECRET_KEY`（例如 `https://obs.cn-north-4.myhuaweicloud.com`、`aisbench`）；未配置时复用 `AE_S3_*`。发布索引为 `images/autoeval_benchmark_runtimes/index.json`，场景对象位于 `images/autoeval_benchmark_runtimes/<tool>/<scenario>/<runtime_version>/<arch>/`。发布端先执行 `autoeval-environment release verify --release-dir <dir>`，再 `release publish --release-dir <dir> --index <index.json>`；同一版本已登记不同摘要时拒绝覆盖，需要更新版本号而不是覆盖旧版本。详见[部署入口](../../deploy/README.md#运行时镜像发布与平台部署)与 [Adaptor 环境契约](../../adaptor/README.md#14-环境契约autoevalenvironmentv1)。
+2. 在「测评配置 → SSH 资源 → 部署测评镜像」选择节点与场景，架构与下载方式（直连 / 受管代理 / 中转），按需勾选 Runtime、宿主辅助资产与数据集资产；也可调用 `POST /api/autoeval/v1/ssh-resources/{binding_id}/deployments`。平台按组件（`runtime` / `host_asset` / `dataset`）后台执行，进度、日志持久化，失败组件可 `POST /api/autoeval/v1/deployments/{id}/retry` 单独重试，下载对象按摘要缓存在 `AE_DEPLOYMENT_CACHE_DIR`（默认 `/tmp/autoeval-deploy-cache`）。数据集资产只核对节点文件摘要、目录布局与 case 镜像，不下载题目数据；下载方式可用 `/deployment-connectivity` 预探测。
+3. 部署回执复验后写入 `runtime_inventory` 与 `asset_inventory`，`resources/runtime_selection.py` 按库存解析唯一 Runtime 与资产，`resources/deployment_templates.py` 自动合成执行模板。可用 `POST /api/autoeval/v1/ssh-resources/{binding_id}/runtime-default` 切换默认 Runtime。已提交任务在冻结快照中保存 Runtime 与资产身份，派发前由 `evaluation/freeze.py` 复核；库存变化导致漂移时任务被阻塞并报告漂移项，需通过新的部署恢复一致或让任务使用冻结身份对应的库存。
+4. 当前迁移头包含 `0055_runtime_deployments` 至 `0059_asset_bindings`：分别用于部署记录、宿主机辅助资产、部署回执、数据集资产绑定与资产绑定。升级 API 与 Worker 前先执行 `uv run alembic upgrade head`（工作目录 `backend/`），并确认 API 与规划/执行 Worker 读取同一份发布源配置。
+
+## 五、失败处理
 
 check 失败时，按报错核对发布摘要、平台架构、现网项目文件、受保护配置和数据库身份。apply 在停服务后出错会中止并保留现场；先确认备份是否完整、迁移执行到了哪一步，以及新应用是否已开始写入。若迁移尚未开始，可用旧 Compose 和旧网页恢复原服务。迁移已开始且兼容性未知时，将同一备份点恢复到独立空卷，核对旧版本业务库、Temporal、S3 和报告后再切回。不要直接降级数据库或覆盖故障卷。脚本的 pg_restore 目录检查不替代隔离恢复演练。

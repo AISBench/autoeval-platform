@@ -9,7 +9,7 @@
 | 提交性能测评 | [AISBench 普通推理与 AgentX](evaluation/performance/performance-evaluation.md) | [配置 SSH 执行节点](planning/task-planning.md#ssh-资源池入口) |
 | 取消、续跑与重试 | [轮次与样本选择](evaluation/tasks/evaluation-task-resume.md) | [后端受理条件](../backend/README.md#续跑与单-case-重试) |
 | 核对报告与榜单 | [任务报告与恢复归档](reporting/task-report-recovery.md) | [数据工作台评审](catalog/data-workbench.md) · [成绩展示规则](reporting/leaderboard-best-selection.md) |
-| 部署与运维 | [部署入口](../deploy/README.md) | [平台升级](operations/platform-update.md) · [存储恢复](operations/development-recovery.md) · [Langfuse](integrations/langfuse/langfuse-integration.md) |
+| 部署与运维 | [部署入口](../deploy/README.md) | [运行时镜像发布与部署](../deploy/README.md#运行时镜像发布与平台部署) · [Runtime 与数据集资源部署](../backend/README.md#runtime-与数据集资源部署) · [平台升级](operations/platform-update.md) · [存储恢复](operations/development-recovery.md) · [Langfuse](integrations/langfuse/langfuse-integration.md) |
 | 运行回归 | [核心测试与前置条件](../backend/tests/README.md) | [浏览器运行与截图](../backend/tests/browser_checks/README.md) |
 
 ## 按模块查阅
@@ -32,7 +32,7 @@
 | DeepSWE | [数据部署与原生构建](integrations/deepswe/deepswe-task-deployment.md) | — |
 | Langfuse 轨迹 | [Harbor 轨迹接入](integrations/langfuse/langfuse-integration.md) · [4ddc14d 部署指南](integrations/langfuse/langfuse-deployment-4ddc14d.md) | [服务器部署验证](integrations/langfuse/records/langfuse-server-validation-2026-11-16.md) · [AutomationBench 历史轨迹恢复](integrations/langfuse/records/trace-recovery-2026-11-18.md) |
 | 报告、评分与榜单 | [任务报告与恢复归档](reporting/task-report-recovery.md) · [Case 有效指标与历史视图](reporting/case-metrics-projection.md) · [榜单最优成绩](reporting/leaderboard-best-selection.md) | [报告分析真实模型验收](reporting/records/analysis-real-validation-2026-11-13.md) · [恢复报告部署验收](reporting/records/task-report-recovery-deployment-2026-11-18.md) |
-| 平台部署与运维 | [AiClusterHub 认证部署](operations/aiclusterhub-auth-mode.md) · [平台镜像与数据库升级](operations/platform-update.md) · [本机持久化与恢复](operations/development-recovery.md) | [内网部署验收](operations/records/intranet-deployment-validation-2026-11-13.md) |
+| 平台部署与运维 | [平台镜像与数据库升级](operations/platform-update.md) · [AiClusterHub 认证部署](operations/aiclusterhub-auth-mode.md) · [本机持久化与恢复](operations/development-recovery.md) | [运行时镜像发布与部署](../deploy/README.md#运行时镜像发布与平台部署) · [Runtime 与数据集资源部署](../backend/README.md#runtime-与数据集资源部署) · [内网部署验收](operations/records/intranet-deployment-validation-2026-11-13.md) |
 | 跨模块验收 | — | [11 月 11 日收口验证](acceptance/validation-2026-11-11.md) · [固定产物归档](acceptance/platform-fixture-validation-2026-11-12.md) · [GPQA Lite 20 题真机验收](acceptance/live-e2e-gpqa20-2026-11-16.md) · [服务器已有任务录屏复核](acceptance/live-e2e-server-2026-11-16.md) · [R13 多资源、隔离与恢复](acceptance/r13-acceptance.md) |
 
 [官方成绩与模型卡来源](official-data/)按采集批次存放，见[模型成绩补录说明](official-data/2026-11-11/latest-models/README.md)和 [DeepSWE 元数据核查](official-data/2026-11-11/deepswe/metadata-review.md)。[界面截图](screenshots/)包含[正式版页面截图](screenshots/v1.0.0/)。

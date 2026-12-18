@@ -1,6 +1,17 @@
 # 在 Linux x86_64 上用原生 Pier 跑 DeepSWE v1.1
 
-当交付条件指定 `pier run`、Pier 轨迹或独立 verifier 时，使用本页。当前 AutoEval 的统一测评入口为 DeepSWE 编译 `harbor_agent`，按 Harbor 工具身份调度、归档。原生 Pier 在独立执行节点发起，保留 Pier job/trial 标识。若要求控制台发起或显示正式报告，先核对目标发布是否已有 Pier 的编译、执行与结果导入适配。当前代码中的 `peir` 标识只有模板分发测试，不能用它为原生结果创建平台成绩。
+> **当前推荐（`pier_test` 分支起）**：DeepSWE 的 Pier 测评已接入 AutoEval 平台，不再需要手工准备离线控制容器。
+>
+> - **Runtime**：场景 `pier/pier_agent`（独立工具 `pier`，非 `ais_bench`），当前版本 `0.3.1-ds41-patch`，仅支持 DeepSWE 与 x86_64。镜像配方见 [adaptor/docker/pier/pier_agent](../../../adaptor/docker/pier/pier_agent/Dockerfile)：底座 `ghcr.io/aisbench/agent-runtime:v3.1-20261119-master-ubuntu24.04-py312-x86_64`，内置 Pier 0.3.1 + DeepSeek `dsh-minimal.patch`、mini-swe-agent 2.4.6 离线 venv（`/opt/venvs/mini-swe-agent`）与控制器（`/opt/pier-controller`，带 `MINISWE_MODEL_KWARGS`、`NO_PROXY` 直连 `api.deepseek.com`、`MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT=8`）。构建上下文为 `adaptor/`，其中 `docker/pier/pier_agent/wheels/` 与 `miniswe/` 是 `.gitignore` 忽略的离线载荷，构建前需补齐。
+> - **发布**：`autoeval-environment release verify/publish` 核验发布目录并登记到索引 `images/autoeval_benchmark_runtimes/index.json`，对象位于 `obs://aisbench/images/autoeval_benchmark_runtimes/pier/pier_agent/0.3.1-ds41-patch/x86_64/`。平台侧用 `AE_RELEASE_S3_*` 指向 OBS（未配置时复用 `AE_S3_*`）；流程见 [部署入口](../../../deploy/README.md#运行时镜像发布与平台部署)。
+> - **部署**：控制台「测评配置 → SSH 资源 → 部署测评镜像」选择 Pier Agent 场景、x86_64 架构与下载方式（直连 / 受管代理 / 中转），Runtime 必装，按需勾选数据集资产，提交后平台经 SSH 下发并复核镜像 ID，回执写入 `runtime_inventory`/`asset_inventory`，执行模板由 `deployment_templates.py` 自动合成；接口与库存说明见 [后端 Runtime 与数据集资源部署](../../../backend/README.md#runtime-与数据集资源部署)。
+> - **编译与提交**：标准输入声明 `tool=pier`、`subcommand=pier_agent`（并发字段 `n_concurrent`、任务目录 `path`），通过统一测评任务提交，结果按 `pier/pier_agent` 解析（`jobs/<job>/<trial>/result.json`）。详见 [标准输入](../../../docs/catalog/standard-inputs.md)、[统一输出](../../../docs/integrations/unified-output-integration.md)。
+>
+> 下文 §1–§5 的手工离线控制容器、kit ZIP 与单题 Lite 流程保留用于离线复现或排查底层问题，不是平台正式测评的部署方式；`.skills/deploy-autoeval/scripts/pier_x86_lite/` 为独立旧版 Lite 控制器，与镜像内 `/opt/pier-controller` 版本不同。
+
+## 历史手工流程说明
+
+当交付条件指定 `pier run`、Pier 轨迹或独立 verifier，而目标发布尚未包含 `pier/pier_agent` 平台适配（`pier_test` 之前的分支），或需要在无平台环境复现 Pier 0.3.1 单题验证时，使用以下手工流程。当前平台版本已支持 Pier 的编译、执行与结果导入，按“当前推荐”一节的平台方式操作。
 
 本流程锁定任务提交 `0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea`、Pier 0.3.1（提交 `df89f994623a0a6a57229103b6fe910766693c30`）、Harbor Python 依赖 0.5.0。DeepSWE v1.1 要求 Pier 高于 0.3.0。Agent 提交改动后，任务的 collect hook 导出补丁，独立 verifier 在干净环境应用补丁并评分。上游榜单使用的运行环境为 Modal，应在结果中标清本次使用本地 Docker。[DeepSWE 任务与评分](https://github.com/datacurve-ai/deep-swe/blob/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea/README.md) · [Pier 版本声明](https://github.com/datacurve-ai/pier/blob/df89f994623a0a6a57229103b6fe910766693c30/pyproject.toml)
 
