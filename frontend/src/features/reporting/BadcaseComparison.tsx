@@ -1,3 +1,4 @@
+import { measurementLabel } from "../../shared/measurements";
 import { formatScore } from "../../shared/format";
 import { ReportHint } from "./ReportHint";
 import { ArrowUpRight, Download } from "lucide-react";
@@ -21,6 +22,7 @@ type Verdict = {
 };
 
 type HistoryScore = {
+  repeat_index?: number;
   report_id: string;
   run_id: string;
   created_at: string;
@@ -58,6 +60,7 @@ type CaseDetail = {
     response: string | null;
   };
   history: {
+    repeat_index?: number;
     report_id: string;
     run_id: string;
     created_at: string;
@@ -69,6 +72,8 @@ type CaseDetail = {
 };
 
 type Dataset = {
+  repeat_index?: number;
+  repeat_count?: number;
   dataset_key: string;
   config: Record<string, unknown>;
   history: { approved_reports: number; report_ids: string[] };
@@ -109,7 +114,7 @@ const REVIEW_LABELS: Record<string, string> = {
   revoked: "已撤销有效历史",
 };
 
-const keyOf = (dataset: Dataset, row: CaseRow) => `${dataset.dataset_key}|${row.sample_id}`;
+const keyOf = (dataset: Dataset, row: CaseRow) => `${measurementLabel(dataset)}|${row.sample_id}`;
 const scoreText = (value: number | null | undefined) =>
   typeof value === "number" && Number.isFinite(value) ? formatScore(value) : "—";
 const numberText = (value: number | null | undefined, digits = 4) =>
@@ -119,10 +124,12 @@ const time = (value: string) =>
 
 export function BadcaseComparison({
   runId,
+  reportId,
   go,
   embedded = false,
 }: {
   runId: string;
+  reportId?: string;
   go: (path: string) => void;
   embedded?: boolean;
 }) {
@@ -152,7 +159,8 @@ export function BadcaseComparison({
     setQuery("");
     setSelected(new Set());
     setExpanded("");
-    apiGet<Comparison>(`/runs/${runId}/badcase-comparison`, controller.signal)
+    const version = reportId ? `?report_id=${encodeURIComponent(reportId)}` : "";
+    apiGet<Comparison>(`/runs/${runId}/badcase-comparison${version}`, controller.signal)
       .then((value) => {
         if (!controller.signal.aborted) setData(value);
       })
@@ -165,7 +173,7 @@ export function BadcaseComparison({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [runId]);
+  }, [runId, reportId]);
 
   useEffect(() => {
     if (!expanded) {
@@ -174,14 +182,17 @@ export function BadcaseComparison({
       return;
     }
     const split = expanded.indexOf("|");
-    const datasetKey = expanded.slice(0, split);
+    const current = data?.datasets.find(item => measurementLabel(item) === expanded.slice(0, split));
+    if (!current || !data) return;
+    const datasetKey = current.dataset_key;
+    const index = current.repeat_index ? `&repeat_index=${current.repeat_index}` : "";
     const sampleId = expanded.slice(split + 1);
     const controller = new AbortController();
     setDetail(null);
     setDetailMessage("");
     setDetailLoading(true);
     apiGet<CaseDetail>(
-      `/runs/${runId}/badcase-case?sample_id=${encodeURIComponent(sampleId)}&dataset_key=${encodeURIComponent(datasetKey)}`,
+      `/runs/${runId}/badcase-case?sample_id=${encodeURIComponent(sampleId)}&dataset_key=${encodeURIComponent(datasetKey)}${index}&report_id=${encodeURIComponent(data.report_id)}`,
       controller.signal,
     )
       .then(setDetail)
@@ -194,10 +205,10 @@ export function BadcaseComparison({
         if (!controller.signal.aborted) setDetailLoading(false);
       });
     return () => controller.abort();
-  }, [expanded, runId]);
+  }, [data, expanded, runId]);
 
   const activeDatasets = useMemo(
-    () => (data ? data.datasets.filter((item) => !dataset || item.dataset_key === dataset) : []),
+    () => (data ? data.datasets.filter((item) => !dataset || measurementLabel(item) === dataset) : []),
     [data, dataset],
   );
   const rows = useMemo(
@@ -236,7 +247,7 @@ export function BadcaseComparison({
   const allSelected =
     filtered.length > 0 &&
     filtered.every(({ dataset: item, row }) => selected.has(keyOf(item, row)));
-  const selectedDataset = new Set(selectedRows.map((item) => item.dataset.dataset_key));
+  const selectedDataset = new Set(selectedRows.map((item) => measurementLabel(item.dataset)));
   const reviewStatus = data?.report.review_status ?? "pending";
 
   const toggle = (item: Dataset, row: CaseRow) => {
@@ -271,13 +282,19 @@ export function BadcaseComparison({
       setMessage("请先选择需要导出的 case。");
       return;
     }
+    const label = overrides?.datasetKey ?? (scope === "selected" ? [...selectedDataset][0] : dataset);
+    if (!overrides && scope === "selected" && selectedDataset.size > 1) {
+      setMessage("请按数据集和测评序号分别导出选中的样本。");
+      return;
+    }
+    const current = data.datasets.find(item => measurementLabel(item) === label);
     setExporting(scope + (overrides?.sampleIds ? ":" + sampleIds[0] : ""));
     setMessage("");
     try {
       const result = await apiPostBlob(`/runs/${data.run_id}/badcase-export`, {
-        dataset_key:
-          overrides?.datasetKey ??
-          (dataset || (selectedDataset.size === 1 ? [...selectedDataset][0] : null)),
+        report_id: data.report_id,
+        dataset_key: current?.dataset_key ?? null,
+        repeat_index: current?.repeat_index,
         scope,
         sample_ids: scope === "selected" ? sampleIds : [],
         include_traces: true,
@@ -357,8 +374,8 @@ export function BadcaseComparison({
         </span>
       </div>
       {data.datasets.map((item) => (
-        <div className="badcase-config" key={item.dataset_key}>
-          <b>{item.dataset_key}</b>
+        <div className="badcase-config" key={measurementLabel(item)}>
+          <b>{measurementLabel(item)}</b>
           <span>历史报告 {item.history.approved_reports} 份</span>
           <span>清单 {String(item.config.manifest_sha256 || "—").slice(0, 12)}</span>
           <span>工具 {String(item.config.tool_revision || "—").slice(0, 12)}</span>
@@ -432,7 +449,7 @@ export function BadcaseComparison({
           <strong>{summary.missing}</strong>
         </div>
         <div>
-          <span>有效历史报告 <ReportHint label="有效历史">只比较模型服务、数据集、清单、工具版本和执行参数均匹配的已审核历史报告。</ReportHint></span>
+          <span>有效历史报告 <ReportHint label="有效历史">仅比较模型服务、数据集、清单、工具版本和执行参数均匹配的已审核报告。每份报告只计一次，报告中的多次测评分别计入样本历史。</ReportHint></span>
           <strong>{summary.reports}</strong>
         </div>
       </section>
@@ -444,7 +461,7 @@ export function BadcaseComparison({
             <select value={dataset} onChange={(event) => setDataset(event.target.value)}>
               <option value="">全部数据集</option>
               {data.datasets.map((item) => (
-                <option key={item.dataset_key}>{item.dataset_key}</option>
+                <option key={measurementLabel(item)}>{measurementLabel(item)}</option>
               ))}
             </select>
           </label>
@@ -513,7 +530,7 @@ export function BadcaseComparison({
                 <th>当前得分</th>
                 <th>当前状态</th>
                 <th>历史平均</th>
-                <th>有效历史数</th>
+                <th>历史测评次数</th>
                 <th>得分差</th>
                 <th>可疑度 <ReportHint label="可疑度">结合当前得分、同配置历史和异常信号判断。缺少可比历史时，失败样本仅标为低可疑，供复盘。</ReportHint></th>
                 <th>操作</th>
@@ -533,7 +550,7 @@ export function BadcaseComparison({
                         onChange={() => toggle(item, row)}
                       />
                     </td>
-                    <td>{item.dataset_key}</td>
+                    <td>{measurementLabel(item)}</td>
                     <td>
                       <button className="link" onClick={() => setExpanded(expandedRow ? "" : keyOf(item, row))}>
                         {row.sample_id}
@@ -574,7 +591,7 @@ export function BadcaseComparison({
                         onClick={() =>
                           download("selected", {
                             sampleIds: [row.sample_id],
-                            datasetKey: item.dataset_key,
+                            datasetKey: measurementLabel(item),
                           })
                         }
                         disabled={!!exporting}
@@ -614,9 +631,9 @@ export function BadcaseComparison({
                               {detail.history
                                 .filter((item) => item.score >= 1)
                                 .map((item) => (
-                                  <div key={item.report_id}>
+                                  <div key={`${item.report_id}-${item.repeat_index ?? 1}`}>
                                     <p className="muted">
-                                      得分 {scoreText(item.score)} · 报告 {item.report_id.slice(0, 8)} ·{" "}
+                                      得分 {scoreText(item.score)} · 报告 {item.report_id.slice(0, 8)}{item.repeat_index && ` · 第 ${item.repeat_index} 次`} ·{" "}
                                       {time(item.created_at)}
                                     </p>
                                     <pre>{item.response || "推理内容未归档"}</pre>
@@ -640,10 +657,10 @@ export function BadcaseComparison({
                             </thead>
                             <tbody>
                               {row.history.scores.map((score) => (
-                                <tr key={`${score.report_id}-${score.run_id}`}>
+                                <tr key={`${score.report_id}-${score.repeat_index ?? 1}`}>
                                   <td>
                                     <button className="link" onClick={() => go(`report/${score.report_id}`)}>
-                                      {score.report_id.slice(0, 8)}
+                                      {score.report_id.slice(0, 8)}{score.repeat_index && ` · 第 ${score.repeat_index} 次`}
                                     </button>
                                   </td>
                                   <td>{score.run_id.slice(0, 8)}</td>

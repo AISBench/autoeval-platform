@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, apiGet, apiPost } from "../../shared/api";
 import type { components } from "../../shared/types/api";
 
-export type CaseTarget = Pick<components["schemas"]["CaseRetryConfirmation"], "dataset_key" | "sample_id">;
+export type CaseTarget = Pick<components["schemas"]["CaseRetryConfirmation"], "dataset_key" | "sample_id" | "repeat_index">;
 type Preview = components["schemas"]["FollowUpPreview"] | components["schemas"]["BatchCasePreview"];
 
 const reasons: Record<string, string> = {
@@ -40,7 +40,7 @@ export function FollowUpConfirmation({
   const [busy, setBusy] = useState(false);
   const base = `/evaluation-tasks/${encodeURIComponent(runId)}`;
   const action = jobId ? `jobs/${encodeURIComponent(jobId)}/retry` : cases ? "batch-case-retry" : target ? "case-retry" : "resume";
-  const query = target ? `?${new URLSearchParams(target)}` : "";
+  const query = target ? `?${new URLSearchParams(Object.entries(target).filter(([, value]) => value != null).map(([key, value]) => [key, String(value)]))}` : "";
 
   useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
@@ -84,9 +84,9 @@ export function FollowUpConfirmation({
   }}>
     <h2>{title}</h2>
     {cases && <details><summary>已选择 {cases.length} 个样本</summary>
-      <ul className="retry-case-list">{cases.map(row => <li key={JSON.stringify([row.dataset_key, row.sample_id])}>{row.dataset_key} · {row.sample_id}</li>)}</ul>
+      <ul className="retry-case-list">{cases.map(row => <li key={JSON.stringify([row.dataset_key, row.repeat_index, row.sample_id])}>{row.dataset_key}{row.repeat_index && ` · 第 ${row.repeat_index} 次`} · {row.sample_id}</li>)}</ul>
     </details>}
-    {target && <p>{target.dataset_key} · {target.sample_id}</p>}
+    {target && <p>{target.dataset_key}{target.repeat_index && ` · 第 ${target.repeat_index} 次`} · {target.sample_id}</p>}
     {preview && <>
       {preview.job && <p>第 {preview.job.job_round} 轮 · {preview.job.dataset} · 作业 {jobId} · 工具版本 {preview.job.tool_revision}。承接第 {preview.source_round} 轮报告。{preview.job.metered ? "本次用量计入原任务测评预算" : "本次沿用原任务设置，未启用平台预算上限"}。</p>}
       {preview.blockers.length ? <p role="status">当前无法{title}。</p> :
@@ -94,7 +94,7 @@ export function FollowUpConfirmation({
       {preview.warnings?.map(reason => <p key={reason}>{reasons[reason] ?? reason}</p>)}
       {!target && !cases && !jobId && <p>可复用 {preview.samples.filter(sample => sample.category === "reusable").length} 个样本。</p>}
       {!!lost.length && <details><summary>{lost.length} 个样本的归档证据已丢失</summary>
-        <ul>{lost.map(sample => <li key={JSON.stringify([sample.dataset_key, sample.sample_id])}>{sample.dataset_key} · {sample.sample_id}</li>)}</ul>
+        <ul>{lost.map(sample => <li key={JSON.stringify([sample.dataset_key, sample.repeat_index, sample.sample_id])}>{sample.dataset_key}{sample.repeat_count > 1 && ` · 第 ${sample.repeat_index} 次`} · {sample.sample_id}</li>)}</ul>
       </details>}
       {!!preview.blockers.length && <ul>{preview.blockers.map(reason => <li key={reason}>{reasons[reason] ?? reason}</li>)}</ul>}
     </>}

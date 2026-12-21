@@ -156,6 +156,71 @@ def test_exact_template_beats_drifted_fallback_across_candidates(tmp_path):
     assert resource_id == drifted and template["revision"] == "old-rev"
 
 
+@pytest.mark.parametrize(("dataset", "directory"), [("GPQA", "gpqa"), ("MMMU-Pro", "mmmu_pro")])
+def test_same_revision_prefers_dataset_mount_across_bindings(tmp_path, dataset, directory):
+    root = "/benchmark/ais_bench/datasets"
+    base = {
+        "revision": "rev",
+        "image_id": "sha256:" + "1" * 64,
+        "environment": {"AE_VALIDATED_DATASETS": dataset},
+    }
+    other = "mmmu_pro" if dataset == "GPQA" else "gpqa"
+    entries = {
+        "empty": [],
+        "unrelated": [{"source": f"{root}/{directory}", "target": f"{root}/{other}"}],
+        "common": [root],
+        "mounted": [{"source": "/host/data", "target": f"{root}/{directory}"}],
+        "drifted": [f"{root}/{directory}"],
+    }
+    inventory = {
+        node: {"executors": {"aisbench": {**base, "readonly_mounts": mounts}}}
+        for node, mounts in entries.items()
+    }
+    inventory["drifted"]["executors"]["aisbench"]["revision"] = "old"
+    path = tmp_path / "inventory.json"
+    path.write_text(json.dumps(inventory))
+    settings = SimpleNamespace(planning_container_config=str(path))
+    task = {
+        "dataset": dataset,
+        "tool": {"revision": "rev"},
+        "compilation": {
+            "config": {"subcommand": "llm_accuracy"},
+            "runtime_config": {"datasets_dir": root},
+        },
+    }
+    for candidates in (list(entries), list(reversed(entries))):
+        selected, template = select_execution_template(settings, candidates, None, task)
+        assert selected == "mounted"
+        assert template["readonly_mounts"] == entries["mounted"]
+
+    # An exact binding with data baked into the image remains eligible.
+    assert select_execution_template(settings, ["drifted", "empty"], None, task)[0] == "empty"
+    assert select_execution_template(settings, ["empty", "mounted"], ["empty"], task)[0] == "empty"
+    assert select_execution_template(settings, ["empty", "common"], None, task)[0] == "common"
+    assert select_execution_template(settings, ["empty", "unrelated"], None, task)[0] == "empty"
+
+
+def test_harbor_binding_prefers_configured_task_directory(tmp_path):
+    inventory = {}
+    for node, target in (("other", "/tasks-other"), ("direct", "/tasks")):
+        entry = {
+            "revision": "rev",
+            "image_id": "sha256:" + "2" * 64,
+            "private_docker": True,
+            "readonly_mounts": [target],
+        }
+        inventory[node] = {"executors": {"harbor": entry}}
+    path = tmp_path / "inventory.json"
+    path.write_text(json.dumps(inventory))
+    settings = SimpleNamespace(planning_container_config=str(path))
+    task = {
+        "dataset": "DeepSWE",
+        "tool": {"revision": "rev"},
+        "compilation": {"config": {"subcommand": "harbor_agent", "params": {"path": "/tasks"}}},
+    }
+    assert select_execution_template(settings, list(inventory), None, task)[0] == "direct"
+
+
 def test_frozen_deepswe_host_socket_keeps_its_execution_method(tmp_path):
     node = str(uuid4())
     socket_image = "sha256:" + "2" * 64
@@ -234,6 +299,14 @@ def test_harbor_preflight_warns_on_revision_drift_and_blocks_missing_scorer(tmp_
     assert checked["tool_revision"] == "b" * 40
     assert "harbor_version_differs" in checked["warnings"]
 
+    bundle = tmp_path / "agent.tar.gz"
+    task["compilation"]["config"]["params"]["deps_path"] = str(bundle)
+    for data in (None, b"", b"bundle"):
+        if data is not None:
+            bundle.write_bytes(data)
+        checked = planning_runtime.inspect_dataset(task, networks=1, validated={"DeepSWE"})
+        assert checked["blocking_reasons"] == ([] if data else ["harbor_agent_bundle_unavailable"])
+
     scorer.unlink()
     blocked = planning_runtime.inspect_dataset(task, networks=1, validated={"DeepSWE"})
     assert blocked["blocking_reasons"] == ["scorer_unavailable"]
@@ -285,3 +358,157 @@ def test_template_blocking_details_are_excluded_from_persisted_snapshot():
     assert "blocking_details" not in persisted["dataset_checks"][0]
     assert persisted["blocking_reasons"] == [detail["code"]]
     assert result["blocking_details"] == [detail]
+
+
+@pytest.mark.parametrize("current", [True, False])
+def test_adaptor_cli_flags_follow_installed_revision(monkeypatch, current):
+    revision = planning_runtime.DEEPSWE_ADAPTOR if current else planning_runtime.ADAPTOR_REVISION
+    monkeypatch.setattr(planning_runtime, "installed_revision", lambda _: revision)
+    assert planning_runtime.adaptor_options() == (["--local"] if current else [])
+
+
+def test_offline_image_requires_registered_archive_and_pinned_identity(tmp_path):
+    from autoeval.planning.planning_transport import (
+        IsolatedPlanningContainer,
+        NodeEnvironmentUnavailable,
+    )
+
+    node = str(uuid4())
+    image = {"archive": "/cache/base.tar", "tag": "test:fixed", "image_id": "sha256:" + "1" * 64}
+    entry = {
+        "revision": "rev",
+        "image_id": "sha256:" + "2" * 64,
+        "private_docker": True,
+        "rootless_docker_helper": "/opt/helper",
+        "offline_case_images": True,
+        "case_image_archives": {"DeepSWE": image},
+    }
+    path = tmp_path / "inventory.json"
+    settings = SimpleNamespace(planning_container_config=str(path))
+    task = {"dataset": "DeepSWE", "tool": {"revision": "rev"}, "compilation": {"config": {}}}
+    inventory = {node: {"executors": {"harbor@rev": entry}}}
+    path.write_text(json.dumps(inventory))
+    with pytest.raises(ValueError, match="archive"):
+        execution_template(settings, node, task)
+    entry["readonly_mounts"] = [image["archive"]]
+    path.write_text(json.dumps(inventory))
+    assert execution_template(settings, node, task)["case_image"] == image
+
+    runner = MagicMock()
+    runner.output_probe = False
+    command = runner.control.command
+    digest = image["image_id"].encode()
+    command.side_effect = [RuntimeError(), b"", digest, digest, b"wrong", b"", b"wrong"]
+    for _ in range(2):
+        IsolatedPlanningContainer._prepare_case_image(runner, "owned", image)
+    assert command.call_count == 4
+    assert command.call_args_list[1].args[1][-3:] == ["load", "--input", image["archive"]]
+    for call in command.call_args_list:
+        assert call.args[1][:6] == [
+            "docker", "exec", "owned", "docker", "--host", "unix:///tmp/autoeval-docker.sock"
+        ]
+    with pytest.raises(NodeEnvironmentUnavailable, match="image_import_failed"):
+        IsolatedPlanningContainer._prepare_case_image(runner, "owned", image)
+
+
+def test_offline_preflight_verifies_docker_save_layers(tmp_path):
+    import hashlib
+    import io
+    import subprocess
+    import sys
+    import tarfile
+
+    from autoeval.planning.planning_transport import CASE_ARCHIVE_CHECK
+
+    path = tmp_path / "image.tar"
+    digest = "sha256:" + hashlib.sha256(b"layer").hexdigest()
+    config = json.dumps({"rootfs": {"diff_ids": [digest, digest]}}).encode()
+    expected = "sha256:" + hashlib.sha256(config).hexdigest()
+    layers = ["layer.tar", "duplicate/layer.tar"]
+    manifest = [{"Config": "config.json", "RepoTags": ["local:base"], "Layers": layers}]
+    for payload in (b"layer", b"corrupt"):
+        with tarfile.open(path, "w") as output:
+            for name, data in [
+                ("manifest.json", json.dumps(manifest).encode()),
+                ("config.json", config),
+                ("layer.tar", payload),
+            ]:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                output.addfile(info, io.BytesIO(data))
+            link = tarfile.TarInfo("duplicate/layer.tar")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "../layer.tar"
+            output.addfile(link)
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", CASE_ARCHIVE_CHECK, str(path), "local:base", expected],
+            check=False,
+            capture_output=True,
+        )
+        assert (result.returncode == 0) == (payload == b"layer")
+
+
+def test_automation_sampling_preserves_guarded_request_and_rejects_conflicts(monkeypatch):
+    for name, value in {
+        "MODEL": "fixture",
+        "EFFORT": "max",
+        "MAX_OUTPUT_TOKENS": "100",
+        "MAX_REQUESTS": "5",
+    }.items():
+        monkeypatch.setenv("AE_ACCEPTANCE_" + name, value)
+    args = {
+        "max_tokens": 100,
+        "thinking": {"type": "enabled"},
+        "reasoning_effort": "max",
+        "extra_body": {"other": True},
+    }
+    params = {
+        "api_base": "https://api.deepseek.com/v1",
+        "model_names": ["fixture"],
+        "agent_import_path": "automationbench_adapter.agent:AutomationBenchOfficialAgent",
+        "agent_kwargs": {"sampling_args": args},
+    }
+    planning_runtime.prepare_automation_sampling({**params, "api_base": "https://example.org"})
+    assert args["max_tokens"] == 100
+    planning_runtime.prepare_automation_sampling(params)
+    planning_runtime.prepare_automation_sampling(params)
+    assert "max_tokens" not in args
+    assert args["extra_body"] == {"max_tokens": 100, "other": True}
+    args["max_tokens"] = 101
+    with pytest.raises(planning_runtime.AutomationSamplingMismatch):
+        planning_runtime.prepare_automation_sampling(params)
+    assert args["max_tokens"] == 101
+
+
+@pytest.mark.parametrize("mounted", [True, False])
+async def test_legacy_preflight_reports_the_selected_binding_and_mounts(monkeypatch, mounted):
+    mounts = [{"source": "/host/data", "target": "/datasets/gpqa"}] if mounted else []
+    template = {"family": "aisbench", "image_id": "sha256:" + "a" * 64, "readonly_mounts": mounts}
+    item = {
+        "assigned_resource_id": "mounted" if mounted else "bare",
+        "execution_template": template,
+        "task_id": "gpqa",
+        "dataset": "GPQA",
+        "compilation": {"config": {"subcommand": "llm_accuracy"}},
+    }
+    reasons = [] if mounted else ["dataset_mount_content_mismatch"]
+    adapter = AsyncMock()
+    adapter.ensure.return_value = "container"
+    adapter.preflight.return_value = {
+        "execution_ready": mounted,
+        "dataset_checks": [{"dataset": "GPQA", "blocking_reasons": reasons}],
+    }
+    adapter.remove.return_value = True
+    monkeypatch.setattr(planning_worker, "execution_template", lambda *_: template)
+    monkeypatch.setattr(planning_worker, "isolated_transport", AsyncMock(return_value=adapter))
+    result = await planning_worker.preflight_isolated_task(
+        MagicMock(), SimpleNamespace(), uuid4(), item, {}, AsyncMock()
+    )
+    (check,) = result["dataset_checks"]
+    assert check["assigned_resource_id"] == item["assigned_resource_id"]
+    assert check["image_id"] == template["image_id"]
+    assert check["execution_mode"] == "llm_accuracy"
+    assert check["readonly_mounts"] == mounts
+    assert check["blocking_reasons"] == reasons
+    assert result["execution_ready"] is mounted
+    adapter.remove.assert_awaited_once()

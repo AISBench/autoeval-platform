@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from autoeval.catalog.standard_inputs import digest
 from autoeval.evaluation.models import ExecutionRound, ExecutionShard, RoundRequest
+from autoeval.evaluation.repetitions import repetition_fields
 from autoeval.evaluation.task_monitor import MonitorBinding
 from autoeval.infrastructure.models import EvaluationRun, Outbox, RunEvent
 
@@ -120,6 +121,7 @@ async def submit_follow_up(
                         "child_id": str(shard_id),
                         "task_name": str(shard_id),
                         "dataset": payload["dataset"],
+                        **repetition_fields(payload),
                         "round": successor.number,
                     },
                 )

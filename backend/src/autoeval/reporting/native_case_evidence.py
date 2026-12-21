@@ -99,6 +99,7 @@ async def enrich_case(session, settings, row, original):
             c
             for c in children
             if c.payload["dataset"] == row.dataset_key
+            and c.payload.get("repeat_index", 1) == (getattr(row, "repeat_index", 1) or 1)
             and any(s["sample_id"] == row.sample_id for s in c.payload["samples"])
         ]
         if len(matching) != 1 or row.attempt_no != 1:
