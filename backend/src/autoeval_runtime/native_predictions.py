@@ -98,6 +98,10 @@ def judging_events(output, contract, found):
     if len(raw) > 12 * 1024 * 1024:
         return None
     document = json.loads(raw)
+    return matched_judgments(document, contract, found)
+
+
+def matched_judgments(document, contract, found):
     details = document.get("details") if isinstance(document, dict) else None
     if not isinstance(details, dict):
         return None
@@ -123,7 +127,7 @@ def judging_events(output, contract, found):
     return events or None
 
 
-def prediction_stages(output, contract, found):
+def inference_events(found):
     # A prediction's terminal event and the evaluator's observation are independent.
     events = []
     for key, (row, _) in found.items():
@@ -136,7 +140,11 @@ def prediction_stages(output, contract, found):
             elif code == "CancelledError":
                 status = "cancelled"
         events.append({"sample_id": key, "status": status})
-    result = {"inference": {"planned_ids": contract["case_ids"], "events": events}}
+    return events
+
+
+def prediction_stages(output, contract, found):
+    result = {"inference": {"planned_ids": contract["case_ids"], "events": inference_events(found)}}
     try:
         judged = judging_events(output, contract, found) if found else None
     except (OSError, ValueError, RecursionError):

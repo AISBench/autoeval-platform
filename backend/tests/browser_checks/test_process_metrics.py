@@ -125,6 +125,7 @@ def test_process_drilldown(browser_page, theme):
     drawer = page.get_by_role("dialog", name="样本详情")
     expect(drawer).to_be_visible()
     expect(drawer).to_contain_text("尝试 2")
+    expect(drawer).to_contain_text("输出分项 · 思考 50 · 正文 28（估算）")
     for text in ["选中 ID b", "判分耗时 10 μs", "生成 1 次 · 截断 1 次", "（估算）"]:
         expect(drawer).to_contain_text(text)
     drawer.get_by_text("查看此样本的历次执行证据").click()
@@ -137,7 +138,14 @@ def test_process_drilldown(browser_page, theme):
     drawer.get_by_text("返回样本列表").click()
     expect(drawer).not_to_be_visible()
     expect(bar).to_have_attribute("aria-pressed", "true")
+    page.get_by_label("每页样本数").select_option("5")
+    page.wait_for_function(
+        "window.caseUrl?.includes('limit=5') && window.caseUrl.includes('lower=0')"
+    )
+    expect(page.get_by_label("每页样本数")).to_have_value("5")
     page.get_by_role("button", name="输入", exact=True).click()
     page.wait_for_function(
         "window.caseUrl?.includes('dimension=input') && !window.caseUrl.includes('lower=')"
     )
+    page.get_by_role("button", name="查看样本明细 →").click()
+    expect(page.locator(".case-history")).to_be_visible()

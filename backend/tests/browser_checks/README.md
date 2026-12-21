@@ -24,6 +24,7 @@ uv run pytest -q -rs tests/browser_checks
 | 可选检查 | 额外前置条件 |
 | --- | --- |
 | `test_live_views.py` | `AE_BROWSER_LIVE_TEST=1`、本地真实 API、已迁移 PostgreSQL、可访问的对象存储和已有报告。无报告时跳过。 |
+| `test_archived_process.py` | 同上，另设 `AE_PROCESS_REPORT_IDS` 为用英文逗号分隔的已有报告 UUID。逐页只读核对两种范围的样本集合、各维度分布、正式准确率和逐例质量指标。指定的每个版本都需要可读取的过程指标。 |
 | `test_fixture_pipeline_live.py` | `AE_FIXTURE_PIPELINE_TEST=1`、已配置的固定产物、开发 API 和后台执行角色。该专项显式提交无模型诊断作业并等待报告。[固定产物验收步骤](../../../.skills/deploy-autoeval/references/acceptance-recovery.md) |
 
 [核心测试与数据库专项](../README.md)

@@ -56,6 +56,20 @@ def test_monitor_jobs(browser_page, theme):
         elif path == "/runs/fixture/monitor":
             data = {
                 "collection_status": "collected",
+                "quality": [
+                    {
+                        "dataset_key": "GPQA",
+                        "repeat_count": 2,
+                        "repeat_index": 2,
+                        "report_id": "fixture-report",
+                        "counts": {
+                            "case_failure_rate": {"hits": 0, "observed": 5, "expected": 5},
+                            "case_timeout_rate": {"hits": None, "observed": 0, "expected": 5},
+                            "attempt_error_rate": {"hits": 2, "observed": 8, "expected": 10},
+                            "truncated_case_rate": {"hits": 1, "observed": 4, "expected": 5},
+                        },
+                    }
+                ],
                 "datasets": [
                     {
                         **measurements[index],
@@ -99,7 +113,12 @@ def test_monitor_jobs(browser_page, theme):
     progress = page.get_by_label("数据集最新执行进度")
     expect(progress).to_contain_text("推理 · 执行成功 · 完成 5 / 5")
     expect(progress).to_contain_text("判分 · 执行失败 · 完成 4 / 5")
+    expect(progress).to_contain_text("本版截断 1 / 4 例")
     page.get_by_role("button", name="监控快照", exact=True).click()
+    quality = page.get_by_role("region", name="报告执行质量")
+    for value in ("0 / 5 · 0%", "未采集", "2 / 8 · 25%", "覆盖 8/10 次", "1 / 4 · 25%"):
+        expect(quality).to_contain_text(value)
+    assert "fixture-report?process=GPQA" in quality.get_by_role("link").get_attribute("href")
     jobs_view = page.locator(".monitor-jobs")
     rows = jobs_view.locator("summary")
     expect(rows).to_have_count(2)

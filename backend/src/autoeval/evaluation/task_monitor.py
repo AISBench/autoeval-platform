@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
+from autoeval.evaluation.monitor_counts import ReportQuality, terminal_counts
 from autoeval.evaluation.repetitions import record_key, repetition_fields, section_key
 from autoeval.infrastructure.models import Base, EvaluationRun, Record
 from autoeval.infrastructure.responses import Envelope
@@ -490,6 +491,7 @@ class MonitorDataset(BaseModel, extra="allow"):
 
 class RunMonitorView(MonitorDataset):
     datasets: list[MonitorDataset]
+    quality: list[ReportQuality] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 @router.get("/{run_id}/monitor", response_model=Envelope[RunMonitorView])
@@ -580,6 +582,31 @@ async def latest(run_id: uuid.UUID, request: Request):
                     "endpoint": f"/api/autoeval/v1/runs/{run_id}/monitor/log",
                     "sha256": logs[0]["sha256"],
                 }
+        if run.state in {"completed", "failed", "cancelled"} and run.trigger_scope in {
+            "local-operator:evaluation", "local-operator:orchestration"
+        }:
+            from autoeval.evaluation.models import EvaluationReport
+            from autoeval.infrastructure.models import RunSnapshot
+
+            report = await session.scalar(
+                select(EvaluationReport).where(
+                    EvaluationReport.run_id == run_id,
+                    EvaluationReport.is_current,
+                    EvaluationReport.execution_origin == "real",
+                )
+            )
+            frozen = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
+            quality, stages = await asyncio.to_thread(
+                terminal_counts, request.app.state.settings, report, run, frozen, artifact
+            )
+            if quality:
+                projection["quality"] = quality
+            if stages:
+                # Merge only into the matching legacy job, never rewrite stored snapshots.
+                target = frozen.canonical_body["monitor_identity"]["task_name"]
+                for job in [projection, *projection["datasets"]]:
+                    if job.get("task_name") == target:
+                        job["stages"] = {**(job.get("stages") or {}), **stages}
         projection.setdefault("log", None)
         return {"data": projection, "request_id": request.state.request_id}
 

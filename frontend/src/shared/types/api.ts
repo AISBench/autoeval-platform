@@ -2650,6 +2650,15 @@ export interface components {
             /** Expected Sha256 */
             expected_sha256: string;
         };
+        /** CountCoverage */
+        CountCoverage: {
+            /** Hits */
+            hits: number | null;
+            /** Observed */
+            observed: number;
+            /** Expected */
+            expected: number;
+        };
         /** CreateConfig */
         CreateConfig: {
             /** Config Key */
@@ -4037,6 +4046,21 @@ export interface components {
             request_id: string;
             filters: components["schemas"]["ReportFilters"];
         };
+        /** ReportQuality */
+        ReportQuality: {
+            /** Report Id */
+            report_id: string;
+            /** Dataset Key */
+            dataset_key: string;
+            /** Repeat Index */
+            repeat_index: number;
+            /** Repeat Count */
+            repeat_count: number;
+            /** Counts */
+            counts: {
+                [key: string]: components["schemas"]["CountCoverage"];
+            };
+        };
         /** ReportVersion */
         ReportVersion: {
             /** Id */
@@ -4151,6 +4175,8 @@ export interface components {
             } | null;
             /** Datasets */
             datasets: components["schemas"]["MonitorDataset"][];
+            /** Quality */
+            quality?: components["schemas"]["ReportQuality"][] | null;
         } & {
             [key: string]: unknown;
         };

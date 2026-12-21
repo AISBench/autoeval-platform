@@ -1,0 +1,102 @@
+"""Read-only consistency check for explicitly selected local report versions."""
+
+import os
+from math import ceil
+from uuid import UUID
+
+import pytest
+
+
+def check_distribution(distribution, dimension, rows):
+    key = dimension.removesuffix("_estimated")
+    values = []
+    for row in rows:
+        usage = row["usage"]
+        if key in {"think", "content", "other"}:
+            source = usage.get("sources", {}).get(key, usage.get("source"))
+            if source != distribution["source"]:
+                continue
+        if usage.get(key) is not None:
+            values.append(usage[key])
+    values.sort()
+    assert distribution["expected"] == len(rows)
+    assert distribution["observed"] == len(values)
+    assert distribution["numerator"] == (sum(values) if values else None)
+    if values:
+        assert distribution["value"] == pytest.approx(sum(values) / len(values))
+    else:
+        assert distribution["value"] is None
+    for p in (50, 90, 95):
+        expected = values[ceil(p * len(values) / 100) - 1] if values else None
+        assert distribution.get(f"p{p}") == expected
+    bins = distribution["bins"]
+    assert sum(b["count"] for b in bins) == len(values)
+    for i, bucket in enumerate(bins):
+        lower, upper = bucket["lower"], bucket["upper"]
+        assert lower == (bins[i - 1]["upper"] if i else 0)
+        assert (upper is None) == (i == len(bins) - 1)
+        assert bucket["count"] == sum(lower <= v and (upper is None or v < upper) for v in values)
+
+
+def check_cases(get, path, dataset):
+    process = dataset["process_metrics"]
+    assert process["metrics"]["accuracy"]["value"] == dataset["summary"]["accuracy"]
+    groups = []
+    for scope in ("selected", "cumulative"):
+        params = {
+            "dataset_key": dataset["dataset_key"],
+            "repeat_index": dataset.get("repeat_index", 1),
+            "scope": scope,
+            "limit": 100,
+        }
+        rows = []
+        while True:
+            result = get(path + "/process-metrics/cases", **params, offset=len(rows))
+            rows.extend(result["items"])
+            if len(rows) >= result["total"]:
+                break
+            assert result["items"]
+        ids = {row["sample_id"] for row in rows}
+        assert len(ids) == len(rows) == result["total"] == dataset["summary"]["expected_samples"]
+        groups.append(ids)
+        for dimension, distribution in process[scope]["case_token_distribution"].items():
+            check_distribution(distribution, dimension, rows)
+        for field, name in (
+            ("failed", "case_failure_rate"),
+            ("timeout", "case_timeout_rate"),
+            ("truncated", "truncated_case_rate"),
+            ("truncation", "mean_case_truncation_rate"),
+        ):
+            values = [r[field] for r in rows if r[field] is not None]
+            metric = process["metrics"][name]
+            assert metric["observed"] == len(values)
+            if values:
+                assert metric["value"] == pytest.approx(100 * sum(values) / len(values))
+            else:
+                assert metric["value"] is None
+    assert groups[0] == groups[1]
+
+
+def test_archived_process_reports(live_page):
+    page, url, _ = live_page
+    ids = os.environ.get("AE_PROCESS_REPORT_IDS")
+    if not ids:
+        pytest.skip("Specify archived report UUIDs in AE_PROCESS_REPORT_IDS")
+
+    def get(path, **params):
+        response = page.request.get(
+            url + "/api/autoeval/v1/" + path, params=params, max_redirects=0
+        )
+        try:
+            assert response.ok, (path, response.status)
+            return response.json()["data"]
+        finally:
+            response.dispose()
+
+    for value in ids.split(","):
+        path = f"reports/{UUID(value.strip())}"
+        report = get(path)
+        datasets = [d for d in report["dataset_results"] if d.get("process_metrics")]
+        assert datasets, "Report lacks verified process evidence"
+        for dataset in datasets:
+            check_cases(get, path, dataset)

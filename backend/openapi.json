@@ -8874,6 +8874,36 @@
         ],
         "title": "Confirm"
       },
+      "CountCoverage": {
+        "properties": {
+          "hits": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hits"
+          },
+          "observed": {
+            "type": "integer",
+            "title": "Observed"
+          },
+          "expected": {
+            "type": "integer",
+            "title": "Expected"
+          }
+        },
+        "type": "object",
+        "required": [
+          "hits",
+          "observed",
+          "expected"
+        ],
+        "title": "CountCoverage"
+      },
       "CreateConfig": {
         "properties": {
           "config_key": {
@@ -12682,6 +12712,42 @@
         ],
         "title": "ReportPage"
       },
+      "ReportQuality": {
+        "properties": {
+          "report_id": {
+            "type": "string",
+            "title": "Report Id"
+          },
+          "dataset_key": {
+            "type": "string",
+            "title": "Dataset Key"
+          },
+          "repeat_index": {
+            "type": "integer",
+            "title": "Repeat Index"
+          },
+          "repeat_count": {
+            "type": "integer",
+            "title": "Repeat Count"
+          },
+          "counts": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CountCoverage"
+            },
+            "type": "object",
+            "title": "Counts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "report_id",
+          "dataset_key",
+          "repeat_index",
+          "repeat_count",
+          "counts"
+        ],
+        "title": "ReportQuality"
+      },
       "ReportVersion": {
         "properties": {
           "id": {
@@ -13031,6 +13097,20 @@
             },
             "type": "array",
             "title": "Datasets"
+          },
+          "quality": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ReportQuality"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quality"
           }
         },
         "additionalProperties": true,

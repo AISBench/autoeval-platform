@@ -2,6 +2,7 @@
 .process-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .process-tools :is(h2,h3) { margin: 0 auto 0 0; }
 .process-tools select { width: auto; max-width: 100%; }
+.process-tools > a[href^="#report/"] { margin-left: auto; }
 .process-cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit,minmax(min(100%,160px),1fr)); }
 .process-cards .case-stat { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 10px; }
 .process-cards strong { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
