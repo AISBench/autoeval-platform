@@ -17,6 +17,21 @@ except ImportError:  # Linux nodes with Python 3.9
         from pip._vendor import tomli as tomllib
 
 
+def _normalized_config(config):
+    """去掉 Docker 版本之间以默认值出现或被省略的空 Config 字段。"""
+    if not isinstance(config, dict):
+        return config
+    return {
+        key: value
+        for key, value in config.items()
+        if not (
+            value is None
+            or value is False
+            or (isinstance(value, (str, list, dict)) and len(value) == 0)
+        )
+    }
+
+
 def _content_id(document):
     config = document.get("Config")
     layers = (document.get("RootFS") or {}).get("Layers")
@@ -26,7 +41,7 @@ def _content_id(document):
         "architecture": document.get("Architecture"),
         "os": document.get("Os"),
         "created": document.get("Created"),
-        "config": config,
+        "config": _normalized_config(config),
         "layers": layers,
     }
     raw = json.dumps(

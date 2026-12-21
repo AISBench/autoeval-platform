@@ -24,6 +24,20 @@ def _run_command(argv: Sequence[str], *, timeout: int | None = None) -> subproce
     return subprocess.run(list(argv), capture_output=True, timeout=timeout, check=False)
 
 
+def _normalized_image_config(config):
+    """去掉 Docker 版本之间以默认值出现或被省略的空 Config 字段。"""
+    if not isinstance(config, dict):
+        return config
+    normalized = {}
+    for key, value in config.items():
+        if value is None or value is False:
+            continue
+        if isinstance(value, (str, list, dict)) and len(value) == 0:
+            continue
+        normalized[key] = value
+    return normalized
+
+
 def image_content_id(document: dict | None) -> str | None:
     """由各 Docker 后端一致暴露的镜像内容字段计算内容指纹。"""
     if not isinstance(document, dict):
@@ -36,7 +50,7 @@ def image_content_id(document: dict | None) -> str | None:
         "architecture": document.get("Architecture"),
         "os": document.get("Os"),
         "created": document.get("Created"),
-        "config": config,
+        "config": _normalized_image_config(config),
         "layers": layers,
     }
     raw = json.dumps(

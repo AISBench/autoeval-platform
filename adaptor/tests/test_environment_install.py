@@ -60,7 +60,20 @@ def test_image_content_id_is_backend_independent():
     }
     containerd = {**common, "Id": "sha256:" + "a" * 64}
     classic = {**common, "Id": "sha256:" + "b" * 64}
+    with_defaults = {
+        **common,
+        "Id": classic["Id"],
+        "Config": {
+            **common["Config"],
+            "Hostname": "",
+            "AttachStdin": False,
+            "ExposedPorts": None,
+            "Labels": {},
+            "OnBuild": [],
+        },
+    }
     assert image_content_id(containerd) == image_content_id(classic)
+    assert image_content_id(with_defaults) == image_content_id(containerd)
     assert image_identity_matches(containerd, image_content_id(classic))
     assert image_identity_matches(classic, image_content_id(containerd))
     assert not image_identity_matches(classic, "sha256:" + "d" * 64)
