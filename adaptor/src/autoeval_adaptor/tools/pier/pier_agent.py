@@ -301,12 +301,21 @@ def _build_env(
 
     if api_base and str(api_base).startswith("http://"):
         host = urlsplit(str(api_base)).hostname or ""
+        allowed_http_hosts = set()
+        for value in extra_allowed_hosts or []:
+            text = str(value).strip()
+            if not text:
+                continue
+            candidate = text if "//" in text else "//" + text
+            host_name = urlsplit(candidate).hostname
+            if host_name:
+                allowed_http_hosts.add(host_name)
         try:
             private = ipaddress.ip_address(host).is_private
         except ValueError:
             private = host in {"localhost", "127.0.0.1"}
-        if not private:
-            raise ConfigError("明文 HTTP 只允许访问本地或私网模型端点")
+        if not private and host not in allowed_http_hosts:
+            raise ConfigError("明文 HTTP 只允许访问本地、私网或已显式允许的模型主机")
     return env
 
 

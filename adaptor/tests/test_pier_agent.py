@@ -2,7 +2,6 @@ import re
 from pathlib import Path
 
 import pytest
-
 from autoeval_adaptor.errors import ConfigError
 from autoeval_adaptor.registry import get_adapter
 
@@ -122,6 +121,27 @@ def test_proxy_is_stripped_and_bypass_kept(tmp_path, monkeypatch):
     assert prepared.env["OPENAI_API_KEY"] == "secret-key"
     assert prepared.env["MINI_VENV"] == "/opt/venvs/mini-swe-agent"
     assert "secret-key" not in " ".join(prepared.command)
+
+
+def test_public_http_model_requires_explicit_allow_host(tmp_path):
+    _tasks(tmp_path)
+    with pytest.raises(ConfigError, match="已显式允许的模型主机"):
+        get_adapter("pier", "pier_agent").prepare(
+            _params(tmp_path, api_base="http://90.254.33.191:8000/v1")
+        )
+
+
+def test_public_http_model_allowed_by_extra_allowed_hosts(tmp_path):
+    _tasks(tmp_path)
+    prepared = get_adapter("pier", "pier_agent").prepare(
+        _params(
+            tmp_path,
+            api_base="http://90.254.33.191:8000/v1",
+            extra_allowed_hosts=["https://90.254.33.191:9443"],
+        )
+    )
+    assert prepared.env["OPENAI_API_BASE"] == "http://90.254.33.191:8000/v1"
+    assert "90.254.33.191" in prepared.env["NO_PROXY"]
 
 
 def test_explicit_agent_env_proxy_is_kept(tmp_path, monkeypatch):

@@ -90,8 +90,17 @@ def validate_model(model):
         or base.fragment
     ):
         raise ValueError("Expected a model API base URL without embedded credentials")
+    bypass = {
+        part.strip().lower()
+        for key in ("NO_PROXY", "no_proxy")
+        for part in os.environ.get(key, "").split(",")
+        if part.strip()
+    }
     local_hosts = {"127.0.0.1", "localhost", "::1", "host.docker.internal"}
-    if base.scheme != "https" and not (base.scheme == "http" and base.hostname in local_hosts):
+    hostname = (base.hostname or "").lower()
+    if base.scheme != "https" and not (
+        base.scheme == "http" and (hostname in local_hosts or hostname in bypass)
+    ):
         raise ValueError("Plain HTTP is supported only for a local model")
     if not os.getenv("OPENAI_API_KEY"):
         raise ValueError("Set a protected OPENAI_API_KEY")
