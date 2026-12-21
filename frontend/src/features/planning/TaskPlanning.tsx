@@ -414,7 +414,6 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       setCheckExpired(true);
       setPreflight(null);
       clearAutoPlan();
-      clearAutoProbe();
     }, Math.max(0, Date.parse(validUntil) - Date.now()));
     return () => clearTimeout(timer);
   }, [validUntil]);
