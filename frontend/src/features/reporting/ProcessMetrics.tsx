@@ -18,10 +18,12 @@ export type ProcessData = { agent: boolean; metrics: Metrics } & Record<Scope, {
 type Counts = Partial<Record<"input" | "output" | "total" | "reasoning" | "think" | "content" | "other", number | null>>;
 type Attempt = { attempt: number; status: string; usage: Counts; timeout: boolean | null; timeout_stage?: string;
   inference: number | null; judging: number | null; rounds: (Counts & {content_estimated?: number})[]; source: string;
-  rule_version?: string; tokenizer_version?: string };
+  sources?: Record<string,string>; generated?: number | null; truncated?: number;
+  rule_version?: string; tokenizer_version?: string; events_sha256?: string };
 type Row = { sample_id: string; failed: boolean | null; timeout: boolean | null; value: number | null;
   iterations: number | null; truncated: boolean | null;
-  usage: Counts & { attempts: Attempt[]; source: string; detail_unavailable?: boolean } };
+  selection?: {n: number; selected: string; selector_version: string; correct: boolean; sequence_scores?: number[]} | null;
+  usage: Counts & { sources?: Record<string,string>; attempts: Attempt[]; source: string; detail_unavailable?: boolean } };
 type Page = { items: Row[]; total: number };
 const overview = ["accuracy", "case_failure_rate", "case_timeout_rate", "mean_input_tokens_per_case",
   "mean_output_tokens_per_case", "mean_total_tokens_per_case"];
@@ -44,6 +46,8 @@ const dims: Record<string,string> = { total: "总量", input: "输入", output: 
   think: "思考", content: "正文", other: "其他", think_estimated: "思考（估算）",
   content_estimated: "正文（估算）", other_estimated: "其他（估算）" };
 const fmt = (n?: number | null, precision = 2) => n == null ? "—" : n.toLocaleString("zh-CN", { maximumFractionDigits: precision });
+const seconds = (n: number) => n > 0 && n < 0.001 ? fmt(n * 1e6, 2) + " μs" :
+  n > 0 && n < 1 ? fmt(n * 1000, 2) + " ms" : fmt(n, 3) + " s";
 const range = (b: Bin) => b.upper == null ? "≥ " + fmt(b.lower) : "[" + fmt(b.lower) + ", " + fmt(b.upper) + ")";
 const pageSize = 20;
 
@@ -51,8 +55,8 @@ function Cards({ keys, metrics, pending }: {keys: string[]; metrics?: Metrics; p
   return <div className="process-cards">{keys.map(key => {
     const m = metrics?.[key];
     return <div key={key} className="case-stat"><span>{labels[key]}</span>
-      <strong>{m?.value == null ? pending || (m?.missing_reason === "unverified" ? "未核验" : "未采集")
-        : fmt(m.value, key === "mean_score" ? 4 : 2) + (m.unit === "%" ? "%" : " " + m.unit)}</strong>
+      <strong>{m?.value == null ? pending || (m?.missing_reason === "unverified" ? "未核验" : m?.missing_reason === "incomplete_selection" ? "选优证据不全" : "未采集")
+        : m.unit === "s" ? seconds(m.value) : fmt(m.value, key === "mean_score" ? 4 : 2) + (m.unit === "%" ? "%" : " " + m.unit)}</strong>
       {m && <small>{m.unit === "%" && m.numerator != null && key !== "mean_case_truncation_rate" && <>命中 {m.numerator}/{m.denominator} · </>}
         覆盖 {m.observed}/{m.expected}</small>}</div>;
   })}</div>;
@@ -93,7 +97,7 @@ export function TaskMetrics({ report, generated, fallback, jobs, showCases }: { 
   const query = new URLSearchParams({ process: selected ? measurementLabel(selected) : "", scope });
   const data = selected?.evidence_status === "verified" ? selected.process_metrics : undefined;
   return <section className="run-section" aria-label="指标概览">
-    <Overview data={data} scope={scope} pending={!generated ? "待生成" : error || active ? "证据不可用" : "核验中"}>
+    <Overview data={data} scope={scope} pending={data ? undefined : !generated ? "待生成" : error || active ? "证据不可用" : "核验中"}>
       {(report?.versions?.length ?? 0) > 1 && <select aria-label="报告版本" value={version || report?.id}
         onChange={e => { setError(false); setVersion(e.target.value === report?.id ? "" : e.target.value); }}>
         {report?.versions?.map(v => <option key={v.id} value={v.id}>V{v.version}</option>)}</select>}
@@ -110,13 +114,19 @@ export function TaskMetrics({ report, generated, fallback, jobs, showCases }: { 
 
 function CaseDetails({ row, inspect }: {row: Row; inspect: () => void}) {
   return <details><summary>查看详情</summary>
-    <p>{Object.keys(dims).filter(k => !k.endsWith("_estimated")).map(k => dims[k] + " " + fmt(row.usage[k as keyof Counts])).join(" · ")}</p>
+    <p>{Object.keys(dims).filter(k => !k.endsWith("_estimated")).map(k => dims[k] + " " + fmt(row.usage[k as keyof Counts]) +
+      ((row.usage.sources?.[k] ?? row.usage.source) === "estimated" && ["think","content","other"].includes(k) ? "（估算）" : "")).join(" · ")}</p>
     <button className="link" onClick={inspect}>查看此样本的历次执行证据</button>
     {row.usage.detail_unavailable && <p>逐轮明细超过归档大小限制</p>}
+    {row.selection && <p>本版原生选优 · {row.selection.n} 个候选 · 选中 ID {row.selection.selected} · {row.selection.correct ? "正确" : "错误"}
+      <br />{row.selection.selector_version}
+      {row.selection.sequence_scores && <> · 排名分 {row.selection.sequence_scores.map(n => fmt(n, 5)).join(" / ")}</>}</p>}
     {row.usage.attempts.map(t => <div key={t.attempt}>
       <b>尝试 {t.attempt} · {t.status === "success" ? "成功" : t.status === "failed" ? "失败" : "未知"}{t.timeout ? t.timeout_stage === "judging" ? " · 判分超时" : t.timeout_stage === "inference" ? " · 推理超时" : " · 超时" : ""}</b>
-      <p>输入 {fmt(t.usage.input)} · 输出 {fmt(t.usage.output)} · 总量 {fmt(t.usage.total)} · 推理耗时 {fmt(t.inference)} s · 判分耗时 {fmt(t.judging)} s</p>
-      {t.source === "estimated" && <p>估算 · {t.rule_version} · {t.tokenizer_version}</p>}
+      <p>输入 {fmt(t.usage.input)} · 输出 {fmt(t.usage.output)} · 总量 {fmt(t.usage.total)} · 推理耗时 {t.inference == null ? "—" : seconds(t.inference)} · 判分耗时 {t.judging == null ? "—" : seconds(t.judging)}</p>
+      {t.generated != null && <p>生成 {t.generated} 次 · 截断 {fmt(t.truncated)} 次</p>}
+      {t.rule_version && <p>拆分规则 {t.rule_version} · 分词器 <code>{t.tokenizer_version}</code></p>}
+      {t.events_sha256 && <p>事件 SHA-256 <code>{t.events_sha256}</code></p>}
       {t.rounds.map((r,i) => <p key={i}>第 {i+1} 轮 · 输入 {fmt(r.input)} · 输出 {fmt(r.output)} · 推理 {fmt(r.reasoning)} · 正文 {fmt(r.content ?? r.content_estimated)}{r.content_estimated != null && "（估算）"}</p>)}
     </div>)}</details>;
 }

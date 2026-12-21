@@ -3902,6 +3902,10 @@ export interface components {
             usage: {
                 [key: string]: unknown;
             };
+            /** Selection */
+            selection?: {
+                [key: string]: unknown;
+            } | null;
         } & {
             [key: string]: unknown;
         };

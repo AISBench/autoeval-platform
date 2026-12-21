@@ -58,3 +58,12 @@ AISBench LLM 预测行的 `data_abbr`、`uuid`、布尔 `success` 与 `predictio
 - 作业进度可提供 stages.inference、stages.judging。每项可附带 status、planned_ids 和 events，事件仅使用 sample_id、status。平台按冻结清单过滤，分别统计 succeeded、failed、timeout、cancelled 终态。推理状态不依据判分、归档或工具退出状态推断。
 
 规划执行器核对预测文件摘要、数据集、切片 ID 及冻结清单。判分详情只接受唯一的 `results/<模型>/<数据集>.json`，逐例核对预测行的提示和原始回答，布尔判分为假也算完成。未提供应判清单时只显示完成数。旧版 GPQA CLI 的 `monitor-final.json` 和 `monitor-final.json.evaluation` 分别提供两阶段终态，需唯一匹配当前任务。只有状态时，逐例进度留空。
+
+### 候选版本的原生观测
+
+候选适配器和运行时按[版本锁](../../backend/tool-locks/process-adaptor.json)配套，其余适配器沿用原流程。过程字段均为可选。已核验和未覆盖的场景见[验收记录](../acceptance/issue-14-process-metrics.md)。
+
+- AISBench 的单选 API 响应按请求合并流式结束原因与 reasoning_tokens，遇到多选、不同响应或冲突时不拼接。推理时间围绕 generate 采集。一次判分只有在单个样本、完整预测和匹配判分详情一致时才使用该次耗时。归档补评分单独记录实际判分耗时。
+- 判分器进入 evaluate 并确认单副本、完整批次且预测全部匹配后，才采用该次应判清单。多样本判分失败只有阶段状态，不能据此将每例标为失败。Harbor 记录单步任务 Agent 和 verifier 的独立阶段状态。全部计划试次终止才累计一个完成 Case，无法确认应判清单时保留空分母。
+- AutomationBench 对同一试次内 completion.json 和 events.jsonl 验证身份、冻结点、摘要与请求配对。单次模型调用采用 duration_ms 或成对的请求响应时间差。可选正文估算需要在采集进程配置 AE_PROCESS_TOKENIZER_MODEL、AE_PROCESS_TOKENIZER_JSON 和 AE_PROCESS_TOKENIZER_VERSION。版本值为 `sha256-` 加本地只读文件的完整小写摘要，模型版本需与执行记录一致。原生 reasoning 与对应通道分词数量对齐后，正文及剩余输出按 estimated_fields 标明估算来源。仅传递计数和来源。
+- 选择器 `transformers-4.57.6-beam-search-lp1` 要求零起始候选编号、sequence_scores 和排名首位的 selected。只接受首位分数最高的结果。其他原生选择器沿用已声明的候选契约。平台不会自动生成候选。

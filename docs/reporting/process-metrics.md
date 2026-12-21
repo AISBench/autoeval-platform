@@ -29,6 +29,12 @@
 
 ## 版本与接口
 
+过程统计 v2 为思考、正文、其他分别记录来源，兼容 v1 的单一来源。分布键以 `_estimated` 区分估算。同一维度累计时若混有原生与估算来源，该例该维度留空，其他维度仍可统计。原生 reasoning 与同义思考只计一次。逐例展开可核对生成次数、截断次数、分词器及拆分规则、事件摘要和选优证据。极短耗时在页面换算为毫秒或微秒，接口仍返回秒。
+
+选优只取本版选中尝试对应的候选组。逐例 selection 保留 n、selector_version、selected、correct 和可选 sequence_scores。缺少任一应评样本的有效选优证据，准确率留空，observed 仍列出可核验的样本数。续跑从选中证据重建选优组，校验归档时复核同一映射。
+
+原生均分只在本版全部选中尝试来自同一份原生归档、该归档覆盖完整冻结清单且逐条内容匹配时复用。按原任务重新核验原生汇总，保留源文件摘要和评分来源。跨轮次混合、旧尝试缺来源或缺少可回读归档时，不沿用旧总分。等权分数完整时按选中记录复算，否则显示未采集。该核验只影响过程指标，不修改续跑正式成绩与有效性。
+
 - `GET /api/autoeval/v1/reports/{report_id}` 在已核验的数据集结果中返回可选 `process_metrics`。共同指标在 metrics 下，用量指标及分布按 selected 和 cumulative 隔离。版本列表由 versions 提供。
 - `GET /api/autoeval/v1/reports/{report_id}/process-metrics/cases?dataset_key=GPQA&repeat_index=1&scope=selected&dimension=total&lower=0&upper=20000&order=desc&offset=0&limit=20` 返回 items、total。最多每页 100 条。未设区间时保留缺值样本并置尾。分项和估算字段以对应范围的分布键为准。
 - 报告 ID 绑定不可变摘要和 S3 对象摘要。逐例记录独立分块，详情接口按需读回、校验后筛选分页。明细不可用时返回错误，禁止用最新收集替代。极端单例超过分块预算时保留各项合计并标记 detail_unavailable。
@@ -37,4 +43,4 @@
 
 ## 验证入口
 
-在 backend 目录运行 `uv run pytest -q tests/reporting/test_report_process_metrics.py`。浏览器按[浏览器回归说明](../../backend/tests/browser_checks/README.md)运行 test_process_metrics.py。跨版本和 S3 验收按[测试前置条件](../../backend/tests/README.md)运行 test_resume_postgres.py。固定产物可验证基础指标，原生分段、选优、逐轮记录与阶段事件仍需按部署工具版本分别验收。
+在 backend 目录运行 `uv run pytest -q tests/reporting/test_report_process_metrics.py tests/reporting/test_process_acceptance.py`。浏览器按[浏览器回归说明](../../backend/tests/browser_checks/README.md)运行 test_process_metrics.py。跨版本和 S3 验收按[测试前置条件](../../backend/tests/README.md)运行 test_resume_postgres.py。固定产物可验证基础指标，原生分段、选优、逐轮记录与阶段事件仍需按部署工具版本分别验收。

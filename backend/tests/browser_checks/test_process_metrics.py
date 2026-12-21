@@ -18,11 +18,34 @@ def test_process_drilldown(browser_page, theme):
         "status": "success",
         "input_tokens": 100,
         "output_tokens": 80,
+        "process": {
+            "estimated_fields": ["content", "other"],
+            "content_tokens": 28,
+            "reasoning_tokens": 50,
+            "reasoning_is_thinking": True,
+            "other_tokens": 2,
+            "judging_seconds": 0.00001,
+            "generations": [{"id": 0, "finish_reason": "length"}],
+            "generations_complete": True,
+        },
     }
+    policy = {"n": 2, "selector_version": "native-v1"}
     projection = project(
-        {"dataset": "GPQA", "samples": [{"sample_id": "one"}]},
+        {
+            "dataset": "GPQA",
+            "samples": [{"sample_id": "one"}],
+            "compilation": {"config": {"params": {"best_of_n": policy}}},
+        },
         {"accuracy": 100, "scored_cases": 1},
-        {"cases": [sample]},
+        {
+            "cases": [sample],
+            "best_of_n": {
+                **policy,
+                "samples": {
+                    "one": {"selected": "b", "candidates": {"a": False, "b": True}},
+                },
+            },
+        },
         [{**sample, "attempt": 1}],
     )
     page.add_init_script(
@@ -31,6 +54,9 @@ def test_process_drilldown(browser_page, theme):
         + json.dumps(projection)
         + ";"
         + """
+        metrics.process_metrics.metrics.case_timeout_rate = {
+          value:null,unit:"%",missing_reason:"not_collected",observed:0,expected:1
+        };
         const report = window.chartReport;
         report.versions = [{id:report.id,version:2},{id:"prior",version:1}];
         report.summary={...report.summary,expected_samples:1,successful_samples:1,executed_attempts:1,accuracy:100};
@@ -72,6 +98,8 @@ def test_process_drilldown(browser_page, theme):
     page.keyboard.press("Escape")
     overview = page.get_by_role("region", name="指标概览")
     expect(overview).to_contain_text("180 Token")
+    expect(overview).to_contain_text("未采集")
+    expect(overview).not_to_contain_text("证据不可用")
     overview.get_by_label("Token 范围").select_option("cumulative")
     expect(overview).to_contain_text("360 Token")
     overview.get_by_label("报告版本").select_option("prior")
@@ -87,6 +115,8 @@ def test_process_drilldown(browser_page, theme):
     expect(page.locator(".process-table")).to_contain_text("one")
     page.locator(".process-table summary").click()
     expect(page.locator(".process-table")).to_contain_text("尝试 2")
+    for text in ["选中 ID b", "判分耗时 10 μs", "生成 1 次 · 截断 1 次", "（估算）"]:
+        expect(page.locator(".process-table")).to_contain_text(text)
     page.get_by_text("查看此样本的历次执行证据").click()
     page.wait_for_function("window.evidenceQuery?.includes('sample_id=one')")
     page.get_by_text("关闭执行证据").click()
