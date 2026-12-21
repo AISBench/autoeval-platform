@@ -338,7 +338,9 @@ async def _detail(report_id, request, *, cases=False):
                 raise HTTPException(404, "Report not found")
 
             if cases:
-                status, body = await verified_report_body(request.app.state.settings, *row)
+                status, body = await verified_report_body(
+                    request.app.state.settings, *row, include_scores=True
+                )
                 if status != "verified" or not body:
                     raise HTTPException(409, "Report evidence unavailable")
                 return body.get("datasets", [])
@@ -586,6 +588,7 @@ def attach_datasets(data, body, baselines, *, summary_only=False):
 
 
 class ProcessCase(BaseModel, extra="allow"):
+    score: float | None = None
     sample_id: str
     failed: bool | None
     timeout: bool | None
@@ -648,8 +651,12 @@ async def process_cases(
     except (BotoCoreError, ClientError, ValueError, KeyError, TypeError) as exc:
         raise HTTPException(503, "Process evidence unavailable") from exc
     rows = case_page(records, scope, dimension, order, lower, upper)
+    page = rows[offset : offset + limit]
+    scores = section.get("_case_scores", {})
+    for item in page:
+        item["score"] = scores.get(item["sample_id"])
     return {
-        "data": {"items": rows[offset : offset + limit], "total": len(rows)},
+        "data": {"items": page, "total": len(rows)},
         "request_id": request.state.request_id,
     }
 

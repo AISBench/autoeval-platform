@@ -27,7 +27,11 @@ def test_process_fixture(dataset, total, inputs, outputs, percentiles, failures)
         "subset_scope": "full",
         "compilation": {"config": {"subcommand": body["subcommand"]}},
     }
-    summary = scored_summary(json.dumps(body).encode(), task)
+    scores = {}
+    summary = scored_summary(json.dumps(body).encode(), task, case_scores=scores)
+    assert len(scores) == total - failures
+    assert sum(scores.values()) == (175 if dataset == "GPQA" else 79)
+    assert 0 in scores.values()
     data = project(task, summary, body)
     metrics = data["process_metrics"]["metrics"]
     assert metrics["accuracy"]["value"] == summary["accuracy"]

@@ -3888,6 +3888,8 @@ export interface components {
         };
         /** ProcessCase */
         ProcessCase: {
+            /** Score */
+            score?: number | null;
             /** Sample Id */
             sample_id: string;
             /** Failed */

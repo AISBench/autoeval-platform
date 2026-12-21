@@ -54,15 +54,19 @@ def verify_follow_up_cases(read, dataset, task, combined):
     )
 
 
-async def verified_report_body(settings, report, run, snapshot, *, verify_performance_bytes=False):
+async def verified_report_body(
+    settings, report, run, snapshot, *, verify_performance_bytes=False, include_scores=False
+):
     return await asyncio.to_thread(
         verify_report_body_sync, settings, report, run, snapshot,
         verify_performance_bytes=verify_performance_bytes,
+        include_scores=include_scores,
     )
 
 
 def verify_report_body_sync(
-    settings, report, run, snapshot, *, verify_performance_bytes=False, client=None
+    settings, report, run, snapshot, *,
+    verify_performance_bytes=False, include_scores=False, client=None
 ):
     options = {"client": client} if client is not None else {}
     read = partial(read_manifest, settings, **options)
@@ -126,12 +130,14 @@ def verify_report_body_sync(
                 archive = d.get("archive")
                 if archive:
                     raw = read(SimpleNamespace(**archive))
+                    scores = {} if include_scores else None
                     follow_up = archive.get("kind") == "follow_up"
                     if (
                         scored_summary(
                             canonical_manifest(raw),
                             task,
                             require_attempt_group=follow_up,
+                            case_scores=scores,
                             legacy_latest_attempt="incomplete_attempt_groups" not in d["summary"],
                             allow_partial_native=d["summary"].get("metric_conversion")
                             == "verified_native_summary",
@@ -143,6 +149,8 @@ def verify_report_body_sync(
                         return "invalid", None
                     if follow_up and not verify_follow_up_cases(read, d, task, raw):
                         return "invalid", None
+                    if include_scores:
+                        d["_case_scores"] = scores
                 elif d["validity"] == "complete":
                     return "invalid", None
         return "verified", body

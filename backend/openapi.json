@@ -12219,6 +12219,17 @@
       },
       "ProcessCase": {
         "properties": {
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
           "sample_id": {
             "type": "string",
             "title": "Sample Id"

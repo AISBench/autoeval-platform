@@ -189,6 +189,7 @@ def scored_summary(
     legacy_deepswe_scores=False,
     allow_partial_native=True,
     legacy_latest_attempt=False,
+    case_scores=None,
 ):
     cases, summary = parse_output(
         raw,
@@ -233,6 +234,16 @@ def scored_summary(
             # per sample gives every sample the same weight across shards.
             scores = [case["score"] for case in cases]
             metric_conversion = "verified_harbor_trial_accuracy"
+    if case_scores is not None:
+        # Project only the trials used by this report, never later execution history.
+        groups = {}
+        for item in cases if multi_trial else latest.values():
+            score = item["score"] if item["status"] == "success" else None
+            groups.setdefault(item["sample_id"], []).append(score)
+        size = required if multi_trial else 1
+        for sample_id, group in groups.items():
+            if len(group) == size and None not in group:
+                case_scores[sample_id] = sum(group) / size
     verified = summary["validity"] == "complete" and all(
         type(v) in (int, float) and v in (0, 1) for v in scores
     )

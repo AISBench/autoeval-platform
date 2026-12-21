@@ -4,6 +4,7 @@ import { apiGet } from "../../shared/api";
 import { measurementLabel } from "../../shared/measurements";
 import type { Report } from "./ReportView";
 import type { DatasetChartResult } from "./ReportCharts";
+import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { CaseHistory } from "./CaseHistory";
 import "./process.css";
 
@@ -20,7 +21,7 @@ type Attempt = { attempt: number; status: string; usage: Counts; timeout: boolea
   inference: number | null; judging: number | null; rounds: (Counts & {content_estimated?: number})[]; source: string;
   sources?: Record<string,string>; generated?: number | null; truncated?: number;
   rule_version?: string; tokenizer_version?: string; events_sha256?: string };
-type Row = { sample_id: string; failed: boolean | null; timeout: boolean | null; value: number | null;
+type Row = Pick<components["schemas"]["ProcessCase"], "score"> & { sample_id: string; failed: boolean | null; timeout: boolean | null; value: number | null;
   iterations: number | null; truncated: boolean | null;
   selection?: {n: number; selected: string; selector_version: string; correct: boolean; sequence_scores?: number[]} | null;
   usage: Counts & { sources?: Record<string,string>; attempts: Attempt[]; source: string; detail_unavailable?: boolean } };
@@ -112,27 +113,102 @@ export function TaskMetrics({ report, generated, fallback, jobs, showCases }: { 
   </section>;
 }
 
-function CaseDetails({ row, inspect }: {row: Row; inspect: () => void}) {
-  return <details><summary>查看详情</summary>
-    <p>{Object.keys(dims).filter(k => !k.endsWith("_estimated")).map(k => dims[k] + " " + fmt(row.usage[k as keyof Counts]) +
-      ((row.usage.sources?.[k] ?? row.usage.source) === "estimated" && ["think","content","other"].includes(k) ? "（估算）" : "")).join(" · ")}</p>
-    <button className="link" onClick={inspect}>查看此样本的历次执行证据</button>
-    {row.usage.detail_unavailable && <p>逐轮明细超过归档大小限制</p>}
-    {row.selection && <p>本版原生选优 · {row.selection.n} 个候选 · 选中 ID {row.selection.selected} · {row.selection.correct ? "正确" : "错误"}
-      <br />{row.selection.selector_version}
-      {row.selection.sequence_scores && <> · 排名分 {row.selection.sequence_scores.map(n => fmt(n, 5)).join(" / ")}</>}</p>}
-    {row.usage.attempts.map(t => <div key={t.attempt}>
-      <b>尝试 {t.attempt} · {t.status === "success" ? "成功" : t.status === "failed" ? "失败" : "未知"}{t.timeout ? t.timeout_stage === "judging" ? " · 判分超时" : t.timeout_stage === "inference" ? " · 推理超时" : " · 超时" : ""}</b>
-      <p>输入 {fmt(t.usage.input)} · 输出 {fmt(t.usage.output)} · 总量 {fmt(t.usage.total)} · 推理耗时 {t.inference == null ? "—" : seconds(t.inference)} · 判分耗时 {t.judging == null ? "—" : seconds(t.judging)}</p>
-      {t.generated != null && <p>生成 {t.generated} 次 · 截断 {fmt(t.truncated)} 次</p>}
-      {t.rule_version && <p>拆分规则 {t.rule_version} · 分词器 <code>{t.tokenizer_version}</code></p>}
-      {t.events_sha256 && <p>事件 SHA-256 <code>{t.events_sha256}</code></p>}
-      {t.rounds.map((r,i) => <p key={i}>第 {i+1} 轮 · 输入 {fmt(r.input)} · 输出 {fmt(r.output)} · 推理 {fmt(r.reasoning)} · 正文 {fmt(r.content ?? r.content_estimated)}{r.content_estimated != null && "（估算）"}</p>)}
-    </div>)}</details>;
+type Split = "think" | "content" | "other";
+const splits: Split[] = ["think", "content", "other"];
+const status = (row: Row) => (row.failed == null ? "未知" : row.failed ? "失败" : "成功")
+  + (row.timeout ? " · 超时" : "") + (row.truncated ? " · 截断" : "");
+
+function splitValue(usage: Row["usage"], key: Split, missing = "—") {
+  if (usage[key] == null) return missing;
+  const estimated = (usage.sources?.[key] ?? usage.source) === "estimated";
+  return fmt(usage[key]) + (estimated ? "（估算）" : "");
 }
 
-function DistributionPanel({ endpoint, values, report, selected }: {endpoint: string; report: Report; selected: DatasetChartResult; values: Record<string,Distribution>}) {
-  const [sample, inspect] = useState("");
+function Composition({ values }: {values: Record<string, Distribution>}) {
+  const total = values.total;
+  const rows = ["input", "output", ...splits.flatMap(key => {
+    const estimated = key + "_estimated";
+    if (!values[estimated]) return [key];
+    return values[key] ? [key, estimated] : [estimated];
+  })];
+  const max = Math.max(1, ...rows.map(k => values[k]?.value ?? 0));
+  const partial = rows.some(k => values[k]?.observed !== total.expected);
+  return <section className="process-chart" aria-label="每例 Token 构成">
+    <h3>每例 Token 构成</h3>
+    <div>输入与输出合计　<strong>{total.numerator == null ? "未采集" : fmt(total.numerator) + " Token"}</strong>
+      <small>覆盖 {total.observed}/{total.expected} 例</small></div>
+    <div className="process-composition">{rows.map(key => {
+      const metric = values[key];
+      const value = metric?.value;
+      const kind = key.split("_")[0];
+      return <div key={key} data-kind={kind}>
+        <span>{key === "input" || key === "output" ? "" : "其中 · "}{dims[key]}</span>
+        <div className="process-track">{value != null && value > 0 && <i style={{width: value/max*100 + "%"}} />}</div>
+        <strong>{value == null ? "未采集" : fmt(value)}
+          {value != null && metric.observed !== metric.expected && <small>覆盖 {metric.observed}/{metric.expected}</small>}</strong>
+      </div>;
+    })}</div>
+    <footer>{partial ? "仅统计各项有效观测，缺失用量不补零。" : "思考、正文和其他均属于输出，合计时只计一次。"}</footer>
+  </section>;
+}
+
+function CaseDetails({ row, report, selected, scope, close }: {
+  row: Row; report: Report; selected: DatasetChartResult; scope: Scope; close: () => void;
+}) {
+  const [history, showHistory] = useState(false);
+  const version = report.versions?.find(v => v.id === report.id)?.version;
+  const usage = row.usage;
+  const tool = selected.context?.tool?.family;
+  return <ManagementDrawer title="样本详情" hideTrigger open onDismiss={close}>
+    <section className="process-case">
+      <h3>{row.sample_id}</h3>
+      <span>{selected.dataset_key} {version && " / 第 " + version + " 版"} / 第 {selected.repeat_index ?? 1} 次测评</span>
+      <div className="process-usage"><h3>Token 用量</h3>
+        输入 {fmt(usage.input)} · 输出 {fmt(usage.output)} · 总量 {fmt(usage.total)} Token
+      </div>
+      <h3>输出明细</h3>
+      <dl>{splits.map(k => <div key={k}><dt>{dims[k]}</dt><dd>{splitValue(usage, k, "未采集")}</dd></div>)}
+        {usage.reasoning != null && <div><dt>推理</dt><dd>{fmt(usage.reasoning)}</dd></div>}</dl>
+      <h3>执行记录</h3>
+      <dl>
+        <div><dt>统计范围</dt><dd>{scope === "selected" ? "本版选中" : "截至本版累计"}</dd></div>
+        <div><dt>执行状态</dt><dd>{status(row)}</dd></div>
+        <div><dt>本版得分</dt><dd>{fmt(row.score, 4)}</dd></div>
+        {tool && <div><dt>测评工具</dt><dd>{tool}</dd></div>}
+        {row.iterations != null && <div><dt>迭代轮次</dt><dd>{fmt(row.iterations)}</dd></div>}
+      </dl>
+      <div className="process-tools">
+        <button className="link" onClick={() => showHistory(!history)}>{history ? "关闭执行证据" : "查看此样本的历次执行证据"}</button>
+        <button onClick={e => { e.currentTarget.closest("dialog")?.close(); close(); }}>返回样本列表</button>
+      </div>
+      {history && <section>
+        <h3>{row.sample_id} · 任务历史（含其他版本）</h3>
+        <CaseHistory initialSample={row.sample_id} initialRun={report.run_id}
+          fixedDataset={measurementLabel(selected)} datasets={[selected]} />
+      </section>}
+      {row.usage.detail_unavailable && <p>逐轮明细超过归档大小限制</p>}
+      {row.selection && <p>本版原生选优 · {row.selection.n} 个候选 · 选中 ID {row.selection.selected} · {row.selection.correct ? "正确" : "错误"}
+        <br />{row.selection.selector_version}
+        {row.selection.sequence_scores && <> · 排名分 {row.selection.sequence_scores.map(n => fmt(n, 5)).join(" / ")}</>}</p>}
+      {row.usage.attempts.map(t => <div key={t.attempt}>
+        <b>尝试 {t.attempt} · {t.status === "success" ? "成功" : t.status === "failed" ? "失败" : "未知"}{t.timeout ? t.timeout_stage === "judging" ? " · 判分超时" : t.timeout_stage === "inference" ? " · 推理超时" : " · 超时" : ""}</b>
+        <p>输入 {fmt(t.usage.input)} · 输出 {fmt(t.usage.output)} · 总量 {fmt(t.usage.total)} · 推理耗时 {t.inference == null ? "—" : seconds(t.inference)} · 判分耗时 {t.judging == null ? "—" : seconds(t.judging)}</p>
+        {t.generated != null && <p>生成 {t.generated} 次 · 截断 {fmt(t.truncated)} 次</p>}
+        {t.rule_version && <p>拆分规则 {t.rule_version} · 分词器 <code>{t.tokenizer_version}</code></p>}
+        {t.events_sha256 && <p>事件 SHA-256 <code>{t.events_sha256}</code></p>}
+        {t.rounds.map((r,i) => <p key={i}>第 {i+1} 轮 · 输入 {fmt(r.input)} · 输出 {fmt(r.output)} · 推理 {fmt(r.reasoning)} · 正文 {fmt(r.content ?? r.content_estimated)}{r.content_estimated != null && "（估算）"}</p>)}
+      </div>)}
+    </section>
+  </ManagementDrawer>;
+}
+
+function boundary(n: number) {
+  if (n >= 1e6 && n % 1e6 === 0) return fmt(n / 1e6) + "M";
+  return n > 0 && n % 1000 === 0 ? fmt(n / 1000) + "k" : fmt(n);
+}
+
+function DistributionPanel({ endpoint, values, report, selected, scope, agent }: {scope: Scope; agent: boolean; endpoint: string; report: Report; selected: DatasetChartResult; values: Record<string,Distribution>}) {
+  const [sample, inspect] = useState<Row>();
   const [dimension, choose] = useState("total");
   const [bin, filter] = useState<Bin>();
   const [page, move] = useState(0);
@@ -142,7 +218,7 @@ function DistributionPanel({ endpoint, values, report, selected }: {endpoint: st
   const dist = values[dimension];
   const max = Math.max(1, ...dist.bins.map(b => b.count));
   useEffect(() => {
-    load(undefined); fail(false); inspect("");
+    load(undefined); fail(false); inspect(undefined);
     const params = new URLSearchParams({ dimension, order, offset: String(page * pageSize), limit: String(pageSize) });
     if (bin) {
       params.set("lower", String(bin.lower));
@@ -154,31 +230,46 @@ function DistributionPanel({ endpoint, values, report, selected }: {endpoint: st
     }).catch(() => { if (!controller.signal.aborted) fail(true); });
     return () => controller.abort();
   }, [endpoint, dimension, bin, page, order]);
+  const quantiles = { 均值: dist.value, P50: dist.p50, P90: dist.p90, P95: dist.p95 };
   return <section className="process-block">
-    <div className="process-tools"><h3>逐例 Token 分布</h3>
-      {Object.keys(values).map(k => <button key={k} aria-pressed={dimension === k}
-        onClick={() => {choose(k); filter(undefined); move(0);}}>{dims[k]}</button>)}</div>
-    <p>覆盖 {dist.observed}/{dist.expected}　均值 {fmt(dist.value)}　P50 {fmt(dist.p50)}　P90 {fmt(dist.p90)}　P95 {fmt(dist.p95)}</p>
-    {dist.bins.length ? <div className="process-bins">{dist.bins.map(b => <button key={b.lower}
-      aria-pressed={bin === b} disabled={!b.count} title={range(b)} onClick={() => {filter(b === bin ? undefined : b); move(0);}}>
-      <strong>{b.count}</strong><i style={{ height: Math.max(1, 120*b.count/max) }} /><small>{range(b)}</small>
-    </button>)}</div> : <p>未采集该维度的完整用量</p>}
-    <div className="process-tools"><h3>样本明细 {data && " · " + data.total + " 例"}</h3>
+    <div className="process-charts">
+      <section className="process-chart" aria-label="逐例 Token 分布">
+        <div className="process-tools"><h3>逐例 Token 分布</h3>
+          {Object.keys(dims).filter(k => values[k]?.observed || ["total", "input", "output"].includes(k)).map(k =>
+            <button key={k} aria-pressed={dimension === k}
+              onClick={() => {choose(k); filter(undefined); move(0);}}>{dims[k]}</button>)}</div>
+        <div className="process-quantiles">{Object.entries(quantiles).map(([key, n]) =>
+          <span key={key}>{key} <strong>{fmt(n)}</strong></span>)}</div>
+        {dist.bins.length ? <div className="process-bins">{dist.bins.map(b => <button key={b.lower}
+          aria-pressed={bin === b} disabled={!b.count} title={range(b)} onClick={() => {filter(b === bin ? undefined : b); move(0);}}>
+          <strong>{b.count}</strong><i style={{ height: b.count ? Math.max(2, 112*b.count/max) : 0 }} />
+          <small>{b.upper == null ? "≥ " + boundary(b.lower) : boundary(b.lower) + "–" + boundary(b.upper)}</small>
+        </button>)}</div> : <p>未采集该维度的完整用量</p>}
+        <footer>{dist.bins.some(b => b.lower >= 1e6) ? "1M = 1,000,000" : "1k = 1,000"} Token · 含下限，不含上限<small>覆盖 {dist.observed}/{dist.expected} 例</small></footer>
+      </section>
+      <Composition values={values} />
+    </div>
+    <div className="process-tools"><h3>Case 明细 {data && " · 共 " + data.total + " 例"}</h3>
       {bin && <button onClick={() => {filter(undefined); move(0);}}>清除区间 {range(bin)}</button>}
       <button onClick={() => {sort(order === "desc" ? "asc" : "desc"); move(0);}}>{dims[dimension]} {order === "desc" ? "↓" : "↑"}</button></div>
-    {data ? <><div className="process-table"><table><thead><tr><th>样本 ID</th><th>执行状态</th><th>{dims[dimension]} Token</th><th>用量与尝试</th></tr></thead>
-      <tbody>{data.items.map(row => <tr key={row.sample_id}><td>{row.sample_id}</td>
-        <td>{row.failed == null ? "未知" : row.failed ? "失败" : "成功"}{row.timeout && " · 超时"}{row.truncated && " · 截断"}</td>
-        <td>{fmt(row.value)}</td><td><CaseDetails row={row} inspect={() => inspect(row.sample_id)} /></td></tr>)}</tbody></table></div>
-      <div className="process-tools"><button disabled={!page} onClick={() => move(page-1)}>上一页</button>
-        第 {page+1} 页<button disabled={(page+1)*pageSize >= data.total} onClick={() => move(page+1)}>下一页</button></div></>
+    {data ? <><div className="process-table"><table><thead><tr>
+      <th>样本 ID</th><th>执行状态</th><th>得分</th><th>输入</th><th>输出</th>
+      {splits.map(k => <th key={k}>{dims[k]}</th>)}
+      {values.reasoning?.observed > 0 && <th>推理</th>}
+      <th>总 Token</th>{agent && <th>迭代轮次</th>}<th>操作</th></tr></thead>
+      <tbody>{data.items.map(row => <tr key={row.sample_id}>
+        <td>{row.sample_id}</td><td>{status(row)}</td><td>{fmt(row.score, 4)}</td>
+        <td>{fmt(row.usage.input)}</td><td>{fmt(row.usage.output)}</td>
+        {splits.map(k => <td key={k}>{splitValue(row.usage, k)}</td>)}
+        {values.reasoning?.observed > 0 && <td>{fmt(row.usage.reasoning)}</td>}
+        <td>{fmt(row.usage.total)}</td>{agent && <td>{fmt(row.iterations)}</td>}
+        <td><button className="link" onClick={() => inspect(row)}>查看详情</button></td>
+      </tr>)}</tbody></table></div>
+      <div className="process-tools process-pages">第 {page+1} / {Math.max(1, Math.ceil(data.total/pageSize))} 页
+        <button disabled={!page} onClick={() => move(page-1)}>上一页</button>
+        <button disabled={(page+1)*pageSize >= data.total} onClick={() => move(page+1)}>下一页</button></div></>
       : <p role="status">{error ? "样本证据不可用" : "正在读取样本…"}</p>}
-    {sample && <section className="card">
-      <div className="process-tools"><h3>{sample} · 任务历史（含其他版本）</h3>
-        <button onClick={() => inspect("")}>关闭执行证据</button></div>
-      <CaseHistory key={sample} initialSample={sample} initialRun={report.run_id}
-        fixedDataset={measurementLabel(selected)} datasets={[selected]} />
-    </section>}
+    {sample && <CaseDetails row={sample} report={report} selected={selected} scope={scope} close={() => inspect(undefined)} />}
   </section>;
 }
 
@@ -202,9 +293,9 @@ export function ProcessPanel({ report, selected, select }: { report: Report; sel
         {report.dataset_results?.filter(d => d.process_metrics).map(d => <option key={measurementLabel(d)}>{measurementLabel(d)}</option>)}</select>
       <ScopeSelect scope={scope} set={setScope} />
     </Overview>
+    <DistributionPanel key={endpoint} scope={scope} agent={data.agent} report={report} selected={selected} endpoint={endpoint} values={data[scope].case_token_distribution} />
     <h3>执行质量与评分</h3><Cards keys={Object.keys(data.metrics).filter(k => !overview.includes(k) && !k.includes("seconds") && !k.includes("iterations"))} metrics={data.metrics} />
-    <DistributionPanel key={endpoint} report={report} selected={selected} endpoint={endpoint} values={data[scope].case_token_distribution} />
-    <h3>Token 用量构成</h3><Cards keys={Object.keys(data[scope].metrics).filter(k => !overview.includes(k))} metrics={data[scope].metrics} />
+    <h3>尝试与轮次用量</h3><Cards keys={Object.keys(data[scope].metrics).filter(k => !overview.includes(k))} metrics={data[scope].metrics} />
     <h3>推理与判分时延</h3><Cards keys={["mean_inference_seconds","mean_judging_seconds"]} metrics={data.metrics} />
     {data.agent && <><h3>Agent 迭代</h3><Cards keys={Object.keys(data.metrics).filter(k => k.includes("iterations"))} metrics={data.metrics} /></>}
   </div>;

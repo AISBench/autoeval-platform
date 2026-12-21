@@ -125,13 +125,20 @@ def test_follow_up_requires_all_frozen_attempts():
     task, original, native = inputs()
     task["attempts"] = 2
     recovered, _ = tr.restore_native_scores(original, task, native)
-    partial = tr.scored_summary(canonical_manifest(recovered), task, require_attempt_group=True)
+    scores = {}
+    partial = tr.scored_summary(
+        canonical_manifest(recovered), task, require_attempt_group=True, case_scores=scores
+    )
+    assert scores == {}
     assert partial["validity"] == "partial"
     assert partial["incomplete_attempt_groups"] == 1
     assert partial["accuracy"] is None
     recovered["cases"].append({**recovered["cases"][0], "attempt": 2, "score": 0})
     recovered["case_count"] = 2
-    complete = tr.scored_summary(canonical_manifest(recovered), task, require_attempt_group=True)
+    complete = tr.scored_summary(
+        canonical_manifest(recovered), task, require_attempt_group=True, case_scores=scores
+    )
+    assert scores == {"a": 0.5}
     assert complete["validity"] == "complete"
     assert complete["accuracy"] == 50
     assert complete["metric_conversion"] == "verified_harbor_trial_accuracy"

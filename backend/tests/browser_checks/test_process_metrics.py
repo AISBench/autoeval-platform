@@ -77,7 +77,7 @@ def test_process_drilldown(browser_page, theme):
           if(path.includes("process-metrics/cases")) {
             window.caseUrl=path;
             const row=metrics.process_cases[0];
-            return respond({total:1,items:[{...row,usage:row.cumulative,value:path.includes("dimension=input") ? 200 : 360}]});
+            return respond({total:1,items:[{...row,score:0,usage:row.cumulative,value:path.includes("dimension=input") ? 200 : 360}]});
           }
           if(path.includes("evaluation-tasks/fixture-run")) return respond({
             id:report.run_id, state:"completed", run_mode:"exploration",report,
@@ -113,14 +113,29 @@ def test_process_drilldown(browser_page, theme):
     bar.press("Enter")
     page.wait_for_function("window.caseUrl?.includes('lower=0')")
     expect(page.locator(".process-table")).to_contain_text("one")
-    page.locator(".process-table summary").click()
-    expect(page.locator(".process-table")).to_contain_text("尝试 2")
+    chart = page.get_by_role("region", name="每例 Token 构成")
+    expect(chart).to_contain_text("360 Token")
+    expect(chart).to_contain_text("正文（估算）")
+    expect(chart.locator("[data-kind=think]")).to_contain_text("100")
+    assert chart.bounding_box()["x"] > bar.bounding_box()["x"]
+    row = page.locator(".process-table tbody tr").first
+    expect(row.locator("td").nth(2)).to_have_text("0")
+    trigger = row.get_by_role("button", name="查看详情")
+    trigger.click()
+    drawer = page.get_by_role("dialog", name="样本详情")
+    expect(drawer).to_be_visible()
+    expect(drawer).to_contain_text("尝试 2")
     for text in ["选中 ID b", "判分耗时 10 μs", "生成 1 次 · 截断 1 次", "（估算）"]:
-        expect(page.locator(".process-table")).to_contain_text(text)
-    page.get_by_text("查看此样本的历次执行证据").click()
+        expect(drawer).to_contain_text(text)
+    drawer.get_by_text("查看此样本的历次执行证据").click()
     page.wait_for_function("window.evidenceQuery?.includes('sample_id=one')")
-    page.get_by_text("关闭执行证据").click()
-    page.locator(".process-table summary").click()
+    drawer.get_by_text("关闭执行证据").click()
+    page.keyboard.press("Escape")
+    expect(drawer).not_to_be_visible()
+    expect(trigger).to_be_focused()
+    trigger.click()
+    drawer.get_by_text("返回样本列表").click()
+    expect(drawer).not_to_be_visible()
     expect(bar).to_have_attribute("aria-pressed", "true")
     page.get_by_role("button", name="输入", exact=True).click()
     page.wait_for_function(

@@ -36,7 +36,7 @@
 原生均分只在本版全部选中尝试来自同一份原生归档、该归档覆盖完整冻结清单且逐条内容匹配时复用。按原任务重新核验原生汇总，保留源文件摘要和评分来源。跨轮次混合、旧尝试缺来源或缺少可回读归档时，不沿用旧总分。等权分数完整时按选中记录复算，否则显示未采集。该核验只影响过程指标，不修改续跑正式成绩与有效性。
 
 - `GET /api/autoeval/v1/reports/{report_id}` 在已核验的数据集结果中返回可选 `process_metrics`。共同指标在 metrics 下，用量指标及分布按 selected 和 cumulative 隔离。版本列表由 versions 提供。
-- `GET /api/autoeval/v1/reports/{report_id}/process-metrics/cases?dataset_key=GPQA&repeat_index=1&scope=selected&dimension=total&lower=0&upper=20000&order=desc&offset=0&limit=20` 返回 items、total。最多每页 100 条。未设区间时保留缺值样本并置尾。分项和估算字段以对应范围的分布键为准。
+- `GET /api/autoeval/v1/reports/{report_id}/process-metrics/cases?dataset_key=GPQA&repeat_index=1&scope=selected&dimension=total&lower=0&upper=20000&order=desc&offset=0&limit=20` 返回 items、total。每行的可选字段 `score` 来自本版核验时读取的选中样本。普通问答取选中尝试的得分，Harbor 多试次取完整成功组的算术平均。合法零分保留，失败、缺分或试次不全时留空。切换累计用量不会改变得分。最多每页 100 条。未设区间时保留缺值样本并置尾。分项和估算字段以对应范围的分布键为准。
 - 报告 ID 绑定不可变摘要和 S3 对象摘要。逐例记录独立分块，详情接口按需读回、校验后筛选分页。明细不可用时返回错误，禁止用最新收集替代。极端单例超过分块预算时保留各项合计并标记 detail_unavailable。
 - `GET /api/autoeval/v1/runs/{run_id}/monitor` 的数据集观测可含 stages。推理和判分各自提供 status、finish_count、total_count、failed_count、timeout_count、cancelled_count、source 和 observed_at。保留原 snapshot_kind、stale 及样本归档进度。
 - 数据集、测评序号、样本 ID 和平台归档尝试号共同标识消耗。续跑复用未选样本，重新判分复用原尝试身份。正式成绩、基线、门禁和榜单不读取过程指标。
@@ -44,3 +44,7 @@
 ## 验证入口
 
 在 backend 目录运行 `uv run pytest -q tests/reporting/test_report_process_metrics.py tests/reporting/test_process_acceptance.py`。浏览器按[浏览器回归说明](../../backend/tests/browser_checks/README.md)运行 test_process_metrics.py。跨版本和 S3 验收按[测试前置条件](../../backend/tests/README.md)运行 test_resume_postgres.py。固定产物可验证基础指标，原生分段、选优、逐轮记录与阶段事件仍需按部署工具版本分别验收。
+
+## 分布与样本详情
+
+桌面宽度下，左侧直方图和右侧每例 Token 构成并排展示。右侧合计使用当前数据集、测评序号和范围内有完整总量的样本，横条按各项有效样本均值绘制。分段缺失时构成图显示「未采集」，表格保留对应列并显示「—」。估算与原生分开标注。点击分桶仅筛选下方 Case 明细，打开右侧样本详情可查看用量、尝试和历次执行证据。按 Esc 或返回列表后保留区间、排序和页码。
