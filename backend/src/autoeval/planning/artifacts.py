@@ -10,6 +10,16 @@ from autoeval.evaluation.inputs import selection_identity
 PREFLIGHT_TTL = timedelta(minutes=5)
 
 
+def preflight_matches(payload, inputs):
+    """Environment selection identity shared by cached snapshots and in-flight jobs."""
+    return (
+        all(payload.get(k) == inputs.get(k) for k in ("resource_id", "resource_kind"))
+        and payload.get("resource_ids", []) == inputs.get("resource_ids", [])
+        and payload.get("target_id") == inputs.get("target_id")
+        and selection_identity(payload) == selection_identity(inputs)
+    )
+
+
 async def artifact(session, settings, kind, payload):
     from autoeval.planning.models import PlanningArtifact
 
@@ -38,16 +48,12 @@ async def current_preflight(session, inputs, *, probe_container=None):
         (
             r
             for r in rows
-            if all(r.payload.get(k) == inputs[k] for k in ("resource_id", "resource_kind"))
-            and (
-                (
-                    r.payload.get("resource_ids", []) == inputs.get("resource_ids", [])
-                    and r.payload.get("target_id") == inputs.get("target_id")
-                    and selection_identity(r.payload) == selection_identity(inputs)
-                )
+            if (
+                preflight_matches(r.payload, inputs)
                 if probe_container is None
                 else (
-                    all(probe_container)
+                    all(r.payload.get(k) == inputs[k] for k in ("resource_id", "resource_kind"))
+                    and all(probe_container)
                     and r.payload.get("planning_container") == probe_container
                     and r.payload.get("planner_ready") is True
                     and not r.payload.get("execution_templates")
@@ -65,3 +71,21 @@ async def current_preflight(session, inputs, *, probe_container=None):
     ):
         return None
     return row
+
+
+async def matching_preflight_jobs(session, inputs, states=None, *, since=None):
+    """Recent preflight jobs for the same environment selection, newest first."""
+    from autoeval.planning.models import PlanningJob
+
+    query = (
+        select(PlanningJob)
+        .where(PlanningJob.kind == "preflight")
+        .order_by(PlanningJob.created_at.desc())
+        .limit(20)
+    )
+    if states:
+        query = query.where(PlanningJob.state.in_(list(states)))
+    if since is not None:
+        query = query.where(PlanningJob.created_at > since)
+    rows = (await session.scalars(query)).all()
+    return [row for row in rows if preflight_matches(row.payload or {}, inputs)]

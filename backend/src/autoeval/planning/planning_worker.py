@@ -337,20 +337,67 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
         await set_job(sessions, identifier, state="completed", result=result)
         return
     if kind == "plan":
+        from autoeval.planning.artifacts import PREFLIGHT_TTL, matching_preflight_jobs
+
+        deadline = asyncio.get_running_loop().time() + PREFLIGHT_TTL.total_seconds()
+        while True:
+            async with sessions() as session:
+                row = await session.get(PlanningJob, identifier)
+                if row and row.cancel_requested:
+                    await set_job(sessions, identifier, state="cancelled")
+                    return
+                curve = await session.get(PlanningArtifact, inputs["throughput_profile_id"])
+                snapshot = await current_preflight(session, inputs)
+                if previous == "pending" and (
+                    not snapshot or not snapshot.payload.get("planner_ready")
+                ):
+                    active = await matching_preflight_jobs(
+                        session, inputs, states=("pending", "running")
+                    )
+                    if active:
+                        if asyncio.get_running_loop().time() >= deadline:
+                            await set_job(
+                                sessions,
+                                identifier,
+                                state="failed",
+                                result={
+                                    "error_code": "plan_preflight_required",
+                                    "reason": "等待环境检查超时，请重新检查环境后估算。",
+                                },
+                            )
+                            return
+                        await asyncio.sleep(2)
+                        continue
+                    terminal = await matching_preflight_jobs(
+                        session, inputs, since=datetime.now(UTC) - PREFLIGHT_TTL
+                    )
+                    if terminal:
+                        await set_job(
+                            sessions,
+                            identifier,
+                            state="failed",
+                            result={
+                                "error_code": "preflight_failed",
+                                "reason": "匹配的环境检查未通过或已取消，请重新检查环境后估算。",
+                            },
+                        )
+                    else:
+                        await set_job(
+                            sessions,
+                            identifier,
+                            state="failed",
+                            result={
+                                "error_code": "plan_preflight_required",
+                                "reason": "当前配置缺少有效的规划预检，请重新检查环境后估算。",
+                            },
+                        )
+                    return
+            if snapshot and snapshot.payload.get("planner_ready"):
+                break
+            if previous != "pending":
+                break
         async with sessions() as session:
             curve = await session.get(PlanningArtifact, inputs["throughput_profile_id"])
-            snapshot = await current_preflight(session, inputs)
-            if previous == "pending" and (not snapshot or not snapshot.payload.get("planner_ready")):
-                await set_job(
-                    sessions,
-                    identifier,
-                    state="failed",
-                    result={
-                        "error_code": "plan_preflight_required",
-                        "reason": "当前配置缺少有效的规划预检，请重新检查环境后估算。",
-                    },
-                )
-                return
             observations = (
                 await session.execute(
                     select(CaseExecutionRecord, RunSnapshot)

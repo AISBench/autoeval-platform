@@ -123,6 +123,7 @@ Harbor 轨迹导入失败不修改测评成绩。只有确认导入成功才提�
 | 路径 | 责任 |
 | --- | --- |
 | `src/autoeval/entrypoints/api.py` | 应用装配与路由注册 |
+| `src/autoeval_planner/` | 内置 Task Planner 源码（随后端包与远端规划运行时统一分发） |
 | `src/autoeval/evaluation/` / `planning/` | 测评与规划领域服务、接口及模型 |
 | `src/autoeval/reporting/` / `analysis/` | 报告、证据、榜单与独立分析 |
 | `src/autoeval/catalog/` | 模型、配置及目录管理 |
