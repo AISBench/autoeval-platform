@@ -3,6 +3,7 @@
 import hashlib
 import importlib.metadata
 import importlib.util
+import ipaddress
 import json
 import os
 import shlex
@@ -750,6 +751,51 @@ def inspect_dataset(task, *, networks, validated):
 
 
 
+def network_capacity_from_pools(pools) -> int:
+    """计算 Docker 默认地址池可划分的网络数量。"""
+    total = 0
+    for pool in pools or []:
+        if not isinstance(pool, dict):
+            continue
+        try:
+            network = ipaddress.ip_network(str(pool.get("Base") or ""), strict=False)
+            size = int(pool.get("Size") or 0)
+        except (ValueError, TypeError):
+            continue
+        if size < network.prefixlen:
+            continue
+        total += 1 << (size - network.prefixlen)
+    return total
+
+
+def docker_network_capacity() -> int | None:
+    """自动读取 Docker 默认地址池容量；显式环境变量可覆盖（兼容旧模板）。"""
+    configured = str(os.environ.get("AE_HARBOR_NETWORK_CAPACITY") or "").strip()
+    if configured:
+        try:
+            return int(configured)
+        except ValueError:
+            pass
+    try:
+        response = subprocess.run(
+            ["docker", "info", "--format", "{{json .}}"],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if response.returncode != 0:
+        return None
+    try:
+        info = json.loads(response.stdout.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    pools = info.get("DefaultAddressPools") if isinstance(info, dict) else None
+    total = network_capacity_from_pools(pools)
+    return total or None
+
+
 def preflight(tasks=None):
     import resource
 
@@ -763,10 +809,9 @@ def preflight(tasks=None):
             ["docker", "network", "ls", "-q"], capture_output=True, timeout=10, check=False
         )
         if response.returncode == 0:
-            # Exhaustion cannot be inferred from network count; explicit pool budget required.
-            configured = os.environ.get("AE_HARBOR_NETWORK_CAPACITY")
-            if configured:
-                networks = max(0, int(configured) - len(response.stdout.splitlines()))
+            capacity = docker_network_capacity()
+            if capacity is not None:
+                networks = max(0, capacity - len(response.stdout.splitlines()))
     cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
     versions = installed_tool_versions()
     planner_ready = package_available("autoeval-task-planner")
