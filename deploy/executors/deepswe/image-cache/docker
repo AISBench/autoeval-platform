@@ -2,9 +2,11 @@
 """Harbor Docker CLI for a runner with a read-only DeepSWE cache."""
 
 import fcntl
+import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -15,6 +17,91 @@ DOCKER = "/usr/local/bin/docker"
 BASE_WRAPPER = "/opt/autoeval-cache/docker-base"
 REPO = "public.ecr.aws/d3j8x8q7/swe-bench-202605:"
 PRIVATE_SOCKET = "unix:///tmp/autoeval-docker.sock"
+DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def _normalized_config(config):
+    if not isinstance(config, dict):
+        return config
+    return {
+        key: value
+        for key, value in config.items()
+        if not (
+            value is None
+            or value is False
+            or (isinstance(value, (str, list, dict)) and len(value) == 0)
+        )
+    }
+
+
+def image_content_id(document):
+    config = document.get("Config")
+    layers = (document.get("RootFS") or {}).get("Layers")
+    if config is None or not isinstance(layers, list):
+        return None
+    payload = {
+        "architecture": document.get("Architecture"),
+        "os": document.get("Os"),
+        "created": document.get("Created"),
+        "config": _normalized_config(config),
+        "layers": layers,
+    }
+    raw = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def identity_digests(document):
+    if not isinstance(document, dict):
+        return set()
+    digests = set()
+
+    def add(value):
+        if not isinstance(value, str):
+            return
+        text = value.strip()
+        if DIGEST_RE.fullmatch(text):
+            digests.add(text)
+        elif "@sha256:" in text:
+            digest = text.rsplit("@", 1)[1]
+            if DIGEST_RE.fullmatch(digest):
+                digests.add(digest)
+
+    add(document.get("Id"))
+    descriptor = document.get("Descriptor")
+    if isinstance(descriptor, dict):
+        add(descriptor.get("digest"))
+    for item in document.get("RepoDigests") or []:
+        add(item)
+    content = image_content_id(document)
+    if content:
+        digests.add(content)
+    return digests
+
+
+def identity_matches(document, expected):
+    if not isinstance(document, dict):
+        return False
+    expected = str(expected).strip().split("@")[-1]
+    return expected in identity_digests(document) or document.get("Id") == expected
+
+
+def inspect_image(tag):
+    check = subprocess.run(
+        [DOCKER, "image", "inspect", "--format", "{{json .}}", "--", tag],
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    if check.returncode != 0 or not check.stdout.strip():
+        return None
+    try:
+        document = json.loads(check.stdout)
+    except ValueError:
+        return None
+    return document if isinstance(document, dict) else None
 
 
 def stream_image(bundle, index, row, sink):
@@ -36,14 +123,8 @@ def stream_image(bundle, index, row, sink):
 
 
 def installed(tag, expected):
-    check = subprocess.run(
-        [DOCKER, "image", "inspect", "--format", "{{.Id}}", tag],
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-    )
-    return check.returncode == 0 and check.stdout.strip() == expected
+    document = inspect_image(tag)
+    return identity_matches(document, expected)
 
 
 def ensure(tag):

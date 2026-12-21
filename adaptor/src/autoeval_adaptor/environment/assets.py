@@ -17,11 +17,17 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Mapping
+from typing import Any
 
 from .descriptor import normalize_arch
+from .image_identity import (
+    actual_image_id,
+    image_identity_matches,
+    inspect_document,
+)
 from .install import Runner, file_sha256, run_command
 from .protocol import ContractError, ErrorCode, sha256_hex
 
@@ -66,7 +72,7 @@ class Binding:
     def templated(self) -> bool:
         return self.default_path.startswith("{workdir}/")
 
-    def validate(self) -> "Binding":
+    def validate(self) -> Binding:
         if not _KEY_RE.fullmatch(self.name or ""):
             raise ContractError(
                 ErrorCode.INVALID_REQUEST,
@@ -109,7 +115,7 @@ class Archive:
     size: int
     sha256: str
 
-    def validate(self) -> "Archive":
+    def validate(self) -> Archive:
         if not (self.object or "").strip():
             raise ContractError(
                 ErrorCode.INVALID_REQUEST,
@@ -148,7 +154,7 @@ class AssetFile:
     size: int
     sha256: str
 
-    def validate(self) -> "AssetFile":
+    def validate(self) -> AssetFile:
         relative = PurePosixPath(self.path or "")
         if not self.path or relative.is_absolute() or ".." in relative.parts:
             raise ContractError(
@@ -203,7 +209,7 @@ class CaseImage:
     reference: str
     image_id: str
 
-    def validate(self) -> "CaseImage":
+    def validate(self) -> CaseImage:
         if not (self.case_id or "").strip() or not (self.reference or "").strip():
             raise ContractError(
                 ErrorCode.INVALID_REQUEST,
@@ -251,7 +257,7 @@ class DatasetAsset:
     def primary_binding(self) -> str:
         return self.bindings[0].name
 
-    def validate(self) -> "DatasetAsset":
+    def validate(self) -> DatasetAsset:
         for field in ("tool", "scenario"):
             if not _KEY_RE.fullmatch(getattr(self, field) or ""):
                 raise ContractError(
@@ -624,11 +630,7 @@ def docker_ready(*, runner: Runner = run_command, docker: DockerCommand = ("dock
 def image_digest(
     reference: str, *, runner: Runner = run_command, docker: DockerCommand = ("docker",)
 ) -> str | None:
-    completed = runner([*docker, "image", "inspect", "--format", "{{.Id}}", reference])
-    if completed.returncode != 0:
-        return None
-    lines = completed.stdout.decode("utf-8", "replace").strip().splitlines()
-    return lines[0].strip() if lines else None
+    return actual_image_id(inspect_document(reference, runner=runner, docker=docker))
 
 
 def _directory_entries(path: Path) -> int | None:
@@ -742,10 +744,13 @@ def check_asset(
             )
         else:
             for case in asset.cases[:case_limit]:
-                actual = image_digest(case.reference, runner=runner, docker=docker)
-                if actual == case.image_id:
+                document = inspect_document(
+                    case.reference, runner=runner, docker=docker
+                )
+                if image_identity_matches(document, case.image_id):
                     cases.append({"case_id": case.case_id, "state": "ok"})
                     continue
+                actual = actual_image_id(document)
                 missing_cases.append(
                     {
                         "case_id": case.case_id,
@@ -848,9 +853,7 @@ def prepare_asset(
     action = "prepared"
     if same and not force:
         action = "skipped"
-    elif same and force:
-        action = "reprepared"
-    elif current:
+    elif same and force or current:
         action = "reprepared"
 
     receipt = {
