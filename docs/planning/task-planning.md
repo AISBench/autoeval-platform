@@ -6,7 +6,7 @@
 
 在「测评配置 → SSH 资源池」登记节点并验证 SSH 连接。在「控制台 → 精度测评」依次选择模型、配置数据集和样本范围、选择候选 SSH 节点。控制台按数据集显示环境预检结果，用户确认后手动提交测评。从控制台进入资源池时，「返回控制台」保留当前测评表单。
 
-节点行提供「部署测评镜像」入口（`POST /api/autoeval/v1/ssh-resources/{binding_id}/deployments`）：按场景（LLM 精度 / Harbor Agent / Pier Agent）、架构与下载方式（直连 / 受管代理 / 中转）选择 Runtime 版本（必装），按需勾选宿主机辅助资产与数据集资产后由平台后台下发。发布源由 `AE_RELEASE_S3_*` 独立指向 OBS（索引 `images/autoeval_benchmark_runtimes/index.json`，未配置时复用 `AE_S3_*`），部署通过后写入 `runtime_inventory` / `asset_inventory`，执行模板由 `resources/deployment_templates.py` 自动合成，管理员不再需要为新节点手工登记镜像与挂载。失败组件可单独重试并查看部署日志；详见[后端 Runtime 与数据集资源部署](../../backend/README.md#runtime-与数据集资源部署)与[部署入口](../../deploy/README.md#运行时镜像发布与平台部署)。
+节点行提供「部署测评镜像」入口（`POST /api/autoeval/v1/ssh-resources/{binding_id}/deployments`）：按场景（LLM 精度 / Harbor Agent / Pier Agent）、架构与下载方式（直连 / 受管代理 / 中转）选择 Runtime 版本（必装），按需勾选宿主机辅助资产与数据集资产后由平台后台下发。发布源由 `AE_RELEASE_S3_*` 独立指向 OBS（索引 `images/autoeval_benchmark_runtimes/index.json`，未配置时复用 `AE_S3_*`），部署通过后写入 `runtime_inventory` / `asset_inventory`，执行模板由 `resources/deployment_templates.py` 自动合成；数据集资产成功后会按资产 case 清单自动登记对应的全量/Lite 样本范围与默认 Profile，任务规划可直接选择，无需手工录入样本清单。管理员不再需要为新节点手工登记镜像与挂载。失败组件可单独重试并查看部署日志；详见[后端 Runtime 与数据集资源部署](../../backend/README.md#runtime-与数据集资源部署)与[部署入口](../../deploy/README.md#运行时镜像发布与平台部署)。
 
 连接验证检查主机指纹、凭据和基础环境。容器工具的版本、固定镜像、挂载与并发容量取自平台部署库存（或旧节点的手工执行模板），任务预检按所选数据集和节点检查运行环境。预检按库存解析唯一 Runtime 与数据集资产并列出阻塞项；提交任务时冻结 Runtime 与资产身份，派发前复核库存漂移。
 
