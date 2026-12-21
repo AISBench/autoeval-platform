@@ -141,6 +141,41 @@ export interface paths {
         patch: operations["update_user_api_autoeval_v1_admin_users__user_id__patch"];
         trace?: never;
     };
+    "/api/autoeval/v1/admin/permissions/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Permission Catalog */
+        get: operations["permission_catalog_api_autoeval_v1_admin_permissions_catalog_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/admin/users/{user_id}/permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get User Permissions */
+        get: operations["get_user_permissions_api_autoeval_v1_admin_users__user_id__permissions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update User Permissions */
+        patch: operations["update_user_permissions_api_autoeval_v1_admin_users__user_id__permissions_patch"];
+        trace?: never;
+    };
     "/api/autoeval/v1/admin/config": {
         parameters: {
             query?: never;
@@ -2708,6 +2743,8 @@ export interface components {
              * @enum {string}
              */
             role: "superadmin" | "admin" | "regular";
+            /** Permissions */
+            permissions: string[];
         };
         /** CurveInput */
         CurveInput: {
@@ -2946,6 +2983,12 @@ export interface components {
             /** Request Id */
             request_id: string;
         };
+        /** Envelope[PermissionCatalogView] */
+        Envelope_PermissionCatalogView_: {
+            data: components["schemas"]["PermissionCatalogView"];
+            /** Request Id */
+            request_id: string;
+        };
         /** Envelope[PlannedRunDetail] */
         Envelope_PlannedRunDetail_: {
             data: components["schemas"]["PlannedRunDetail"];
@@ -3013,6 +3056,12 @@ export interface components {
         Envelope_Union_OutputPreview__ExecutorFileStatus__: {
             /** Data */
             data: components["schemas"]["OutputPreview"] | components["schemas"]["ExecutorFileStatus"];
+            /** Request Id */
+            request_id: string;
+        };
+        /** Envelope[UserPermissionsView] */
+        Envelope_UserPermissionsView_: {
+            data: components["schemas"]["UserPermissionsView"];
             /** Request Id */
             request_id: string;
         };
@@ -3687,6 +3736,36 @@ export interface components {
              * @default false
              */
             ignore_budget: boolean;
+        };
+        /** PermissionCatalogView */
+        PermissionCatalogView: {
+            /** Items */
+            items: components["schemas"]["PermissionSpecView"][];
+        };
+        /**
+         * PermissionPatch
+         * @description 部分更新：只传变更的权限键，未传的沿用当前值。
+         */
+        PermissionPatch: {
+            /** Grants */
+            grants: {
+                [key: string]: boolean;
+            };
+        };
+        /** PermissionSpecView */
+        PermissionSpecView: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Group */
+            group: string;
+            /** Api Label */
+            api_label: string;
+            /** Default Granted */
+            default_granted: boolean;
+            /** Description */
+            description: string;
         };
         /** PlanInput */
         PlanInput: {
@@ -4486,6 +4565,41 @@ export interface components {
             /** Suspended */
             suspended?: boolean | null;
         };
+        /** UserPermissionItemView */
+        UserPermissionItemView: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Group */
+            group: string;
+            /** Api Label */
+            api_label: string;
+            /** Default Granted */
+            default_granted: boolean;
+            /** Description */
+            description: string;
+            /** Granted */
+            granted: boolean;
+        };
+        /** UserPermissionsView */
+        UserPermissionsView: {
+            /** User Id */
+            user_id: string;
+            /** Login */
+            login: string;
+            /** Display Name */
+            display_name: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "superadmin" | "admin" | "regular";
+            /** Editable */
+            editable: boolean;
+            /** Items */
+            items: components["schemas"]["UserPermissionItemView"][];
+        };
         /** ValidationError */
         ValidationError: {
             /** Location */
@@ -4758,6 +4872,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_AdminUserView_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    permission_catalog_api_autoeval_v1_admin_permissions_catalog_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_PermissionCatalogView_"];
+                };
+            };
+        };
+    };
+    get_user_permissions_api_autoeval_v1_admin_users__user_id__permissions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_UserPermissionsView_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_user_permissions_api_autoeval_v1_admin_users__user_id__permissions_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PermissionPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_UserPermissionsView_"];
                 };
             };
             /** @description Validation Error */

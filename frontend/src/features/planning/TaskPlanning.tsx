@@ -21,6 +21,7 @@ import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { StandardInputs, missingLabel, useRepositoryTags } from "../catalog/StandardInputs";
 import { ExecutionBindings } from "../catalog/ExecutionBindings";
 import { DatasetManifests } from "../catalog/DatasetManifests";
+import { deniedHint, usePermissions } from "../identity/permissions";
 
 type Options = {
   compilations: { standard_revision?: string | null; standard_version_name?: string | null; tool_revisions?: string[]; display_name?: string | null; adaptor_revision?: string; runtime_config?: Record<string, unknown>; id: string; label?: string; sha256: string; target_id: string; dataset: string; input_ready: boolean; config: { subcommand: string; params: Record<string, unknown> } }[];
@@ -141,6 +142,7 @@ type ListedConfig = Options["compilations"][number] & { name: string };
 function ConfigActions({ config: c, model, manifests, refresh }: {
   config: ListedConfig; model: string; manifests: Options["manifests"]; refresh: () => Promise<void>;
 }) {
+  const canManageConfig = usePermissions().can("action.config.manage");
   const agent = c.config.subcommand === "harbor_agent";
   const values = { ...c.config.params, ...c.runtime_config };
   const defaults = () => ({
@@ -183,13 +185,14 @@ function ConfigActions({ config: c, model, manifests, refresh }: {
         <label>{agent ? "任务目录" : "数据集目录"}<input required={!agent} value={draft.directory} onChange={e => set("directory", e.target.value)} /></label>
         <label>默认并发<input required type="number" min={1} max={256} value={draft.concurrency} onChange={e => set("concurrency", e.target.value)} /></label>
         {error && <p role="alert">{error}</p>}
-        <button className="primary" disabled={busy || !draft.name.trim()}>保存为新配置</button>
+        <button className="primary" disabled={busy || !draft.name.trim() || !canManageConfig} title={canManageConfig ? undefined : deniedHint("action.config.manage")}>保存为新配置</button>
       </form>
     </ManagementDrawer>
   </>;
 }
 
 function ConfigNameEditor({ id, current, onSaved }: { id: string; current: string; onSaved: (name: string) => void }) {
+  const canManageConfig = usePermissions().can("action.config.manage");
   const [open, setOpen] = useState(false);
   const [name, setName] = useState(current);
   const [error, setError] = useState("");
@@ -210,12 +213,15 @@ function ConfigNameEditor({ id, current, onSaved }: { id: string; current: strin
     }}>
       <label>执行配置名称<input autoFocus required maxLength={128} value={name} onChange={e => setName(e.target.value)} /></label>
       {error && <p role="alert">{error}</p>}
-      <button className="primary" disabled={saving || !name.trim()}>保存名称</button>
+      <button className="primary" disabled={saving || !name.trim() || !canManageConfig} title={canManageConfig ? undefined : deniedHint("action.config.manage")}>保存名称</button>
     </form>
   </ManagementDrawer>;
 }
 
 export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }: { initialTarget?: string; poolRevision: number; onManagePool: (add?: boolean) => void }) {
+  const { can } = usePermissions();
+  const canSubmit = can("action.evaluation.submit");
+  const submitHint = deniedHint("action.evaluation.submit");
   const targets = useOptions<Target>("/target-bindings");
   const ssh = useOptions<Resource>("/ssh-resources?nodes=true");
   const retryResources = useRef(ssh.retry);
@@ -629,8 +635,8 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     <div className="console-section-heading planning-dataset-heading">
       <h2 className="console-step-title">2. 数据集与样本范围</h2>
       <div className="inline" role="group" aria-label="数据集配置操作">
-        <button type="button" className="primary configure-all" disabled={!target || !resource || configuring || checking}
-          title={enabled.length ? "按最新标准更新所有已勾选的数据集，保留可用的样本范围" : "勾选四个数据集并应用最新标准"}
+        <button type="button" className="primary configure-all" disabled={!target || !resource || configuring || checking || !canSubmit}
+          title={canSubmit ? (enabled.length ? "按最新标准更新所有已勾选的数据集，保留可用的样本范围" : "勾选四个数据集并应用最新标准") : submitHint}
           onClick={configureDatasets}>
           {configuring ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />}
           {configuring ? "正在配置…" : enabled.length ? "重新生成全部" : "一键配置全部"}
@@ -748,7 +754,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     <h2>3. 环境检查</h2>
 
     <div className="planning-actions">
-      <button disabled={busy || !ready || checking} onClick={() => { requestedCheck.current = preflightFingerprint; setCheckRequest(n => n + 1); }}>{checking ? "正在检查…" : preflight || checkExpired || checkError ? "重新检查" : "环境检查"}</button>
+      <button disabled={busy || !ready || checking || !canSubmit} title={canSubmit ? undefined : submitHint} onClick={() => { requestedCheck.current = preflightFingerprint; setCheckRequest(n => n + 1); }}>{checking ? "正在检查…" : preflight || checkExpired || checkError ? "重新检查" : "环境检查"}</button>
       <p className="muted">{!ready ? (blocker || "请先完成数据集配置和服务器选择。") : "仅检查环境，不发起测评。"}</p>
     </div>
     {preflight && <PreflightNodes hosts={hosts} selectedIds={resourceIds} datasets={enabled} job={preflight} />}
@@ -825,13 +831,13 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       <label>输入 token<input type="number" min={1} max={4096} value={promptTokens} onChange={e => { setPromptTokens(Number(e.target.value)); setProbeReview(false); }} /></label>
       <label>最大输出 token<input type="number" min={1} max={4096} value={maxTokens} onChange={e => { setMaxTokens(Number(e.target.value)); setProbeReview(false); }} /></label>
       </div><p className="probe-budget">包含非流式回退在内最多 {validLevels ? requestBudget : "—"} 次请求，最多 {validLevels ? requestBudget * maxTokens : "—"} 个输出 token；可能产生模型调用费用。</p>
-      <div className="probe-actions"><button disabled={busy || !target || !resource || !validLevels || probeBlocked || probeLookup || probeLookupFailed} onClick={() => setProbeReview(true)}>启动吞吐探测</button></div>
+      <div className="probe-actions"><button disabled={busy || !target || !resource || !validLevels || probeBlocked || probeLookup || probeLookupFailed || !canSubmit} title={canSubmit ? undefined : submitHint} onClick={() => setProbeReview(true)}>启动吞吐探测</button></div>
       {probe && <ProbeProgress job={probe} />}
-      {probeBlocked && <div className="inline"><button disabled={busy} onClick={() => void action(async () => { setCloseAcknowledged(false); setProbe(await apiPost<Job>(`/planning/probes/${probe!.id}/reconcile`, {})); })}>查询探测状态</button><button disabled={busy} onClick={() => void action(async () => { await apiPost(`/planning/probes/${probe!.id}/cancel`, {}); setProbe(await apiGet<Job>(`/planning/probes/${probe!.id}`)); })}>取消探测</button></div>}
-      {probe?.state === "unresolved" && probe.result?.remote_check?.state === "unknown" && <details className="probe-import"><summary>历史异常记录处理</summary><p>仅结束平台记录，不停止远程进程，不认定原探测成功或未产生费用；原始异常与查证记录会保留。新探测需另行确认预算。</p><label>处理原因<textarea aria-label="历史探测处理原因" value={closeReason} onChange={e => setCloseReason(e.target.value)} /></label><label><input type="checkbox" checked={closeAcknowledged} onChange={e => setCloseAcknowledged(e.target.checked)} />确认原执行结果及用量仍未知，保留历史后结束此记录</label><button disabled={busy || !closeAcknowledged || closeReason.trim().length < 5} onClick={() => void action(async () => { setProbe(await apiPost<Job>(`/planning/probes/${probe.id}/close`, { reason: closeReason.trim(), acknowledge_unknown: true })); setCloseAcknowledged(false); setCloseReason(""); const next = await apiGet<Job | null>(`/planning/active-probe?target_id=${encodeURIComponent(target)}&resource_id=${encodeURIComponent(resource)}&resource_kind=${resourceKind}`); setProbe(next); })}>结束历史记录</button></details>}
+      {probeBlocked && <div className="inline"><button disabled={busy || !canSubmit} title={canSubmit ? undefined : submitHint} onClick={() => void action(async () => { setCloseAcknowledged(false); setProbe(await apiPost<Job>(`/planning/probes/${probe!.id}/reconcile`, {})); })}>查询探测状态</button><button disabled={busy || !canSubmit} title={canSubmit ? undefined : submitHint} onClick={() => void action(async () => { await apiPost(`/planning/probes/${probe!.id}/cancel`, {}); setProbe(await apiGet<Job>(`/planning/probes/${probe!.id}`)); })}>取消探测</button></div>}
+      {probe?.state === "unresolved" && probe.result?.remote_check?.state === "unknown" && <details className="probe-import"><summary>历史异常记录处理</summary><p>仅结束平台记录，不停止远程进程，不认定原探测成功或未产生费用；原始异常与查证记录会保留。新探测需另行确认预算。</p><label>处理原因<textarea aria-label="历史探测处理原因" value={closeReason} onChange={e => setCloseReason(e.target.value)} /></label><label><input type="checkbox" checked={closeAcknowledged} onChange={e => setCloseAcknowledged(e.target.checked)} />确认原执行结果及用量仍未知，保留历史后结束此记录</label><button disabled={busy || !closeAcknowledged || closeReason.trim().length < 5 || !canSubmit} title={canSubmit ? undefined : submitHint} onClick={() => void action(async () => { setProbe(await apiPost<Job>(`/planning/probes/${probe.id}/close`, { reason: closeReason.trim(), acknowledge_unknown: true })); setCloseAcknowledged(false); setCloseReason(""); const next = await apiGet<Job | null>(`/planning/active-probe?target_id=${encodeURIComponent(target)}&resource_id=${encodeURIComponent(resource)}&resource_kind=${resourceKind}`); setProbe(next); })}>结束历史记录</button></details>}
       <dialog ref={probeDialog} className="probe-budget-dialog" aria-labelledby="probe-budget-heading" onCancel={() => setProbeReview(false)}>
         <h3 id="probe-budget-heading">确认吞吐探测</h3><p>这会额外调用模型，不会启动测评任务。</p><dl><dt>并发档位</dt><dd>{levels}</dd><dt>最多模型请求</dt><dd>{requestBudget} 次（含非流式回退）</dd><dt>每次最大输出</dt><dd>{maxTokens} tokens</dd><dt>最多总输出</dt><dd>{requestBudget * maxTokens} tokens</dd></dl><p className="notice">可能产生模型调用费用。原任务状态未查清时不能重复启动。</p>
-        <div className="inline"><button disabled={busy} onClick={() => setProbeReview(false)}>返回修改</button><button className="primary" disabled={busy || probeBlocked || probeLookup || probeLookupFailed} onClick={() => void action(async () => {
+        <div className="inline"><button disabled={busy} onClick={() => setProbeReview(false)}>返回修改</button><button className="primary" disabled={busy || probeBlocked || probeLookup || probeLookupFailed || !canSubmit} title={canSubmit ? undefined : submitHint} onClick={() => void action(async () => {
           const body = { target_id: target, resource_id: resource, resource_kind: resourceKind, concurrency: probeLevels, prompt_tokens: promptTokens, max_tokens: maxTokens }; const serialized = JSON.stringify(body);
           if (probeIntent.current?.body !== serialized || (probe && ["completed", "failed", "cancelled"].includes(probe.state))) probeIntent.current = { body: serialized, key: crypto.randomUUID() };
           try { setProbe(await apiPost<Job>("/planning/probes", body, probeIntent.current.key)); setProbeReview(false); }
@@ -843,7 +849,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
         })}>启动探测</button></div>
       </dialog>
       <details className="probe-import"><summary>导入已有吞吐曲线</summary><div className="probe-import-content"><label>曲线 JSON<textarea aria-label="曲线 JSON" rows={5} placeholder="在此粘贴吞吐曲线 JSON" spellCheck={false} value={curveText} onChange={e => setCurveText(e.target.value)} /></label>
-      <button disabled={busy || !target || !resource || !curveText} onClick={() => void action(async () => { const saved = await apiPost<{ id: string }>("/planning/throughput-profiles", { target_id: target, resource_id: resource, resource_kind: resourceKind, curve: JSON.parse(curveText) }); await refresh(); setCurve(saved.id); })}>导入吞吐曲线</button></div></details>
+      <button disabled={busy || !target || !resource || !curveText || !canSubmit} title={canSubmit ? undefined : submitHint} onClick={() => void action(async () => { const saved = await apiPost<{ id: string }>("/planning/throughput-profiles", { target_id: target, resource_id: resource, resource_kind: resourceKind, curve: JSON.parse(curveText) }); await refresh(); setCurve(saved.id); })}>导入吞吐曲线</button></div></details>
     </div></details>
     <label>吞吐来源<select aria-label="吞吐来源" value={curve} onChange={e => setCurve(e.target.value)}><option value="">请选择或探测</option>{options.curves.filter(c => c.target_id === target && c.resource_id === resource && c.resource_kind === resourceKind).map(c => <option key={c.id} value={c.id}>{new Date(c.measured_at).toLocaleString()} / {c.id.slice(0, 8)}</option>)}</select></label>
     </section><aside className="card stack planning-summary" aria-label="任务摘要">
@@ -864,8 +870,8 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     </dl>
     <div className="planning-duration" role="status"><span>预计总耗时</span><div className="estimate-status-line"><strong>{job?.state === "pending" ? "估算排队中" : estimating || job?.state === "running" ? "正在估算…" : report ? duration(report.estimate.total_duration_sec) : "暂无可靠估算"}</strong>{(estimating || (job && ["pending", "running"].includes(job.state))) && <ElapsedTime label="估算已耗时" />}</div><small>{report ? "不含排队及报告分析耗时" : !curve ? "未提供吞吐曲线；可直接按当前配置发起测评" : "按当前参数估算"}</small></div>
     {job?.state === "failed" && <p role="alert">当前参数估算失败：{job.result?.reason || "请重试"}</p>}
-    <div className="estimate-actions"><button disabled={busy || estimating || !ready || !curve || (job != null && ["pending", "running"].includes(job.state))} onClick={() => void action(async () => { const revision = generation.current; setEstimating(true); setJob(null); try { const next = await apiPost<Job>("/planning/plans", { ...payload, recommend: false }); if (revision === generation.current) { setStaleEstimate(false); setJob(next); } } finally { setEstimating(false); } })}>重新估算</button>
-    <button className={adviceActive ? "advice-in-progress" : undefined} disabled={busy || !ready || !curve || adviceActive} onClick={() => void action(async () => { const revision = generation.current; const next = await apiPost<Job>("/planning/plans", { ...payload, recommend: true }); if (revision === generation.current) setAdviceJob(next); })}>
+    <div className="estimate-actions"><button title={submitHint} disabled={busy || estimating || !ready || !curve || !canSubmit || (job != null && ["pending", "running"].includes(job.state))} onClick={() => void action(async () => { const revision = generation.current; setEstimating(true); setJob(null); try { const next = await apiPost<Job>("/planning/plans", { ...payload, recommend: false }); if (revision === generation.current) { setStaleEstimate(false); setJob(next); } } finally { setEstimating(false); } })}>重新估算</button>
+    <button className={adviceActive ? "advice-in-progress" : undefined} title={submitHint} disabled={busy || !ready || !curve || adviceActive || !canSubmit} onClick={() => void action(async () => { const revision = generation.current; const next = await apiPost<Job>("/planning/plans", { ...payload, recommend: true }); if (revision === generation.current) setAdviceJob(next); })}>
       {adviceQueued && <Clock3 size={16} aria-hidden="true" />}
       {adviceRunning && <LoaderCircle size={16} aria-hidden="true" />}
       <span aria-live="polite">{adviceQueued ? "优化建议排队中" : adviceRunning ? "正在生成建议" : "获取优化建议"}</span>
@@ -889,7 +895,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
         <p>测评按所选数据集和样本范围执行。本次测评及其智能分析不受平台预算金额和范围限制，标准参数校验、资源预检和任务超时仍然生效。</p>
       </details>
     </div>
-    <button className="primary" disabled={busy || !ready || !preflight?.result?.execution_ready} onClick={() => void action(async () => {
+    <button className="primary" disabled={busy || !ready || !preflight?.result?.execution_ready || !canSubmit} title={submitHint} onClick={() => void action(async () => {
       const submission = { target_id: target, resource_id: resource, resource_kind: resourceKind, resource_ids: resourceIds, tasks: payload.tasks, dataset_concurrency: parallel, ignore_budget: true };
       const body = JSON.stringify(submission);
       if (pending.current?.body !== body) pending.current = { body, key: crypto.randomUUID() };
