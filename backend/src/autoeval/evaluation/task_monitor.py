@@ -6,11 +6,12 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Request
-from sqlalchemy import ForeignKey, String, UniqueConstraint, select
+from sqlalchemy import ForeignKey, String, UniqueConstraint, func, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
+from autoeval.evaluation.repetitions import record_key, repetition_fields, section_key
 from autoeval.infrastructure.models import Base, EvaluationRun, Record
 from autoeval.reporting.models import UnifiedArtifact
 
@@ -406,7 +407,7 @@ async def latest(run_id: uuid.UUID, request: Request):
 
             frozen = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
             tasks = frozen.canonical_body.get("inputs", {}).get("tasks", []) if frozen else []
-            expected = {(t["dataset"], s["sample_id"]) for t in tasks for s in t["samples"]}
+            expected = {(section_key(t), s["sample_id"]) for t in tasks for s in t["samples"]}
             if expected:
                 attempts = list(
                     await session.scalars(
@@ -416,7 +417,7 @@ async def latest(run_id: uuid.UUID, request: Request):
                         )
                     )
                 )
-                done = {(a.dataset_key, a.sample_id) for a in attempts} & expected
+                done = {(record_key(a), a.sample_id) for a in attempts} & expected
                 projection = {
                     "collection_status": "archived_cases",
                     "source": "archived_case_executions",
@@ -439,6 +440,7 @@ async def latest(run_id: uuid.UUID, request: Request):
             {
                 **freshness(row.latest),
                 "dataset": row.identity.get("dataset"),
+                **repetition_fields(row.identity),
                 "attempt": row.attempt,
             }
             for row in dataset_bindings
@@ -485,7 +487,7 @@ async def snapshots(
             raise HTTPException(404, "Run not found")
         rows = (
             await session.execute(
-                select(MonitorSnapshot, MonitorBinding.identity["dataset"].astext)
+                select(MonitorSnapshot, MonitorBinding.identity)
                 .join(MonitorBinding)
                 .where(MonitorBinding.run_id == run_id)
                 .order_by(MonitorSnapshot.created_at, MonitorSnapshot.id)
@@ -498,11 +500,12 @@ async def snapshots(
         {
             "id": str(row.id),
             "kind": row.kind,
-            "dataset": dataset,
+            "dataset": identity.get("dataset"),
+            **repetition_fields(identity),
             "sha256": row.sha256,
             "created_at": row.created_at.isoformat(),
         }
-        for row, dataset in page
+        for row, identity in page
     ]
     if include_summary:
         slots = asyncio.Semaphore(4)
@@ -556,6 +559,7 @@ async def archived_log(
     run_id: uuid.UUID,
     request: Request,
     dataset_key: str | None = None,
+    repeat_index: int = 1,
     round_number: int | None = None,
     shard_id: uuid.UUID | None = None,
 ):
@@ -588,6 +592,7 @@ async def archived_log(
                 select(DatasetExecution).where(
                     DatasetExecution.run_id == run_id,
                     DatasetExecution.payload["dataset"].astext == dataset_key,
+                    func.coalesce(DatasetExecution.payload["repeat_index"].as_integer(), 1) == repeat_index,
                 )
             )
             if not child:

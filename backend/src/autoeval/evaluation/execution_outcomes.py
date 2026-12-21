@@ -4,6 +4,7 @@ from collections import defaultdict
 
 from sqlalchemy import select
 
+from autoeval.evaluation.repetitions import record_key, section_key
 from autoeval.evaluation.resume_evidence import terminal_attempt_group
 from autoeval.reporting.models import CaseExecutionRecord
 from autoeval.reporting.result_identity import deepswe_apply_failed
@@ -62,14 +63,14 @@ def execution_projection(
     groups = defaultdict(list)
     for row in records:
         key = (row.tool_metadata or {}).get("execution_collection_key")
-        groups[row.dataset_key, key, row.sample_id].append(row)
+        groups[record_key(row), key, row.sample_id].append(row)
 
-    reused = {(row["dataset_key"], row["sample_id"]) for row in reusable}
+    reused = {(section_key(row), row["sample_id"]) for row in reusable}
     datasets = {}
     round_total = round_errors = 0
     round_failed = False
     for task in tasks:
-        dataset = task["dataset"]
+        dataset = section_key(task)
         expected = {row["sample_id"] for row in task["samples"]}
         prior = (previous or {}).get("datasets", {}).get(dataset)
         blocked = set(prior["blocked"]) if prior else set(expected)
@@ -77,7 +78,7 @@ def execution_projection(
         blocked.difference_update(sample for name, sample in reused if name == dataset)
         reason = prior.get("diagnostic") if prior else None
         for child in children:
-            if child.payload["dataset"] != dataset:
+            if section_key(child.payload) != dataset:
                 continue
             key = f"round-shard:{child.id}" if round_number > 1 else None
             summary = child.summary or {}

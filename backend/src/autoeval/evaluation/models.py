@@ -54,6 +54,7 @@ class ResultArchiveRevision(Record, Base):
     __tablename__ = "result_archive_revision"
     run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("evaluation_run.id"))
     dataset_key: Mapped[str] = mapped_column(String(128))
+    repeat_index: Mapped[int] = mapped_column(server_default="1")
     parent_collection_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("unified_result_collection.id")
     )
@@ -61,7 +62,10 @@ class ResultArchiveRevision(Record, Base):
     sha256: Mapped[str] = mapped_column(String(64))
     provenance: Mapped[dict] = mapped_column(JSONB)
     summary: Mapped[dict] = mapped_column(JSONB)
-    __table_args__ = (UniqueConstraint("run_id", "dataset_key", "sha256"),)
+    __table_args__ = (
+        UniqueConstraint("run_id", "dataset_key", "repeat_index", "sha256"),
+        CheckConstraint("repeat_index BETWEEN 1 AND 10", name="ck_revision_repeat_index"),
+    )
 
 
 class DatasetExecution(Record, Base):

@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from autoeval.catalog.dataset_identity import report_dataset
 from autoeval.evaluation.models import EvaluationReport
+from autoeval.evaluation.repetitions import repetition_fields
 from autoeval.identity.guards import Principal, require_admin
 from autoeval.infrastructure.audit import AuditEvent
 from autoeval.infrastructure.models import RunSnapshot
@@ -38,10 +39,13 @@ class EntryInput(BaseModel):
     source_version: str = Field(min_length=1, max_length=128)
     source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     report_id: uuid.UUID | None = None
+    repeat_index: int | None = Field(default=None, ge=1, le=10, strict=True)
     notes: str = Field(default="", max_length=2000)
 
     @model_validator(mode="after")
     def coherent(self):
+        if self.repeat_index is not None and self.source_type != "report":
+            raise ValueError("Only report entries have a repeat index")
         if self.unit == "%" and self.value > 100:
             raise ValueError("Percentage must be between zero and one hundred")
         if (self.source_type == "report") != (self.report_id is not None):
@@ -136,6 +140,7 @@ class PublishedEvidenceCache:
                             "datasets": [
                                 {
                                     "context": dataset["context"],
+                                    **repetition_fields(dataset),
                                     "validity": dataset["validity"],
                                     "summary": {"accuracy": dataset["summary"].get("accuracy")},
                                 }
@@ -182,13 +187,16 @@ async def validate_report(request, session, entry, *, evidence_cache=None):
         raise HTTPException(409, "Report is incomplete or original evidence is unavailable")
     if body.get("schema_version") == "task-report.v2":
         sections = [d for d in body["datasets"] if report_dataset(d["context"]) == entry.dataset]
+        sections = [d for d in sections if d.get("repeat_index") == entry.repeat_index]
         if len(sections) != 1 or sections[0]["validity"] != "complete":
             raise HTTPException(409, "Dataset report is incomplete or ambiguous")
         frozen = sections[0]["context"]
         score = sections[0]["summary"].get("accuracy")
         source_key += ":" + entry.dataset
+        if entry.repeat_index is not None:
+            source_key += f":{entry.repeat_index}"
     else:
-        if report.validity != "complete":
+        if report.validity != "complete" or entry.repeat_index is not None:
             raise HTTPException(409, "Report is incomplete")
         score = report.summary.get("accuracy")
     expected_conditions = {
@@ -261,6 +269,8 @@ async def create(body: EntryInput, request: Request, principal: Principal = ADMI
             {"key": "leaderboard:" + body.source_key},
         )
         payload = body.model_dump(mode="json")
+        if body.repeat_index is None:
+            payload.pop("repeat_index", None)
         existing = await session.scalar(
             select(LeaderboardRecord).where(LeaderboardRecord.source_key == body.source_key)
         )

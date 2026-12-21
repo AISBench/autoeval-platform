@@ -13,7 +13,7 @@ import stat
 import uuid
 from pathlib import Path, PurePosixPath
 
-from autoeval.planning import output_mount
+from autoeval.planning import container_accounts, output_mount
 from autoeval.planning.debug_storage import ROOT as ARTIFACT_ROOT
 from autoeval.planning.debug_storage import storage_preflight, verify_store
 from autoeval.resources import ResourceBinding
@@ -26,6 +26,53 @@ from autoeval_runtime.planning_runtime import blocking_detail, validate_spec
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = PACKAGE_ROOT.parent / "autoeval_runtime" / "planning_runtime.py"
+CASE_ARCHIVE_CHECK = """
+import hashlib, json, posixpath, sys, tarfile
+
+path, tag, expected = sys.argv[1:]
+with tarfile.open(path, "r:") as archive:
+    def member(name):
+        item = archive.getmember(name)
+        # docker save deduplicates identical layers using relative links.
+        # Resolve only archive members, never extract to the filesystem.
+        if item.issym() or item.islnk():
+            base = posixpath.dirname(item.name) if item.issym() else ""
+            target = posixpath.normpath(posixpath.join(base, item.linkname))
+            if target.startswith(("/", "../")):
+                raise ValueError("Invalid image member link")
+            item = archive.getmember(target)
+        if not item.isfile() or not item.size:
+            raise ValueError("Missing image member")
+        return archive.extractfile(item)
+
+    manifest = json.load(member("manifest.json"))
+    [image] = [row for row in manifest if tag in (row.get("RepoTags") or [])]
+    config = member(image["Config"]).read()
+    if "sha256:" + hashlib.sha256(config).hexdigest() != expected:
+        raise ValueError("Wrong case image")
+    layers = json.loads(config)["rootfs"]["diff_ids"]
+    if not layers or len(layers) != len(image["Layers"]):
+        raise ValueError("Incomplete case image")
+    for name, digest in zip(image["Layers"], layers):
+        with member(name) as stream:
+            checksum = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                checksum.update(chunk)
+            if "sha256:" + checksum.hexdigest() != digest:
+                raise ValueError("Wrong layer digest")
+"""
+
+AISBENCH_TMP_CHECK = """
+import os
+import tempfile
+
+os.chdir('/benchmark')
+with tempfile.NamedTemporaryFile(dir='tmp', suffix='_params.py') as f:
+    f.write(b'check')
+    f.seek(0)
+    if f.read() != b'check':
+        raise OSError('readback failed')
+"""
 
 # Harbor/Pier 作业的运行中观测脚本：按 result.json 统计完成数，并给出逐 case 状态
 HARBOR_PROGRESS_SCRIPT = """import json, os, sys
@@ -110,6 +157,7 @@ def runtime_files():
         .with_name("planning_engine.py")
         .read_text(encoding="utf-8")
         .replace("from autoeval.catalog.standard_inputs import", "from planning_contract import")
+        .replace("from autoeval.evaluation.repetitions import", "from repetitions import")
     )
     return {
         "planning_runtime.py": RUNTIME.read_bytes(),
@@ -120,6 +168,7 @@ def runtime_files():
             RUNTIME.parents[2] / "tool-locks" / "planner-package.json"
         ).read_bytes(),
         "planning_calculation.py": engine.encode(),
+        "repetitions.py": (PACKAGE_ROOT / "evaluation" / "repetitions.py").read_bytes(),
         "planning_contract.py": contract.encode(),
         "native_predictions.py": RUNTIME.with_name("native_predictions.py").read_bytes(),
         "aisbench_native.py": RUNTIME.with_name("aisbench_native.py").read_bytes(),
@@ -214,7 +263,10 @@ class PlanningRemoteContainer(ArtifactExecutor):
                     *arguments[index:],
                 ]
             if arguments[-1] == "preflight" and payload and any(
-                t.get("accuracy_mounts") or t.get("harbor_revision") or t.get("compilation", {}).get("config", {}).get("subcommand") in {"agentx", "llm_perf"}
+                t.get("accuracy_mounts")
+                or t.get("harbor_revision")
+                or t.get("dataset") in {"GPQA", "MMMU-Pro"}
+                or t.get("compilation", {}).get("config", {}).get("subcommand") in {"agentx", "llm_perf"}
                 for t in (json.loads(payload) or [])
             ):
                 return self.control.command(client, ["docker", *arguments], payload, timeout=300)
@@ -702,6 +754,29 @@ else:
             raise NodeEnvironmentUnavailable("Task container ownership mismatch")
         return row
 
+    def _account_mounts(self, client, identity, readonly_mounts):
+        # A registered account database (or /etc mount) takes precedence.
+        targets = [
+            f"/etc/{db}" for db in ("passwd", "group")
+            if not any(PurePosixPath(f"/etc/{db}").is_relative_to(target)
+                       for _, target in readonly_mounts)
+        ]
+        if not targets:
+            return []
+        script = Path(container_accounts.__file__).read_text(encoding="utf-8")
+        try:
+            accounts = self.control.command(
+                client, ["/usr/bin/python3", "-I", "-c", script, output_mount.ROOT,
+                         self.image_id, identity], timeout=45,
+            ).decode().strip()
+        except RuntimeError as exc:
+            raise NodeEnvironmentUnavailable("执行容器无法准备 UID/GID 映射，请检查 SSH 节点的 /usr/bin/python3 和 Docker 权限") from exc
+        args = []
+        for target in targets:
+            source = f"{accounts}/{PurePosixPath(target).name}"
+            args.extend(["--mount", f"type=bind,src={source},dst={target},readonly"])
+        return args
+
     def _ensure(self):
         with self.control.connect() as client:
             row = self._find(client)
@@ -724,6 +799,10 @@ else:
                     "--dns", "223.5.5.5", "--dns", "114.114.114.114",
                     "--add-host", "api.deepseek.com:36.150.72.122",
                 ]
+                readonly_mounts = [
+                    readonly_mount_paths(mount) for mount in self.template.get("readonly_mounts", [])
+                ]
+                environment = self.template.get("environment", {})
                 if self.host_output_path:
                     path = self.host_output_path
                     try:
@@ -756,10 +835,20 @@ else:
                         if re.fullmatch(r"[\w.-]{1,32}", username or ""):
                             # 镜像内通常没有该 uid 的 passwd 记录，getpass/torch 依赖 USER
                             argv += ["--env", f"USER={username}", "--env", f"LOGNAME={username}"]
-                for mount in self.template.get("readonly_mounts", []):
-                    source, target = readonly_mount_paths(mount)
+                    if self.template["family"] == "aisbench":
+                        argv += self._account_mounts(client, identity, readonly_mounts)
+                        # AISBench writes task configs relative to /benchmark, owned by root.
+                        # Give only this container's execution account a private scratch mount.
+                        uid, gid = uid_gid
+                        argv += [
+                            "--tmpfs",
+                            f"/benchmark/tmp:rw,nosuid,nodev,noexec,mode=0700,uid={uid},gid={gid}",
+                        ]
+                        # BFCL creates result/ and score/ while AISBench imports its tasks.
+                        environment = {"BFCL_PROJECT_ROOT": "/tmp/autoeval-bfcl", **environment}
+                for source, target in readonly_mounts:
                     argv += ["--mount", f"type=bind,src={source},dst={target},readonly"]
-                for key, value in self.template.get("environment", {}).items():
+                for key, value in environment.items():
                     argv += ["--env", key + "=" + value]
                 if self.template["family"] in {"harbor", "pier"}:
                     argv += ["--env", "DOCKER_HOST=unix:///tmp/autoeval-docker.sock"]
@@ -842,6 +931,24 @@ else:
             self.container_id = row["Id"]
             self.expected_container_id = row["Id"]
             if self.host_output_path:
+                if self.template["family"] == "aisbench":
+                    try:
+                        self.control.command(client, [
+                            "docker", "exec", row["Id"], "python3", "-I", "-S", "-c",
+                            "import grp, os, pwd; pwd.getpwuid(os.getuid()); grp.getgrgid(os.getgid())",
+                        ])
+                    except RuntimeError as exc:
+                        raise NodeEnvironmentUnavailable("执行容器无法解析运行账号的 UID/GID，请检查镜像内的 python3、passwd 和 group") from exc
+                    # Use the default container UID for both preflight and actual jobs.
+                    try:
+                        self.control.command(client, [
+                            "docker", "exec", row["Id"], "python3", "-I", "-S", "-c",
+                            AISBENCH_TMP_CHECK,
+                        ])
+                    except RuntimeError as exc:
+                        raise NodeEnvironmentUnavailable(
+                            "AISBench 执行账号无法读写临时目录 /benchmark/tmp"
+                        ) from exc
                 script = ("import os, sys, tempfile; "
                           "f = tempfile.TemporaryFile(dir=sys.argv[1]); "
                           "f.write(b'output'); f.flush(); os.fsync(f.fileno()); "
@@ -881,7 +988,41 @@ raise SystemExit(1)
                 )
             except (OSError, RuntimeError) as exc:
                 raise HarborDaemonUnavailable(container_id) from exc
+            if image := self.template.get("case_image"):
+                await asyncio.to_thread(self._prepare_case_image, container_id, image)
         return container_id
+
+    def _prepare_case_image(self, container_id, image):
+        # Always address this job's private daemon, including during preflight.
+        docker = ["docker", "exec", container_id, "docker", "--host", "unix:///tmp/autoeval-docker.sock"]
+        inspect = [*docker, "image", "inspect", "--format", "{{.Id}}", image["tag"]]
+        expected = image["image_id"].encode()
+        with self.control.connect() as client:
+            if self.output_probe:
+                # Avoid unpacking multi-GB VFS layers twice within the preflight TTL.
+                try:
+                    self.control.command(
+                        client, ["docker", "exec", container_id, "python3", "-I", "-c",
+                                 CASE_ARCHIVE_CHECK, image["archive"], image["tag"], image["image_id"]],
+                        timeout=120,
+                    )
+                except (RuntimeError, OSError) as exc:
+                    raise NodeEnvironmentUnavailable("harbor_case_archive_invalid") from exc
+                return
+            try:
+                if self.control.command(client, inspect).strip() == expected:
+                    return
+            except RuntimeError:
+                pass  # A fresh daemon does not contain the tag yet.
+            try:
+                self.control.command(
+                    client, [*docker, "load", "--input", image["archive"]], timeout=1200
+                )
+                if self.control.command(client, inspect).strip() == expected:
+                    return
+            except (RuntimeError, OSError) as exc:
+                raise NodeEnvironmentUnavailable("harbor_private_daemon_image_import_failed") from exc
+            raise NodeEnvironmentUnavailable("harbor_private_daemon_image_import_failed")
 
     async def preflight(self, tasks=None):
         if tasks and (runtime := self.template.get("shared_image")):
@@ -1188,6 +1329,17 @@ def execution_template(settings, resource_id, task):
             )
         if entry.get("offline_case_images") is True:
             template["offline_case_images"] = True
+            images = entry.get("case_image_archives", {})
+            if images:
+                case = images.get(task.get("dataset"))
+                if (
+                    not isinstance(case, dict)
+                    or not re.fullmatch(r"[a-z0-9][a-z0-9./_:-]+", case.get("tag", ""))
+                    or not re.fullmatch(r"sha256:[a-f0-9]{64}", case.get("image_id", ""))
+                    or case.get("archive") not in targets
+                ):
+                    raise ValueError("Invalid offline case image or missing read-only archive")
+                template["case_image"] = {k: case[k] for k in ("archive", "tag", "image_id")}
     return template
 
 
@@ -1198,6 +1350,36 @@ def template_revision_matches(task, template):
         task.get("tool", {}).get("revision"),
         frozen.get("revision"),
     }
+
+
+def _dataset_mount_priority(task, template):
+    """Rank container paths, leaving file contents and readability to preflight."""
+    if template.get("shared_image"):
+        # shared_execution_entry already checked this dataset's registered mounts.
+        return 2
+    compilation = task["compilation"]
+    family = template["family"]
+    if family == "aisbench":
+        directory = compilation.get("runtime_config", {}).get("datasets_dir")
+    elif family == "harbor":
+        directory = compilation["config"].get("params", {}).get("path")
+    else:
+        return 0
+    if not directory:
+        return 0
+    root = PurePosixPath(directory)
+    # Legacy AISBench bindings often declare the common datasets_dir, while the
+    # actual mount is just one dataset subdirectory (or the file inside it).
+    folder = {"GPQA": "gpqa", "MMMU-Pro": "mmmu_pro"}.get(task.get("dataset"))
+    expected = root / folder if folder and root.name != folder else root
+    priority = 0
+    for mount in template["readonly_mounts"]:
+        target = PurePosixPath(readonly_mount_paths(mount)[1])
+        if target.is_relative_to(expected):
+            return 2
+        if expected.is_relative_to(target):
+            priority = 1
+    return priority
 
 
 async def current_template_matches(session, settings, task):
@@ -1222,18 +1404,20 @@ def select_execution_template(settings, candidates, supported, task):
         for candidate in candidates
         if supported is None or str(candidate) in supported
     ]
-    fallback = None
-    # A drifted fallback on an earlier candidate must never outrank an exact template
-    # registered later, so exact matches are resolved across all candidates first.
+    best = None
+    best_rank = None
+    # Revision takes precedence. Keep candidate order only for equivalent bindings.
     for resource_id in eligible:
         template = execution_template(settings, resource_id, task)
         if template is None:
             continue
-        if template_revision_matches(task, template):
-            return resource_id, template
-        if fallback is None:
-            fallback = (resource_id, template)
-    return fallback
+        rank = (template_revision_matches(task, template), _dataset_mount_priority(task, template))
+        if best_rank is None or rank > best_rank:
+            best = (resource_id, template)
+            best_rank = rank
+            if rank == (True, 2):
+                break
+    return best
 
 
 async def isolated_transport(session, settings, resource_id, owner, template, *, container_id=None):
