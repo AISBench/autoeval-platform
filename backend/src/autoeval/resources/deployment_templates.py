@@ -17,8 +17,8 @@ SCENARIO_BY_FAMILY = {"aisbench": "llm_accuracy", "harbor": "harbor_agent"}
 # 场景 Runtime 镜像内的 AISBench 源码根与数据目录约定（两个线镜像实测均为 /benchmark）
 IN_IMAGE_TOOL_ROOT = "/benchmark"
 AISBENCH_DATASETS_TARGET = "/benchmark/ais_bench/datasets"
-# Harbor 场景在网络上的预算：预检要求该值大于节点已占用的 Docker 网络数
-HARBOR_NETWORK_CAPACITY = "16"
+# Harbor/Pier 网络预算由运行时预检从 Docker 默认地址池自动计算，可由
+# AE_HARBOR_NETWORK_CAPACITY 显式覆盖（兼容旧手工模板）。
 # 宿主机辅助资产在运行容器内的挂载点（Harbor 从此目录按 agent 名挑选离线包）
 HOST_ASSET_TARGETS = {"mini-swe-agent": "/opt/autoeval/agent-deps"}
 # Harbor 场景镜像内运行 AISBench/Harbor 的解释器（场景描述符声明，与节点无关）
@@ -111,11 +111,6 @@ def template_from_selection(
             # BFCL 在 import 时会在项目根下建 result/score；容器以节点用户运行时
             # 不能写 site-packages，统一落到可写目录
             "BFCL_PROJECT_ROOT": BFCL_PROJECT_ROOT,
-            **(
-                {"AE_HARBOR_NETWORK_CAPACITY": HARBOR_NETWORK_CAPACITY}
-                if family == "harbor"
-                else {}
-            ),
         },
         # Harbor 场景使用节点 Docker socket（可受信外层 Runner）；Case 容器不挂该 socket
         **({"host_docker_socket": True} if family == "harbor" else {}),

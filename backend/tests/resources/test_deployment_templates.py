@@ -44,7 +44,6 @@ def test_template_uses_inventory_image_and_asset_mount():
     assert template["revision"] == "c" * 40
     assert template["environment"] == {
         "BFCL_PROJECT_ROOT": "/tmp/autoeval-bfcl",
-        "AE_HARBOR_NETWORK_CAPACITY": "16",
     }
     assert template["host_docker_socket"] is True
     assert template["python_executable"] == "/opt/venvs/harbor/bin/python"
