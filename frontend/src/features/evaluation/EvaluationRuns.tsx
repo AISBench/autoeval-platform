@@ -49,6 +49,8 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
   const { can } = usePermissions();
   const canSubmit = can("action.evaluation.submit");
   const submitHint = canSubmit ? undefined : deniedHint("action.evaluation.submit");
+  const canReports = can("page.reports");
+  const reportsHint = canReports ? undefined : deniedHint("page.reports");
   const [caseFilter, setCaseFilter] = useState<{ dataset: string; state: string }>();
   const caseSection = useRef<HTMLElement>(null);
   function showCases(dataset: string, state = "") {
@@ -362,7 +364,7 @@ onRetry={canSubmit && detail.job_retry_enabled && terminal(detail.state) ? jobId
             {!!detail.datasets?.length && <section className="run-section" aria-label="数据集执行结果">
               <div className="spread"><h2>数据集执行结果</h2>
                 {detail.dataset_report && <ManagementDrawer title="数据集报告与证据">
-                  <button onClick={() => void apiGet(`/evaluation-tasks/${detail.id}/report`).then(setReportEvidence).catch(() => setMessage("报告证据读取或完整性校验失败"))}>读取归档报告</button>
+                  <button disabled={!canReports} title={reportsHint} onClick={() => void apiGet(`/evaluation-tasks/${detail.id}/report`).then(setReportEvidence).catch(() => setMessage("报告证据读取或完整性校验失败"))}>读取归档报告</button>
                   {reportEvidence != null && <pre className="snapshot">{JSON.stringify(reportEvidence, null, 2)}</pre>}
                 </ManagementDrawer>}
               </div>

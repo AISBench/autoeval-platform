@@ -88,6 +88,14 @@ def test_permission_for_request_maps_read_and_write():
     assert permission_for_request("GET", "/api/autoeval/v1/planning/runs/r1/report") == {
         "page.reports"
     }
+    # 任务页的两类归档报告入口与规划轮次同口径，只随报告页权限
+    for path in (
+        "/api/autoeval/v1/runs/r1/report",
+        "/api/autoeval/v1/evaluation-tasks/r1/report",
+        "/api/autoeval/v1/planning/runs/r1/report",
+    ):
+        assert permission_for_request("GET", path) == {"page.reports"}, path
+    assert permission_for_request("GET", "/api/autoeval/v1/runs/r1") == {"page.tasks"}
     assert permission_for_request("GET", "/api/autoeval/v1/planning/options") == {"page.console"}
     assert permission_for_request("POST", "/api/autoeval/v1/planning/probes") == {
         "action.evaluation.submit"
@@ -382,6 +390,16 @@ async def test_planning_run_reads_follow_task_and_report_permissions(isolated_da
             assert (await tasks.get(runs)).status_code == 200
             assert (await tasks.get(detail)).status_code != 403
             assert (await tasks.get(report)).status_code == 403
+            # 任务页另两个归档报告入口同口径：保留任务权限、撤销报告权限仍返回 403
+            task_report_detail = f"{prefix}/evaluation-tasks/{run_id}"
+            assert (await tasks.get(task_report_detail)).status_code != 403
+            for url in (
+                f"{prefix}/runs/{run_id}/report",
+                f"{prefix}/evaluation-tasks/{run_id}/report",
+            ):
+                denied = await tasks.get(url)
+                assert denied.status_code == 403, url
+                assert "报告管理" in denied.json()["error"]["message"], url
     finally:
         await _cleanup_user(sessions, console_only.id)
         await _cleanup_user(sessions, tasks_only.id)

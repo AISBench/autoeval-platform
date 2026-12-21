@@ -65,13 +65,13 @@ PERMISSION_SPECS: tuple[PermissionSpec, ...] = (
         group=PAGE_GROUP,
         api_label="GET /runs · /evaluation-tasks · /executor-files",
         default_granted=True,
-        description="查看任务列表、轮次、日志与执行证据。",
+        description="查看任务列表、轮次、日志与执行证据；归档报告正文随「报告管理」权限。",
     ),
     PermissionSpec(
         key="page.reports",
         label="报告管理",
         group=PAGE_GROUP,
-        api_label="GET /reports · /case-executions · /badcase-comparison · 报告分析",
+        api_label="GET /reports · /runs/{id}/report · /evaluation-tasks/{id}/report · 报告分析",
         default_granted=True,
         description="查看归档报告、样本执行历史、badcase 对比与报告分析。",
     ),
@@ -197,6 +197,13 @@ _ROUTE_RULES: tuple[RouteRule, ...] = (
     _rule(r"^/api/autoeval/v1/data-workbench/published", READ_METHODS, "page.leaderboard"),
     _rule(r"^/api/autoeval/v1/leaderboard", READ_METHODS, "page.leaderboard"),
     # 读操作：任务与执行证据（首页不直接读任务接口，最近任务卡片随本权限显示）
+    #   归档报告正文只随报告页权限，需先于下方通用的任务读规则匹配
+    _rule(
+        r"^/api/autoeval/v1/(?:runs|evaluation-tasks)/[^/]+/report",
+        READ_METHODS,
+        "page.reports",
+        exact=True,
+    ),
     _rule(r"^/api/autoeval/v1/runs", READ_METHODS, "page.tasks"),
     _rule(r"^/api/autoeval/v1/evaluation-tasks", READ_METHODS, "page.tasks"),
     _rule(r"^/api/autoeval/v1/executor-files", READ_METHODS, "page.tasks"),
