@@ -333,6 +333,31 @@ def test_dataset_component_matches_case_by_content_identity():
     assert result["receipt"]["cases_verified"] == 1
 
 
+def test_image_content_id_ignores_docker_default_empty_config_fields():
+    from autoeval.resources.deployment_execution import _image_content_id
+
+    base = {
+        "Architecture": "amd64",
+        "Os": "linux",
+        "Created": "2026-01-01T00:00:00Z",
+        "Config": {"Cmd": ["/bin/sh"], "Env": ["A=1"]},
+        "RootFS": {"Layers": ["sha256:" + "e" * 64]},
+    }
+    with_defaults = {
+        **base,
+        "Config": {
+            **base["Config"],
+            "Hostname": "",
+            "Domainname": "",
+            "AttachStdin": False,
+            "ExposedPorts": None,
+            "Labels": {},
+            "OnBuild": [],
+        },
+    }
+    assert _image_content_id(base) == _image_content_id(with_defaults)
+
+
 def test_runtime_component_reports_identity_drift():
     source = FakeSource()
     node = FakeNode(image=None)
