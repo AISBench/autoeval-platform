@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { apiGetOptions, apiPost } from "../../shared/api";
+import { deniedHint, usePermissions } from "../identity/permissions";
 
 type Resource = { id: string; binding_key: string; host: string; port: number; version: number };
 const outcomes: Record<string, string> = {
@@ -13,6 +14,8 @@ const outcomes: Record<string, string> = {
 };
 
 export function SSHServiceProbe({ targetId }: { targetId: string }) {
+  const { can } = usePermissions();
+  const canManageConfig = can("action.config.manage");
   const [resources, setResources] = useState<Resource[] | null>(null);
   const [selected, select] = useState("");
   const [busy, setBusy] = useState(false);
@@ -51,7 +54,7 @@ export function SSHServiceProbe({ targetId }: { targetId: string }) {
           <option value="">选择 SSH 主机</option>
           {resources.map(row => <option key={row.id} value={row.id}>{row.binding_key} · v{row.version} · {row.host}:{row.port}</option>)}
         </select>
-        <button type="button" disabled={busy || !selected} onClick={() => void probe()}>从该主机检测</button>
+        <button type="button" disabled={busy || !selected || !canManageConfig} title={canManageConfig ? undefined : deniedHint("action.config.manage")} onClick={() => void probe()}>从该主机检测</button>
       </div>}
     {message && <small role="status">{message}</small>}
   </div>;
