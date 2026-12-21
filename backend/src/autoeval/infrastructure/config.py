@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     temporal_namespace: str = "default"
     s3_endpoint: str = "http://127.0.0.1:9000"
     s3_bucket: str = "autoeval-evidence"
+    process_backfill_sha256: str | None = None
     s3_access_key: SecretStr = SecretStr("local-development")
     s3_secret_key: SecretStr = SecretStr("local-development-only")
     dependency_timeout_seconds: float = 3.0

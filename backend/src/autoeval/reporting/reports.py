@@ -33,6 +33,7 @@ from autoeval.identity.guards import (
 from autoeval.infrastructure.audit import record_audit
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.infrastructure.responses import Envelope, TotalPageEnvelope
+from autoeval.reporting.process_supplements import ProcessMetrics, with_backfill
 from autoeval.reporting.report_integrity import verified_report_body, verify_report_body_sync
 from autoeval.reporting.report_view import ACCURACY_DATASETS, report_data, report_task_type
 
@@ -41,30 +42,6 @@ router = APIRouter(prefix="/api/autoeval/v1/reports", tags=["reports"])
 # 审核与撤销是治理操作：仅管理员可执行（矩阵约定），普通用户对报告只读
 ADMIN_GUARD = Depends(require_admin)
 USER_GUARD = Depends(require_user)
-
-
-class ProcessMetric(BaseModel, extra="allow"):
-    value: int | float | None
-    unit: str
-    numerator: int | float | None
-    denominator: int
-    observed: int
-    expected: int
-    source: str
-    missing_reason: str | None
-
-
-class TokenScope(BaseModel):
-    metrics: dict[str, ProcessMetric]
-    case_token_distribution: dict[str, ProcessMetric]
-
-
-class ProcessMetrics(BaseModel):
-    version: int
-    agent: bool
-    metrics: dict[str, ProcessMetric]
-    selected: TokenScope
-    cumulative: TokenScope
 
 
 class DatasetReport(BaseModel, extra="allow"):
@@ -343,6 +320,9 @@ async def _detail(report_id, request, *, cases=False):
                 )
                 if status != "verified" or not body:
                     raise HTTPException(409, "Report evidence unavailable")
+                body = await asyncio.to_thread(
+                    with_backfill, request.app.state.settings, row[0], body
+                )
                 return body.get("datasets", [])
             baselines = (await session.scalars(select(BenchmarkBaseline))).all()
 
@@ -365,6 +345,10 @@ async def _detail(report_id, request, *, cases=False):
                 evidence_status=status,
             )
 
+            if status == "verified":
+                body = await asyncio.to_thread(
+                    with_backfill, request.app.state.settings, row[0], body
+                )
             if body and any(d.get("process_metrics") for d in body.get("datasets", [])):
                 versions = await session.execute(
                     select(EvaluationReport.id, EvaluationReport.version)
@@ -372,7 +356,16 @@ async def _detail(report_id, request, *, cases=False):
                     .order_by(EvaluationReport.version.desc())
                 )
                 data["versions"] = [{"id": str(key), "version": v} for key, v in versions]
-            attach_datasets(data, body, baselines)
+            if body and body.get("supplemental"):
+                data["dataset_results"] = [
+                    {
+                        **{k: v for k, v in d.items() if k != "process_archives"},
+                        "baseline_comparison": data["baseline_comparison"],
+                    }
+                    for d in body["datasets"]
+                ]
+            else:
+                attach_datasets(data, body, baselines)
 
     except SQLAlchemyError as exc:
         raise HTTPException(503, "Report database unavailable") from exc
@@ -648,13 +641,13 @@ async def process_cases(
                 read_manifest, request.app.state.settings, SimpleNamespace(**ref)
             )
             records.extend(chunk["cases"])
+        rows = case_page(records, scope, dimension, order, lower, upper)
     except (BotoCoreError, ClientError, ValueError, KeyError, TypeError) as exc:
         raise HTTPException(503, "Process evidence unavailable") from exc
-    rows = case_page(records, scope, dimension, order, lower, upper)
     page = rows[offset : offset + limit]
-    scores = section.get("_case_scores", {})
-    for item in page:
-        item["score"] = scores.get(item["sample_id"])
+    if "_case_scores" in section:
+        for item in page:
+            item["score"] = section["_case_scores"].get(item["sample_id"])
     return {
         "data": {"items": page, "total": len(rows)},
         "request_id": request.state.request_id,

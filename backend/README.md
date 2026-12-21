@@ -14,6 +14,7 @@ FastAPI 提供接口，Temporal 执行工作流与活动，PostgreSQL 保存业�
 | --- | --- |
 | `AE_DATABASE_URL` | 业务 PostgreSQL 连接 |
 | `AE_TEMPORAL_ADDRESS` / `AE_TEMPORAL_NAMESPACE` | 工作流服务与命名空间 |
+| `AE_PROCESS_BACKFILL_SHA256` | 本地开发或测试 API 可选的[历史报告过程指标补充索引](../docs/reporting/process-backfill.md)，默认关闭 |
 | `AE_S3_ENDPOINT` / `AE_S3_BUCKET` | 持久化证据端点与桶 |
 | `AE_S3_ACCESS_KEY` / `AE_S3_SECRET_KEY` | 对象存储凭据 |
 | `AE_PLANNING_CONTAINER_CONFIG` | 客户 SSH 执行资源到固定容器、镜像及可选共享 runtime_root 的保护映射 |
