@@ -222,8 +222,6 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const { can } = usePermissions();
   const canSubmit = can("action.evaluation.submit");
   const submitHint = deniedHint("action.evaluation.submit");
-  const canManageConfig = can("action.config.manage");
-  const configHint = deniedHint("action.config.manage");
   const targets = useOptions<Target>("/target-bindings");
   const ssh = useOptions<Resource>("/ssh-resources?nodes=true");
   const retryResources = useRef(ssh.retry);
@@ -637,8 +635,8 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     <div className="console-section-heading planning-dataset-heading">
       <h2 className="console-step-title">2. 数据集与样本范围</h2>
       <div className="inline" role="group" aria-label="数据集配置操作">
-        <button type="button" className="primary configure-all" disabled={!target || !resource || configuring || checking || !canManageConfig}
-          title={canManageConfig ? (enabled.length ? "按最新标准更新所有已勾选的数据集，保留可用的样本范围" : "勾选四个数据集并应用最新标准") : configHint}
+        <button type="button" className="primary configure-all" disabled={!target || !resource || configuring || checking || !canSubmit}
+          title={canSubmit ? (enabled.length ? "按最新标准更新所有已勾选的数据集，保留可用的样本范围" : "勾选四个数据集并应用最新标准") : submitHint}
           onClick={configureDatasets}>
           {configuring ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />}
           {configuring ? "正在配置…" : enabled.length ? "重新生成全部" : "一键配置全部"}

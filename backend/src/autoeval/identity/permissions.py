@@ -87,15 +87,15 @@ PERMISSION_SPECS: tuple[PermissionSpec, ...] = (
         key="action.evaluation.submit",
         label="发起、续跑与重试测评",
         group=ACTION_GROUP,
-        api_label="POST /runs · /evaluation-tasks · /planning/probes",
+        api_label="POST /runs · /evaluation-tasks · /planning/probes · /planning/batch-configure",
         default_granted=True,
-        description="提交测评、续跑、单 Case 重试、取消与清理任务。",
+        description="提交测评、续跑、单 Case 重试、取消与清理任务，以及提交前自动生成所需的执行配置。",
     ),
     PermissionSpec(
         key="action.config.manage",
         label="维护测评配置",
         group=ACTION_GROUP,
-        api_label="POST/PUT /test-configs · /profiles · /dataset-manifests · /models · 执行配置副本/改名/批量生成",
+        api_label="POST/PUT /test-configs · /profiles · /dataset-manifests · /models · 执行配置副本/改名",
         default_granted=True,
         description="新增或修改测试参数、样本清单、模型服务与执行绑定。",
     ),
@@ -160,9 +160,11 @@ _ROUTE_RULES: tuple[RouteRule, ...] = (
         "page.reports",
     ),
     _rule(r"^/api/autoeval/v1/case-executions", READ_METHODS, "page.reports", "page.tasks"),
-    # 写操作：共享执行配置的新建副本、改名与批量生成需配置维护权限
+    # 写操作：共享执行配置的新建副本与改名归配置维护（会长期留在配置库）
+    #   控制台的自动批量生成属提交链路的一环，随提交权限由下方 /planning 规则放行，
+    #   否则仅有「发起、续跑与重试测评」的账号在首次配置或切换节点时无法提交测评
     _rule(
-        r"^/api/autoeval/v1/planning/(?:compilations/[^/]+/(?:copy|rename)|batch-configure)",
+        r"^/api/autoeval/v1/planning/compilations/[^/]+/(?:copy|rename)",
         WRITE_METHODS,
         "action.config.manage",
         exact=True,

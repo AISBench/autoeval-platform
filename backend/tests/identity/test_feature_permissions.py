@@ -92,13 +92,16 @@ def test_permission_for_request_maps_read_and_write():
     assert permission_for_request("POST", "/api/autoeval/v1/planning/probes") == {
         "action.evaluation.submit"
     }
-    # 共享执行配置的副本、改名与批量生成归配置维护；规划与提交仍属提交动作
+    # 共享执行配置的副本与改名会长期留在配置库，归配置维护；
+    # 控制台自动批量生成属提交链路，随提交权限放行
     for path in (
         "/api/autoeval/v1/planning/compilations/c1/copy",
         "/api/autoeval/v1/planning/compilations/c1/rename",
-        "/api/autoeval/v1/planning/batch-configure",
     ):
         assert permission_for_request("POST", path) == {"action.config.manage"}, path
+    assert permission_for_request("POST", "/api/autoeval/v1/planning/batch-configure") == {
+        "action.evaluation.submit"
+    }
     assert permission_for_request("POST", "/api/autoeval/v1/planning/plans") == {
         "action.evaluation.submit"
     }
@@ -387,7 +390,7 @@ async def test_planning_run_reads_follow_task_and_report_permissions(isolated_da
 
 
 async def test_config_writes_require_config_permission(isolated_database_url):
-    """仅提交测评的账号不能复制、改名或批量生成共享执行配置。"""
+    """仅提交测评的账号可自动生成提交所需的执行配置，但不能复制或改名共享配置。"""
     app = _make_app(_settings(auth_mode="oauth", database_url=isolated_database_url))
     sessions = app.state.sessions
     admin, admin_session = await _make_user(sessions, "admin")
@@ -421,15 +424,22 @@ async def test_config_writes_require_config_permission(isolated_database_url):
             copy = f"{prefix}/planning/compilations/{compilation}/copy"
             rename = f"{prefix}/planning/compilations/{compilation}/rename"
             batch = f"{prefix}/planning/batch-configure"
+            # 控制台自动生成的入参：指向不存在的模型服务，守卫通过后由业务校验拒绝
+            compile_body = {"target_id": str(uuid_lib.uuid4()), "datasets": ["GPQA"]}
 
-            # 提交账号：提交/规划通过守卫（随后是请求体校验），配置写入被拒
+            # 提交账号：提交、控制台自动生成配置通过守卫（随后是业务校验），
+            # 复制与改名共享配置被拒，撤销配置维护权限不影响新节点提交
             assert (await submitter.post(f"{prefix}/planning/plans", json={})).status_code == 422
-            for url in (copy, rename, batch):
+            compiled = await submitter.post(batch, json=compile_body)
+            assert compiled.status_code == 422, compiled.text
+            assert "模型服务" in compiled.json()["error"]["message"]
+            for url in (copy, rename):
                 denied = await submitter.post(url, json={})
                 assert denied.status_code == 403, url
             assert "维护测评配置" in (await submitter.post(copy, json={})).json()["error"]["message"]
 
-            # 配置账号：配置写入通过守卫（后续 404/422 属业务与入参校验），提交被拒
+            # 配置账号：配置副本与改名通过守卫（后续 404 属业务校验），
+            # 自动生成属提交链路，提交与批量生成均被拒
             body = {
                 "name": "副本",
                 "execution": "local",
@@ -439,7 +449,9 @@ async def test_config_writes_require_config_permission(isolated_database_url):
             }
             assert (await maintainer.post(copy, json=body)).status_code == 404
             assert (await maintainer.post(rename, json={"name": "新名称"})).status_code == 404
-            assert (await maintainer.post(batch, json={})).status_code == 422
+            refused = await maintainer.post(batch, json=compile_body)
+            assert refused.status_code == 403
+            assert "发起、续跑与重试测评" in refused.json()["error"]["message"]
             assert (
                 await maintainer.post(f"{prefix}/planning/plans", json={})
             ).status_code == 403
