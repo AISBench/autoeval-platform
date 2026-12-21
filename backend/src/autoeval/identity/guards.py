@@ -90,6 +90,8 @@ async def _resolve_session_principal(request: Request) -> Principal | None:
         raise HTTPException(503, "Authentication service unavailable")
     if row is None:
         return None
+    if request.app.state.settings.auth_mode == "password" and row[0].provider != "password":
+        return None
     return principal_from_user(row[0])
 
 
