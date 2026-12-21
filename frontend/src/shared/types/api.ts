@@ -4644,6 +4644,10 @@ export interface components {
         };
         /** StandardOption */
         StandardOption: {
+            /** Agent Defaults */
+            agent_defaults?: {
+                [key: string]: number;
+            };
             /**
              * Id
              * Format: uuid

@@ -371,6 +371,7 @@ async def resolve_custom_config(body: ResolveVersion, request: Request):
                 resource_ids=body.resource_ids,
             )
             try:
+                candidate = repository_body(source.payload, candidate)
                 candidate = await resolve_environment(
                     session, source, candidate, request, registered, automatic=True
                 )

@@ -40,3 +40,12 @@
   .custom-config-list .custom-config-name { grid-column: 1; grid-row: 1; }
   .custom-config-list td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: 12px; margin-bottom: 3px; }
 }
+
+.config-save-actions:has(.config-save-error) {
+  flex-wrap: wrap;
+}
+.config-save-error {
+  flex: 1 1 280px;
+  overflow-wrap: anywhere;
+  color: var(--error, #b42318);
+}

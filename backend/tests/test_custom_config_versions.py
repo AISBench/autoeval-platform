@@ -3,6 +3,7 @@
 import asyncio
 import json
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -46,7 +47,7 @@ def test_only_supported_generation_parameters_are_applied(agent):
         parameter_overlay(standard, {**PARAMS, "adapter_input": standard})
 
 
-async def seed(sessions, revision=None, source_id=None):
+async def seed(sessions, revision=None, source_id=None, dataset="GPQA", built_in=False):
     name = "custom-model-" + uuid.uuid4().hex
     async with sessions.begin() as db:
         model = Asset(kind="model", asset_key=name, name=name)
@@ -68,11 +69,15 @@ async def seed(sessions, revision=None, source_id=None):
         db.add_all(services)
         await db.flush()
         model_id, targets = str(model.id), [str(s.id) for s in services]
-    source, rules = await seed_dataset(sessions, name, "GPQA", revision, source_id)
+    source, rules = await seed_dataset(
+        sessions, name, dataset, revision, source_id, built_in=built_in
+    )
     return model_id, source, targets, rules
 
 
-async def seed_dataset(sessions, source_model, dataset_name, revision, source_id):
+async def seed_dataset(
+    sessions, source_model, dataset_name, revision, source_id, *, built_in=False
+):
     benchmark = "GPQA_Diamond" if dataset_name == "GPQA" else dataset_name
     name = f"{source_model}-{dataset_name}"
     async with sessions.begin() as db:
@@ -117,6 +122,24 @@ async def seed_dataset(sessions, source_model, dataset_name, revision, source_id
             }
             for k, doc in [("standard_config.json", standard), ("benchmark_config.json", startup)]
         }
+        if dataset_name == "DeepSWE":
+            fixture = (
+                Path(__file__).parent
+                / "fixtures/standard_inputs/deepseek_flash_deepswe_alpha5.json"
+            )
+            standard = json.loads(fixture.read_text(encoding="utf-8"))
+            startup = {
+                "tool": "ais_bench",
+                "subcommand": "harbor_agent",
+                "params": {"ais_bench_root": "/benchmark", "max_num_workers": 3},
+            }
+            files["benchmark_config.json"].update(raw=json.dumps(startup), sha256=digest(startup))
+        if built_in:
+            del files["benchmark_config.json"]
+            standard["params"]["ais_bench_root"] = "/benchmark"
+            if dataset_name != "DeepSWE":
+                standard["params"]["datasets_dir"] = "/data"
+        files["standard_config.json"].update(raw=json.dumps(standard), sha256=digest(standard))
         source = StandardInputVersion(
             repository=STANDARD_REPO,
             id=source_id or uuid.uuid4(),
@@ -147,7 +170,10 @@ async def seed_dataset(sessions, source_model, dataset_name, revision, source_id
                 dataset_name=dataset_name,
                 full_manifest_id=full.id,
                 lite_manifest_id=lite.id,
-                contract={"family": "aisbench", "revision": "a" * 40},
+                contract={
+                    "family": "harbor" if dataset_name == "DeepSWE" else "aisbench",
+                    "revision": "a" * 40,
+                },
                 sha256=digest([name, "profile", size]),
             )
             db.add(profile)
@@ -156,7 +182,9 @@ async def seed_dataset(sessions, source_model, dataset_name, revision, source_id
         return str(source.id), rules
 
 
-def test_selected_version_freezes_manifest_parameters_service_and_rule(monkeypatch, core_postgres_url):
+def test_selected_version_freezes_manifest_parameters_service_and_rule(
+    monkeypatch, core_postgres_url
+):
     settings = Settings(
         environment="test",
         auth_mode="local",
@@ -457,3 +485,67 @@ def test_custom_and_batch_lock_shared_inputs_in_same_order(monkeypatch, core_pos
             assert len(response["data"]) == 2
             assert all(row.compilation_id for row in response["data"])
         assert orders["standard"] == orders["custom"] == [high, low]
+
+
+@pytest.mark.parametrize(
+    "dataset,built_in", [("GPQA", True), ("DeepSWE", True), ("DeepSWE", False)]
+)
+def test_repository_templates_and_agent_defaults(core_postgres_url, dataset, built_in):
+    from autoeval.catalog.adaptor_versions import DEEPSWE_ADAPTOR
+    from autoeval.catalog.standard_inputs import StandardInputCompilation
+
+    app = create_app(
+        Settings(environment="test", auth_mode="local", database_url=core_postgres_url)
+    )
+    prefix = "/api/autoeval/v1"
+
+    async def read_compilation(identifier):
+        async with app.state.sessions() as db:
+            return (await db.get(StandardInputCompilation, uuid.UUID(identifier))).payload
+
+    with TestClient(app) as client:
+        model, source, targets, rules = client.portal.call(
+            seed, app.state.sessions, None, None, dataset, built_in
+        )
+        options = client.get(
+            prefix + "/test-configs/standard-options", params={"model_asset_id": model}
+        )
+        option = next(row for row in options.json()["data"] if row["id"] == source)
+        params = {**PARAMS, "temperature": 0.6, "top_p": 0.95}
+        key = "custom-" + uuid.uuid4().hex
+        body = {
+            "config_key": key,
+            "display_name": key,
+            "version_label": "v1",
+            "expected_version": 0,
+            "model_asset_id": model,
+            "items": {dataset: params},
+            "standard_inputs": {dataset: source},
+            "profile_bindings": {dataset: rules[0][0]},
+        }
+        if dataset == "DeepSWE":
+            rejected = client.post(prefix + "/test-configs", json=body)
+            assert rejected.status_code == 422 and "model_kwargs.temperature" in rejected.text
+            assert option["agent_defaults"] == {"temperature": 1, "top_p": 1}
+            params.update(option["agent_defaults"])
+        created = client.post(prefix + "/test-configs", json=body)
+        assert created.status_code == 201, created.text
+        response = client.post(
+            prefix + "/planning/resolve-custom-config",
+            json={
+                "config_version_id": created.json()["data"]["id"],
+                "target_id": targets[0],
+            },
+        )
+        assert response.status_code == 200, response.text
+        row = response.json()["data"][0]
+        assert not row["blocking_reasons"], row
+        assert row["manifest_id"] == rules[0][1]
+        compiled = client.portal.call(read_compilation, row["compilation_id"])
+        assert compiled["input_policy"] == "repository"
+        actual = compiled["config"]["params"]
+        assert actual["max_num_workers"] == (1 if built_in else 3)
+        if dataset == "DeepSWE":
+            assert compiled["adaptor_revision"] == DEEPSWE_ADAPTOR
+            assert actual["deps_path"].endswith("mini-swe-agent.tar.gz")
+            assert actual["llm_kwargs"] == {"temperature": 1, "top_p": 1, "max_tokens": 2048}

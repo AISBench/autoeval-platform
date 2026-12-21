@@ -8,9 +8,9 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 if __package__:
-    from .answer_quality import reply
+    from .answer_quality import reply, response_key
 else:
-    from answer_quality import reply
+    from answer_quality import reply, response_key
 
 current_trial = ContextVar("autoeval_trial", default=None)
 
@@ -31,6 +31,8 @@ def record_completion(journal, trial, call_id, response, finished):
             "usage": response.get("usage"),
         }
     )
+    if key := response_key(response.get("id")):
+        row["response_key"] = key
     stamp = finished if isinstance(finished, datetime) else datetime.now(UTC)
     data = {"trial": trial, "reply": {**row, "observed_at": stamp.isoformat()}}
     directory = journal.parent / "reply-observations"

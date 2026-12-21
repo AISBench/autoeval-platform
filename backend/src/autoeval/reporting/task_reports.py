@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import select
 
+from autoeval.catalog.custom_parameters import generation_parameters
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
 from autoeval.evaluation.models import (
     DatasetExecution,
@@ -56,10 +57,18 @@ def checksum(value):
 def dataset_context(frozen, task):
     """Dataset-specific view; the original run snapshot is never changed."""
     value = copy.deepcopy(frozen)
-    params = task["compilation"]["config"]["params"]
-    generation = params.get("generation_kwargs", params.get("sampling_args", {}))
-    if task["compilation"].get("custom_version") and task["compilation"]["config"]["subcommand"] == "harbor_agent":
-        generation = params.get("llm_kwargs", {})
+    config = task["compilation"]["config"]
+    params = config["params"]
+    if task["compilation"].get("custom_version"):
+        sampling = generation_parameters(config)
+    else:
+        # Verification reconstructs this exact context for historical standard reports.
+        generation = params.get("generation_kwargs", params.get("sampling_args", {}))
+        sampling = {
+            "output": params.get("max_out_len", generation.get("max_tokens")),
+            "temperature": generation.get("temperature"),
+            "top_p": generation.get("top_p"),
+        }
     value.update(
         dataset_key=task["dataset"],
         samples=task["samples"],
@@ -70,9 +79,7 @@ def dataset_context(frozen, task):
         parameters={
             "scope": task["subset_scope"],
             "concurrency": task["concurrency"],
-            "output": params.get("max_out_len", generation.get("max_tokens")),
-            "temperature": generation.get("temperature"),
-            "top_p": generation.get("top_p"),
+            **sampling,
         },
     )
     value["inputs"] = {**value["inputs"], "tasks": [copy.deepcopy(task)]}

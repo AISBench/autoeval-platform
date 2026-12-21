@@ -1,6 +1,9 @@
 """Small, content-free observations shared by the executor and archive reader."""
 
+import hashlib
 import json
+from collections import Counter
+from datetime import datetime
 
 
 def measured(*values):
@@ -62,13 +65,70 @@ def merge_reply(previous, current):
     return merged
 
 
+def response_key(identifier):
+    if isinstance(identifier, str) and identifier:
+        return hashlib.sha256(identifier.encode()).hexdigest()
+    return None
+
+
+def observation_time(row):
+    try:
+        stamp = datetime.fromisoformat(row["observed_at"])
+        return stamp if stamp.utcoffset() is not None else None
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def combine_streams(trajectory, callbacks):
+    """Join only unique response IDs or exact timestamps within this trial."""
+    if not callbacks:
+        return trajectory
+    if len(callbacks) > len(trajectory):
+        return callbacks
+
+    def by_id(row):
+        return row.get("response_key")
+
+    merged = list(trajectory)
+    used = set()
+    for identify in (by_id, observation_time):
+        counts = Counter(map(identify, trajectory))
+        events = Counter(map(identify, callbacks))
+        unique = {identify(row): i for i, row in enumerate(callbacks)}
+        for index, step in enumerate(trajectory):
+            key = identify(step)
+            if not key or counts[key] != 1 or events[key] != 1:
+                continue
+            i = unique[key]
+            current = callbacks[i]
+            if i in used or merged[index] is not step:
+                continue
+            if by_id(step) and by_id(current) and by_id(step) != by_id(current):
+                continue
+            if any(
+                step.get(k) is not None and current.get(k) is not None and step[k] != current[k]
+                for k in ("tokens", "reason")
+            ):
+                continue
+            merged[index] = merge_reply(step, current)
+            used.add(i)
+    # A partial second stream may describe the same replies. Never concatenate it.
+    # With no join key and full callback coverage use the callback stream alone.
+    if not used and len(callbacks) == len(trajectory) and not any(map(by_id, trajectory)):
+        return callbacks
+    return merged
+
+
 def trajectory_replies(document):
-    if not isinstance(document, dict):
+    if not isinstance(document, dict) or not isinstance(document.get("steps"), list):
         return []
     result = []
     for step in document.get("steps") or []:
         if isinstance(step, dict) and step.get("source") == "agent":
-            result.append({**reply(step), "observed_at": step.get("timestamp")})
+            row = {**reply(step), "observed_at": step.get("timestamp")}
+            if key := response_key(step.get("response_id")):
+                row["response_key"] = key
+            result.append(row)
     return result
 
 
@@ -159,20 +219,21 @@ def live_trials(output, journal, contract):
                 continue
     by_trial = {g["trial"]: g for g in observations}
     for trial, events in callbacks.items():
-        # Both streams enumerate replies within this trial. The trajectory can
-        # extend the callback history without recording its finish reasons.
-        replies = by_trial.get(trial, {}).get("replies", [])
-        for index, (_, _, callback) in enumerate(sorted(events)):
-            if index < len(replies):
-                replies[index] = merge_reply(replies[index], callback)
-            else:
-                replies.append(callback)
+        replies = combine_streams(
+            by_trial.get(trial, {}).get("replies", []),
+            [callback for _, _, callback in sorted(events)],
+        )
         by_trial[trial] = {
             "sample": trials[trial][0],
             "trial": trial,
             "attempt": attempt_numbers[trial],
             "replies": replies,
         }
+    for group in by_trial.values():
+        # The journal is cumulative. Positions can change when a missing event arrives.
+        group["complete_snapshot"] = True
+        for row in group["replies"]:
+            row.pop("response_key", None)
     return list(by_trial.values())
 
 

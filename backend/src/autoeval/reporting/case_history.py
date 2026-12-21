@@ -165,11 +165,14 @@ async def attempt_items(session, request, run_id, rows, evidence_version):
     trace_rows = {r.attempt_id: r for r in imports}
     from autoeval.reporting.case_metrics import current_metrics
 
-    metrics = (
-        await current_metrics(session, request.app.state.settings, run_id, rows)
-        if evidence_version == "current"
-        else {r.id: (r.tool_metadata, None) for r in rows}
-    )
+    try:
+        metrics = (
+            await current_metrics(session, request.app.state.settings, run_id, rows)
+            if evidence_version == "current"
+            else {r.id: (r.tool_metadata, None) for r in rows}
+        )
+    except (BotoCoreError, ClientError, OSError, ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(503, "当前报告证据不可用或校验失败，暂时无法读取样本指标") from exc
     return [
         {
             **trace_view(trace_rows.get(r.id), request.app.state.settings),

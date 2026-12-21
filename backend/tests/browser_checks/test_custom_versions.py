@@ -239,3 +239,136 @@ def test_unbound_history_remains_accessible_after_a_bound_successor(browser_page
     assert saved[0]["items"] == config["items"]
     assert saved[0]["standard_inputs"] == {"GPQA": "std"}
     assert saved[0]["profile_bindings"] == {"GPQA": "rule"}
+
+
+@pytest.mark.parametrize("theme", ["紫色", "金黄色"])
+def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeypatch, theme):
+    """Real in-process configuration API and disposable PostgreSQL. No executor."""
+    import json
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
+
+    from autoeval.entrypoints.api import create_app
+    from autoeval.infrastructure.config import Settings
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from test_custom_config_versions import seed
+
+    page, url, artifacts = browser_page
+    page.set_default_timeout(5000)
+    app = create_app(
+        Settings(environment="test", auth_mode="local", database_url=core_postgres_url)
+    )
+    saved = []
+    resolved = []
+    with TestClient(app) as client:
+        model, source, targets, rules = client.portal.call(
+            seed, app.state.sessions, None, None, "DeepSWE", True
+        )
+
+        def api(route):
+            request = route.request
+            parsed = urlparse(request.url)
+            path = parsed.path.split("/v1")[-1]
+            if path in {
+                "/test-configs",
+                "/test-configs/standard-options",
+                "/profiles",
+                "/dataset-manifests",
+                "/planning/resolve-custom-config",
+            }:
+                response = client.request(
+                    request.method,
+                    parsed.path + "?" + parsed.query,
+                    content=request.post_data,
+                    headers={"Content-Type": "application/json"},
+                )
+                if request.method == "POST":
+                    if path == "/test-configs":
+                        saved.append(response)
+                    else:
+                        resolved.append(response)
+                route.fulfill(status=response.status_code, json=response.json())
+                return
+            data = []
+            if path == "/auth/me":
+                data = {
+                    "id": "test",
+                    "login": "test",
+                    "display_name": "Test",
+                    "role": "regular",
+                    "provider": "local",
+                }
+            elif path == "/system/capabilities":
+                data = {"workspace_mode": "single", "foundation": True}
+            elif path == "/models":
+                data = [{"id": model, "name": "测试模型", "model_id": "deepseek-flash"}]
+            elif path == "/target-bindings":
+                data = [
+                    {
+                        "id": targets[0],
+                        "service_name": "测试服务",
+                        "model_id": model,
+                        "model_key": "deepseek-flash",
+                        "remote_model": "deepseek-flash",
+                        "base_url": "https://fixture.invalid",
+                    }
+                ]
+            elif path == "/planning/options":
+                data = {"compilations": [], "manifests": [], "curves": []}
+            elif path == "/planning/active-probe":
+                data = None
+            route.fulfill(json={"data": data, "next_offset": None})
+
+        page.route("**/api/autoeval/v1/**", api)
+        page.goto(url + "/#config/legacy")
+        page.get_by_role("button", name="外观设置", exact=True).click()
+        page.get_by_role("dialog", name="外观设置").get_by_role("button", name=theme).press("Enter")
+        page.keyboard.press("Escape")
+        version = json.loads((Path(__file__).parents[3] / "frontend/package.json").read_text())[
+            "version"
+        ]
+        expect(page.get_by_text("v" + version, exact=True)).to_be_visible()
+        page.get_by_role("button", name="新建配置").click()
+        page.get_by_label("选择 GPQA", exact=True).click()
+        page.get_by_role("button", name="添加数据集").click()
+        page.get_by_label("选择 DeepSWE", exact=True).check()
+        page.get_by_role("button", name="确认添加").click()
+        page.get_by_role("button", name="DeepSWE", exact=True).click()
+        page.get_by_label("配置所属模型", exact=True).select_option(model)
+        page.get_by_label("DeepSWE 标准输入", exact=True).select_option(source)
+        page.get_by_label("DeepSWE 执行规则与样本清单", exact=True).select_option(rules[0][0])
+        panel = page.locator(".custom-parameter-panel")
+        temperature = (
+            panel.locator(".adapter-fields label").filter(has_text="temperature").locator("input")
+        )
+        expect(temperature).to_have_value("1")
+        expect(
+            panel.locator(".adapter-fields label").filter(has_text="top_p").locator("input")
+        ).to_have_value("1")
+        temperature.fill("0.6")
+        page.get_by_placeholder("例如：多模态验证-第三版").fill("DeepSWE 回归 " + theme)
+        save = page.get_by_role("button", name="保存配置", exact=True)
+        with page.expect_response("**/test-configs"):
+            save.click()
+        assert saved[-1].status_code == 422 and "model_kwargs.temperature" in saved[-1].text
+        expect(
+            page.get_by_role("alert").filter(has_text="model_kwargs.temperature")
+        ).to_be_in_viewport()
+        page.screenshot(path=artifacts / f"conflict-{theme}.png")
+        panel.get_by_role("button", name="应用固定参数").click()
+        expect(temperature).to_have_value("1")
+        panel.screenshot(path=artifacts / f"defaults-{theme}.png")
+        with page.expect_response("**/test-configs"):
+            save.click()
+        assert saved[-1].status_code == 201, saved[-1].text
+        row = page.get_by_role("row").filter(has_text="DeepSWE 回归 " + theme)
+        with page.expect_response("**/planning/resolve-custom-config"):
+            row.get_by_role("button", name="发起测评").click()
+        assert resolved[-1].status_code == 200, resolved[-1].text
+        result = resolved[-1].json()["data"][0]
+        assert result["compilation_id"] and not result["blocking_reasons"]
+        assert result["version_id"] == saved[-1].json()["data"]["id"]
+        expect(page.get_by_text("全量 · full · 7 个样本")).to_be_visible()
+        page.screenshot(path=artifacts / f"console-{theme}.png", full_page=True)

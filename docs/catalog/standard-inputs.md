@@ -64,9 +64,13 @@ uv run python -m autoeval.catalog.import_standard_inputs --directory '<离线标
 
 「回答质量」默认按各样本最后一次尝试汇总，可切换为全部尝试。截断率和空答率各按能判断该项的回复计算，点击数据集的平均 / 最大输出、截断率或空答率，会定位到下方「样本执行记录」，按当前统计口径筛出对应的样本尝试。点「查看回复」可在右侧「回复明细」抽屉核对轮次、输出 Token、结束原因及采集时间。每次尝试的回复独立分页。正常工具调用不计空答，Token 缺失显示未采集。Agent 可记录逐次模型回复，只有尝试总用量时在明细展示该总量。实时观测随工具写出结果更新；历史记录从已归档的测评证据读取。
 
+Harbor 已写出结果的样本会按冻结清单顺序出现在「已结束的样本」中。样本得分以归档后的执行记录为准。对同一试验的轨迹和模型回调，平台优先按唯一响应标识匹配，其次尝试带时区的唯一时间戳。无法可靠配对时只采用单一来源，缺失的结束原因保留为未采集。读取当前报告证据失败时，回答质量的样本尝试接口返回 503，恢复证据后可重试。
+
 精度工具的输出上限映射为 `max_out_len`，采样设置写入 `generation_kwargs`。Harbor 使用 `llm_kwargs`。样本并发分别对应 `batch_size` 和 `n_concurrent_trials`。如果完整工具参数或 Agent 自有设置与通用字段冲突，界面显示冲突路径。模型服务提供端点与运行时凭据，执行环境取自预检后的资源。
 
-登录用户使用 `GET /test-configs/standard-options?model_asset_id=…` 分页查询可选标准。保存版本时向 `POST /test-configs` 传入 `model_asset_id`、逐数据集的 `standard_inputs` 和 `profile_bindings`。`GET /test-configs` 支持按 `model_asset_id` 和 `config_key` 筛选。控制台向 `POST /planning/resolve-custom-config` 传入具体的 `config_version_id`、`target_id` 和候选 `resource_ids`。每行返回固定清单，以及可用的编译快照或阻断原因。预检和提交继续使用各行的 `compilation_id` 与 `manifest_id`。所有路径均相对 `/api/autoeval/v1`。
+登录用户使用 `GET /test-configs/standard-options?model_asset_id=…` 分页查询可选标准。每项的 `agent_defaults` 只返回 Agent 固定的数值参数（`temperature`、`top_p`、`output`），没有固定值时为空对象。新建版本时选择标准输入会预填仍为初始值的字段。修改已有版本时，可点「应用固定参数」后另存。若保存返回 422，按提示核对字段路径和固定值。解析版本沿用标准仓启动配置，缺少 `benchmark_config.json` 时使用对应基准的内置模板。Badcase 比较按字段读取 Harbor 的 `llm_kwargs`，缺项时回查 Agent 模型参数。输出上限、温度或 top_p 不同的报告分别统计。
+
+保存版本时向 `POST /test-configs` 传入 `model_asset_id`、逐数据集的 `standard_inputs` 和 `profile_bindings`。`GET /test-configs` 支持按 `model_asset_id` 和 `config_key` 筛选。控制台向 `POST /planning/resolve-custom-config` 传入具体的 `config_version_id`、`target_id` 和候选 `resource_ids`。每行返回固定清单，以及可用的编译快照或阻断原因。预检和提交继续使用各行的 `compilation_id` 与 `manifest_id`。所有路径均相对 `/api/autoeval/v1`。
 
 部署这项能力时，先在目标环境按恢复指南确认备份，从 `backend/` 执行 `uv run alembic upgrade head`，再更新 API、Worker 和前端。迁移 `0056_custom_config_versions` 为新版本添加可空外键，历史配置通过另存升级。
 

@@ -341,7 +341,11 @@ def test_longer_agent_trajectory_keeps_callback_metrics_through_archive(tmp_path
         json.dumps(
             {
                 "steps": [
-                    {"source": "agent", "metrics": {"completion_tokens": 0}},
+                    {
+                        "source": "agent",
+                        "timestamp": stamp.isoformat(),
+                        "metrics": {"completion_tokens": 0},
+                    },
                     {"source": "agent", "message": "B", "metrics": {"completion_tokens": 8}},
                 ]
             }
@@ -418,3 +422,253 @@ async def test_quality_keeps_repeated_samples_separate(monkeypatch):
     rows = await quality_rows(session, None, SimpleNamespace(id="run", state="completed"), "latest")
     assert [(r.repeat_index, r.attempt, r.tokens) for r in rows] == [(1, 2, 0), (2, 1, 4)]
     assert overview(rows).datasets["GPQA#2"].maximum == 4
+
+
+def test_partial_callbacks_cannot_move_a_truncation_to_another_reply(tmp_path):
+    from autoeval_runtime.answer_quality import combine_streams, trajectory_replies
+
+    journal = tmp_path / "sample-dispatch"
+    journal.mkdir()
+    (journal / "marker").write_text(json.dumps({"trial_name": "t", "tool_case_id": "id"}))
+    contract = {"sample_ids": {"id": "A"}}
+    stamp = datetime.now(UTC)
+    record_completion(
+        journal,
+        "t",
+        "call2",
+        {
+            "id": "second",
+            "choices": [{"message": {"content": ""}, "finish_reason": "length"}],
+            "usage": {"completion_tokens": 0},
+        },
+        stamp,
+    )
+    initial = merge_observations([], live_trials(tmp_path, journal, contract), stamp.isoformat())
+    agent = tmp_path / "t/agent"
+    agent.mkdir(parents=True)
+    (agent / "trajectory.json").write_text(
+        json.dumps(
+            {
+                "steps": [
+                    {"source": "agent", "response_id": "first", "message": "A", "output_tokens": 8},
+                    {"source": "agent", "response_id": "second", "message": "", "output_tokens": 0},
+                ]
+            }
+        )
+    )
+    latest = live_trials(tmp_path, journal, contract)
+    monitored = merge_observations(initial, latest, stamp.isoformat())
+    assert merge_observations(monitored, latest, "next poll") == monitored
+    (agent / "trajectory.json").write_text("{")
+    assert (
+        merge_observations(monitored, live_trials(tmp_path, journal, contract), "partial")
+        == monitored
+    )
+    archived = archived_replies({"observed_replies": latest[0]["replies"]}, True)
+    for rows in (archived, monitored[0]["replies"]):
+        assert [(r["tokens"], r["empty"], r["truncated"]) for r in rows] == [
+            (8, False, None),
+            (0, True, True),
+        ]
+    assert trajectory_replies({"steps": 42}) == []
+    uncertain = [{"observed_at": stamp.isoformat(), "tokens": 0}] * 2
+    assert combine_streams(uncertain, [archived[1]]) == uncertain
+    assert combine_streams([{"tokens": 0}], [archived[1]]) == [archived[1]]
+    assert combine_streams([{"tokens": 8}, {"tokens": 0}], [archived[1]]) == [
+        {"tokens": 8},
+        {"tokens": 0},
+    ]
+
+
+@pytest.mark.parametrize("key,changed", [("temperature", 0.6), ("top_p", 1), ("max_tokens", 4096)])
+async def test_harbor_history_only_compares_matching_generation(monkeypatch, key, changed):
+    from autoeval.catalog.custom_parameters import parameter_overlay
+    from autoeval.reporting import badcases
+    from autoeval.reporting.task_reports import dataset_context
+
+    params = {
+        "agent_kwargs": {
+            "sampling_args": {"temperature": 0, "top_p": 0.95, "max_tokens": 2048},
+            "verifier": {"temperature": 2, "max_tokens": 3},
+        }
+    }
+    config = {"subcommand": "harbor_agent", "params": params}
+    params.update(
+        parameter_overlay(
+            config,
+            {
+                "output": 2048,
+                "temperature": 0,
+                "top_p": 0.95,
+                "concurrency": 1,
+            },
+        )["params"]
+    )
+    task = {
+        "dataset": "AutomationBench",
+        "samples": [{"sample_id": "A"}],
+        "compilation_id": "c",
+        "manifest_id": "m",
+        "manifest_sha256": "hash",
+        "tool": {"revision": "r"},
+        "concurrency": 1,
+        "subset_scope": "lite",
+        "compilation": {"config": config, "custom_version": {"id": "v"}},
+    }
+    frozen = {"inputs": {}, "target_id": "service", "remote_model": "model"}
+    original = dataset_context(frozen, task)
+    params["llm_kwargs"][key] = changed
+    other = dataset_context(frozen, task)
+    view = badcases.config_view(original)
+    assert (view["output"], view["temperature"], view["top_p"]) == (2048, 0, 0.95)
+    assert all(view[k] == v for k, v in original["parameters"].items())
+    assert not badcases.same_config(view, badcases.config_view(other))
+    del params["llm_kwargs"]
+    assert badcases.same_config(view, badcases.config_view(dataset_context(frozen, task)))
+    reports = []
+    for name, context in [("matching", original), ("different", other)]:
+        report = SimpleNamespace(
+            id=name, execution_origin="real", run_id=name, created_at=datetime.now(UTC)
+        )
+        reports.append((report, None, SimpleNamespace(canonical_body=context)))
+
+    async def verified(settings, report, run, snapshot):
+        return "verified", {
+            "schema_version": "task-report.v2",
+            "datasets": [{"context": snapshot.canonical_body, "archive": {"id": report.id}}],
+        }
+
+    monkeypatch.setattr(badcases, "verified_report_body", verified)
+    monkeypatch.setattr(
+        badcases,
+        "_section_cases_async",
+        AsyncMock(return_value=({"A": {"score": 0, "attempt_no": 1}}, None)),
+    )
+    ids, scores = await badcases.comparable_history(None, None, reports, "AutomationBench", view)
+    assert ids == ["matching"]
+    assert [row["score"] for row in scores["A"]] == [0]
+
+
+def test_quality_attempts_handles_unavailable_report(monkeypatch):
+    from contextlib import asynccontextmanager
+    from uuid import uuid4
+
+    from fastapi.testclient import TestClient
+
+    from autoeval.entrypoints.api import create_app
+    from autoeval.evaluation import evaluation_tasks
+    from autoeval.infrastructure.config import Settings
+    from autoeval.reporting import case_metrics
+
+    record = SimpleNamespace(id=uuid4(), tool_metadata={})
+
+    @asynccontextmanager
+    async def sessions():
+        yield SimpleNamespace(
+            scalars=AsyncMock(side_effect=[[record], SimpleNamespace(all=list)]),
+            scalar=AsyncMock(return_value=SimpleNamespace()),
+        )
+
+    settings = Settings(environment="test", auth_mode="local")
+    app = create_app(settings)
+    app.state.sessions = sessions
+    app.state.settings = settings
+    app.state.platform_config_ready = True
+    row = SimpleNamespace(
+        execution_id=str(record.id), sample="A", attempt=1, round=1, repeat_index=1, number=1
+    )
+    monkeypatch.setattr(evaluation_tasks, "review_run", AsyncMock())
+    monkeypatch.setattr(evaluation_tasks, "quality_rows", AsyncMock(return_value=[row]))
+
+    def unavailable(*args):
+        raise ValueError("Manifest integrity mismatch")
+
+    monkeypatch.setattr(case_metrics, "read_manifest", unavailable)
+    url = f"/api/autoeval/v1/evaluation-tasks/{uuid4()}/answer-quality/attempts"
+    response = TestClient(app, raise_server_exceptions=False).get(
+        url, params={"dataset_key": "GPQA"}
+    )
+    assert response.status_code == 503, response.text
+    assert "证据不可用" in response.text
+
+
+async def test_harbor_scan_to_published_sample_ids(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from contextlib import asynccontextmanager
+    from uuid import uuid4
+
+    from autoeval.evaluation import task_monitor
+    from autoeval.planning import planning_observations as obs
+    from autoeval.planning.planning_transport import read_container_progress
+
+    child = SimpleNamespace(
+        id=uuid4(),
+        payload={
+            "dataset": "DeepSWE",
+            "samples": [
+                {"sample_id": "sample-a", "tool_case_id": "a"},
+                {"sample_id": "sample-b", "tool_case_id": "b"},
+            ],
+        },
+    )
+    root = tmp_path / str(child.id)
+    output = root / "output"
+    output.mkdir(parents=True)
+    monkeypatch.delenv("AE_JOB_OUTPUT_DIR", raising=False)
+    (root / "spec.json").write_text(
+        json.dumps(
+            {
+                "compilation": {"config": {"subcommand": "harbor_agent"}},
+                "harbor_dispatch_contract": obs.harbor_dispatch_contract(child.payload),
+            }
+        )
+    )
+    (root / "progress.json").write_text(
+        json.dumps({"stage": "tool_running", "job_id": str(child.id)})
+    )
+
+    def command(args):
+        path = root / "progress.json" if args[-1].endswith(".json") else root
+        return subprocess.check_output([sys.executable, "-c", args[-2], str(path)])
+
+    adapter = SimpleNamespace(container_id="fixture", command=command)
+    job = SimpleNamespace(submission_key=str(child.id))
+    binding = SimpleNamespace(
+        id=uuid4(), run_id=uuid4(), latest=None, identity={"task_name": str(child.id)}
+    )
+    snapshots = []
+
+    @asynccontextmanager
+    async def sessions():
+        yield SimpleNamespace(
+            scalar=AsyncMock(return_value=binding), begin=sessions, add=snapshots.append
+        )
+
+    monkeypatch.setattr(task_monitor, "write_manifest", lambda *args: None)
+    monkeypatch.setattr(task_monitor, "read_manifest", lambda *args: None)
+    for name in ("a", "b"):
+        for directory, task in (
+            ("trial", "datacurve/" + name),
+            ("duplicate", name),
+            ("other", "outside"),
+        ):
+            folder = output / directory
+            folder.mkdir(exist_ok=True)
+            (folder / "result.json").write_text(
+                json.dumps(
+                    {
+                        "task_name": task,
+                        "finished_at": "2026-01-01",
+                        "agent_execution": {},
+                        "verifier_result": {},
+                    }
+                )
+            )
+        progress = await read_container_progress(adapter, job)
+        assert progress["finish_count"] == 1 and progress["finished_case_ids"] == [name]
+        projected = await obs.publish(sessions, None, binding.run_id, child, progress)
+        assert projected["finished_sample_ids"] == ["sample-" + name]
+    assert len(snapshots) == 2
+    await obs.publish_lifecycle(sessions, None, binding.run_id, child, "completed", final=True)
+    assert binding.latest["finished_sample_ids"] == ["sample-b"]

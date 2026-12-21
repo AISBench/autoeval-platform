@@ -78,7 +78,11 @@ def merge_observations(old, observed, stamp):
             continue
         key = (g["sample"], g.get("trial") or attempt)
         prev = result.get(key, {}).get("replies", [])
-        rows = list(prev)
+        snapshot = g.get("trial") and g.get("complete_snapshot")
+        # A partially written trajectory can disappear for one poll.
+        if snapshot and len(g.get("replies", [])) < len(prev):
+            continue
+        rows = [] if snapshot else list(prev)
         for i, value in enumerate(g.get("replies", [])):
             if not isinstance(value, dict):
                 continue
@@ -107,9 +111,14 @@ def merge_observations(old, observed, stamp):
                     name: value[name] if type(value.get(name)) is bool else None
                     for name in ("empty", "truncated")
                 },
-                "observed_at": safe_stamp(value.get("observed_at"))
-                or (prev[i]["observed_at"] if i < len(prev) else stamp),
+                "observed_at": safe_stamp(value.get("observed_at")),
             }
+            if not row["observed_at"]:
+                old = prev[i] if i < len(prev) else None
+                if old and (not snapshot or {**row, "observed_at": old["observed_at"]} == old):
+                    row["observed_at"] = old["observed_at"]
+                else:
+                    row["observed_at"] = stamp
             if i < len(rows):
                 rows[i] = merge_reply(prev[i], row)
             else:
@@ -274,6 +283,8 @@ async def quality_rows(session, settings, run, basis, *, dataset_key=None, sampl
         execution_ids[key] = str(record.id)
         previous = groups.get(key, (0, None, [], None))[2]
         stamp = record.finished_at.isoformat() if record.finished_at else None
+        if agent and meta.get("quality_snapshot"):
+            previous = []
         merged = list(previous)
         for i, reply in enumerate(replies or []):
             live = previous[i] if i < len(previous) else {}

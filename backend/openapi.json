@@ -14841,6 +14841,20 @@
       },
       "StandardOption": {
         "properties": {
+          "agent_defaults": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Agent Defaults"
+          },
           "id": {
             "type": "string",
             "format": "uuid",

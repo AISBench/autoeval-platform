@@ -398,6 +398,7 @@ async def publish_lifecycle(sessions, settings, run_id, child, state, *, final=F
         "status": state,
         "total_count": None if child.payload.get("dataset") in {"Synthetic", "AgentX"} else len(child.payload["samples"]),
         "finish_count": latest.get("finish_count") if native else None,
+        "finished_sample_ids": latest.get("finished_sample_ids") if native else None,
         "process_id": latest.get("process_id") if native else None,
         "start_time": latest.get("tool_start_time") if native else None,
         "progress_description": "远程作业状态；原生样本计数未返回"

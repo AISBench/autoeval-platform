@@ -334,6 +334,7 @@ async def archive_output(
                     tool_metadata={
                         **{k: v for k, v in case.items() if k != "raw"},
                         "quality_replies": archived_replies(case["raw"], agent),
+                        "quality_snapshot": agent and bool(case["raw"].get("observed_replies")),
                         "quality_trial": (case["raw"].get("trial_name") or case["raw"].get("trial_dir")) if agent else None,
                         "quality_attempt_tokens": agent_output_total(case["raw"]) if agent else None,
                     },

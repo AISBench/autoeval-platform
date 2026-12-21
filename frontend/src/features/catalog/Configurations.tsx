@@ -44,6 +44,8 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
   const [saveTo, setSaveTo] = useState("新建配置");
   const [binding, setBinding] = useState<VersionBinding>({modelId: "", standards: {}, profiles: {}});
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  useEffect(() => setSaveError(""), [binding, params, versionName, saveTo]);
   const [add, setAdd] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const [catalog, setCatalog] = useState("");
@@ -196,7 +198,16 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
                 {!editing.official && <button onClick={() => { setPicked([]); setAdd(true); }}>添加数据集</button>}
               </aside>
               <div className="card stack custom-parameter-panel"><h3>{active}</h3>{params[active]?.adapter_input ? <details><summary>{binding.modelId ? "通用测评参数" : "旧版兼容参数"}</summary><ParameterCards items={editing.items} active={active} params={{ ...params, [active]: { ...params[active], adapter_input: undefined } }} onChange={(next) => setParams({ ...next, [active]: { ...next[active], adapter_input: params[active].adapter_input } })} readonly={editing.official} /></details> : <ParameterCards items={editing.items} active={active} params={params} onChange={setParams} readonly={editing.official} />}
-              {!editing.official && <VersionBindings dataset={active} scope={params[active]?.scope} binding={binding} onChange={setBinding} />}
+              {!editing.official && <VersionBindings dataset={active} scope={params[active]?.scope} binding={binding} onChange={setBinding}
+                onDefaults={(defaults, explicit) => {
+                  const current = params[active] || baseParams();
+                  const next = { ...current };
+                  for (const field of ["temperature", "top_p", "output"] as const) {
+                    const pristine = editing.id === "new" && current[field] === baseParams()[field];
+                    if (defaults[field] != null && (explicit || pristine)) next[field] = defaults[field];
+                  }
+                  setParams({ ...params, [active]: next });
+                }} />}
               {!editing.official && active && <CustomAdapterEditor modelBound={Boolean(binding.modelId)} dataset={active} value={params[active]?.adapter_input} onChange={(next) => { const updated = { ...(params[active] || baseParams()) }; if (next) updated.adapter_input = next; else delete updated.adapter_input; setParams({ ...params, [active]: updated }); }} />}</div>
             </div>
             {!editing.official && (
@@ -221,6 +232,7 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
                   {" "}保存到后端数据库；失败时保留当前编辑内容。
                 </p>
                 <div className="config-save-actions">
+                  {saveError && <span role="alert" className="config-save-error">{saveError}</span>}
                   <button onClick={() => setEditing(null)}>取消</button>
                   <button
                     className="primary"
@@ -230,18 +242,18 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
                       const invalid = document.querySelector<HTMLInputElement>(".adapter-fields :invalid");
                       if (invalid) { invalid.reportValidity(); return; }
                       const target = saveTo === "新建配置" ? null : profiles.find((p) => p.id === saveTo);
-                      if (saveTo !== "新建配置" && !target) { notify("目标配置不存在，请刷新"); return; }
+                      if (saveTo !== "新建配置" && !target) { setSaveError("目标配置不存在，请刷新"); return; }
                       const key = target?.id || `custom-${crypto.randomUUID()}`;
                       const keyFor = (name: string) => binding.modelId && name === "GPQA_Diamond" ? "GPQA" : name;
                       const items = Object.fromEntries(editing.items.map(name => [keyFor(name), params[name] || baseParams()]));
-                      if (Object.keys(items).length !== editing.items.length) { notify("GPQA 与 GPQA_Diamond 对应同一数据集，请只保留一个"); return; }
+                      if (Object.keys(items).length !== editing.items.length) { setSaveError("GPQA 与 GPQA_Diamond 对应同一数据集，请只保留一个"); return; }
                       const pins = { modelId: binding.modelId, modelKey: binding.modelKey,
                         profiles: Object.fromEntries(editing.items.map(d => [keyFor(d), binding.profiles[d]])),
                         standards: Object.fromEntries(editing.items.map(d => [keyFor(d), binding.standards[d]])),
                       };
-                      if (!binding.modelId) { notify("请选择配置所属模型，再保存可供控制台使用的版本"); return; }
+                      if (!binding.modelId) { setSaveError("请选择配置所属模型，再保存可供控制台使用的版本"); return; }
                       if (editing.items.some(d => !binding.profiles[d] || !binding.standards[d])) {
-                        notify("请逐个数据集选择标准输入、执行规则和样本清单"); return;
+                        setSaveError("请逐个数据集选择标准输入、执行规则和样本清单"); return;
                       }
                       setSaving(true);
                       try {
@@ -287,7 +299,7 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
                         setEditing(null);
                         notify("配置已保存到后端，刷新后可重新加载。");
                       } catch (error) {
-                        notify(error instanceof Error ? error.message : "后端不可用，配置未保存");
+                        setSaveError(error instanceof Error ? error.message : "后端不可用，配置未保存");
                       } finally { setSaving(false); }
                     }}
                   >保存配置</button>

@@ -218,6 +218,9 @@ def normalize(task, identity, source, observed_at, *, snapshot_kind="live"):
         else None,
         "tool_status": status,
         "finish_count": finished,
+        "finished_sample_ids": task.get("finished_sample_ids")
+        if source == "harbor_result_files"
+        else None,
         "total_count": total,
         "progress_description": detail.get("description")
         if source == "local_monitor"
@@ -345,6 +348,7 @@ async def save_observation(sessions, settings, binding_id, task, source, observe
             for k in [
                 "tool_status",
                 "finish_count",
+                "finished_sample_ids",
                 "total_count",
                 "snapshot_kind",
                 "harbor",

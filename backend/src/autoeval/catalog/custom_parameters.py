@@ -3,6 +3,60 @@
 from autoeval.catalog.standard_compilation import leaves, merge, validate_config
 
 
+def agent_settings(params):
+    """Only these Agent paths configure model generation."""
+    kwargs = params.get("agent_kwargs") or {}
+    for path in ("sampling_args", "config.model.model_kwargs"):
+        settings = kwargs
+        for key in path.split("."):
+            settings = settings.get(key) if isinstance(settings, dict) else None
+        if isinstance(settings, dict):
+            yield path, settings
+
+
+def agent_defaults(files):
+    from autoeval.catalog.standard_compilation import read_repository_config
+
+    params = {}
+    for name in ("benchmark_config.json", "standard_config.json"):
+        if files.get(name):
+            try:
+                params = merge(params, read_repository_config(files[name])["params"])
+            except (KeyError, TypeError, ValueError):
+                # Invalid historical inputs must not hide other selectable versions.
+                return {}
+    return {
+        "output" if key == "max_tokens" else key: values[key]
+        for _, values in agent_settings(params)
+        for key in ("temperature", "top_p", "max_tokens")
+        if type(values.get(key)) in (int, float)
+    }
+
+
+def generation_parameters(config):
+    params = config.get("params") or {}
+    if config.get("subcommand") == "harbor_agent":
+        generation = {}
+        for source in [
+            params.get("sampling_args"),
+            *(settings for _, settings in agent_settings(params)),
+            params.get("llm_kwargs"),
+        ]:
+            if isinstance(source, dict):
+                generation.update({k: v for k, v in source.items() if v is not None})
+        output = generation.get("max_tokens")
+    else:
+        generation = (params.get("model_overrides") or {}).get(
+            "generation_kwargs", params.get("generation_kwargs", params.get("sampling_args"))
+        ) or {}
+        output = generation.get("max_tokens", params.get("max_out_len"))
+    return {
+        "output": output,
+        "temperature": generation.get("temperature"),
+        "top_p": generation.get("top_p"),
+    }
+
+
 def parameter_overlay(standard, values):
     agent = standard["subcommand"] == "harbor_agent"
     if not 1 <= values["concurrency"] <= 256:
@@ -16,11 +70,14 @@ def parameter_overlay(standard, values):
         sampling["max_tokens"] = values["output"]
         params = {"llm_kwargs": sampling, "n_concurrent_trials": values["concurrency"]}
         # Agent-specific model settings may independently own these values.
-        paths = leaves(standard["params"].get("agent_kwargs") or {})
-        for path, value in paths.items():
-            field = path.split(".")[-1]
-            if field in sampling and sampling[field] != value:
-                raise ValueError(f"params.agent_kwargs.{path} 与通用参数 {field} 冲突")
+        for path, settings in agent_settings(params_in):
+            for field, selected in sampling.items():
+                fixed = settings.get(field)
+                if fixed is not None and fixed != selected:
+                    raise ValueError(
+                        f"params.agent_kwargs.{path}.{field} 固定为 {fixed}，"
+                        f"与通用参数 {field}={selected} 冲突"
+                    )
     else:
         generation_cap = (params_in.get("generation_kwargs") or {}).get("max_tokens")
         if generation_cap is not None and generation_cap != values["output"]:

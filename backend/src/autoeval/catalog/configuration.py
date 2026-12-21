@@ -6,7 +6,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import aliased
 
@@ -349,6 +349,7 @@ async def list_configs(
 
 
 class StandardOption(BaseModel):
+    agent_defaults: dict[str, int | float] = Field(default_factory=dict)
     id: uuid.UUID
     source_model: str
     benchmark: str
@@ -391,6 +392,7 @@ async def standard_options(
     limit: int = 100,
     principal: Principal = USER_GUARD,
 ):
+    from autoeval.catalog.custom_parameters import agent_defaults
     from autoeval.catalog.standard_inputs import StandardInputVersion, directory_model_expression
 
     if offset < 0 or not 1 <= limit <= 200:
@@ -405,6 +407,15 @@ async def standard_options(
             StandardInputVersion.benchmark,
             StandardInputVersion.revision,
         )
+        if model_asset_id:
+            query = query.add_columns(
+                case(
+                    (
+                        StandardInputVersion.benchmark.in_(("DeepSWE", "AutomationBench")),
+                        StandardInputVersion.payload["files"],
+                    )
+                ).label("files")
+            )
         rows = (
             (
                 await session.execute(
@@ -417,7 +428,10 @@ async def standard_options(
             .all()
         )
         return {
-            "data": rows[:limit],
+            "data": [
+                StandardOption(**row, agent_defaults=agent_defaults(row.get("files") or {}))
+                for row in rows[:limit]
+            ],
             "next_offset": offset + limit if len(rows) > limit else None,
             "request_id": request.state.request_id,
         }
@@ -467,7 +481,14 @@ async def validate_runnable_item(session, request, body, dataset, params, profil
     if not standard_file:
         raise HTTPException(422, "缺少标准参数原文")
     try:
-        parameter_overlay(read_repository_config(standard_file), params)
+        standard = read_repository_config(standard_file)
+        parameter_overlay(standard, params)
+        startup = source.payload["files"].get("benchmark_config.json")
+        if startup and standard["subcommand"] == "harbor_agent":
+            from autoeval.catalog.standard_compilation import merge
+
+            effective = merge(read_repository_config(startup), standard)
+            parameter_overlay(effective, {**params, "adapter_input": None})
     except ValueError as exc:
         raise HTTPException(422, f"{dataset} · {exc}") from exc
 

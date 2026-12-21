@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel
 from sqlalchemy import select
 
+from autoeval.catalog.custom_parameters import generation_parameters
 from autoeval.catalog.models import DatasetManifest, TestConfigVersion
 from autoeval.catalog.standard_inputs import CompilationDisplayName
 from autoeval.evaluation.sample_progress import planned_sample_count
@@ -172,25 +173,10 @@ async def configuration_review(session, snapshot):
 
 def generation_fields(task):
     config = (task.get("compilation") or {}).get("config") or {}
-    params = config.get("params") or {}
-    agent = config.get("subcommand") == "harbor_agent"
-    if agent:
-        # AutomationBench stores its sampling defaults on the agent. Console
-        # overrides may specify just one field, including a zero temperature.
-        sampling = (params.get("agent_kwargs") or {}).get("sampling_args")
-        generation = dict(sampling) if isinstance(sampling, dict) else {}
-        generation.update(
-            {k: v for k, v in (params.get("llm_kwargs") or {}).items() if v is not None}
-        )
-        limit = generation.get("max_tokens")
-    else:
-        generation = (params.get("model_overrides") or {}).get(
-            "generation_kwargs", params.get("generation_kwargs")
-        ) or {}
-        limit = generation.get("max_tokens", params.get("max_out_len"))
+    generation = generation_parameters(config)
     tool = task.get("tool") or {}
     return {
-        "output_limit": limit,
+        "output_limit": generation["output"],
         "temperature": generation.get("temperature"),
         "top_p": generation.get("top_p"),
         "concurrency": task.get("concurrency"),
