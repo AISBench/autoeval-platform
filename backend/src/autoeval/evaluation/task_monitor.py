@@ -6,6 +6,7 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
 from sqlalchemy import ForeignKey, String, UniqueConstraint, func, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -13,6 +14,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
 from autoeval.evaluation.repetitions import record_key, repetition_fields, section_key
 from autoeval.infrastructure.models import Base, EvaluationRun, Record
+from autoeval.infrastructure.responses import Envelope
 from autoeval.reporting.models import UnifiedArtifact
 
 KNOWN_TOOL_STATES = {
@@ -160,6 +162,52 @@ def observation_expired(source, stamp, now):
     # SSH status and Harbor file scans together can exceed ten seconds per cycle.
     max_age = 45 if source == "harbor_result_files" else 10
     return (now - stamp).total_seconds() > max_age
+
+
+def stage_counts(task, samples, aliases=None):
+    """Only explicit phase observations contribute. Job progress has a different meaning."""
+    aliases = aliases or {}
+    stages = task.get("stages")
+    if not isinstance(stages, dict):
+        return None
+    result = {}
+    allowed = {"waiting", "running", "succeeded", "failed", "cancelled", "timeout"}
+    terminal = allowed - {"waiting", "running"}
+    for name in ("inference", "judging"):
+        stage = stages.get(name)
+        if not isinstance(stage, dict):
+            continue
+        plan = stage.get("planned_ids")
+        expected = samples if name == "inference" else None
+        if isinstance(plan, list) and all(isinstance(v, str) for v in plan):
+            declared = {aliases.get(key,key) for key in plan}
+            if declared <= samples:
+                expected = declared
+        events = stage.get("events")
+        done = {}
+        for event in events if isinstance(events, list) else []:
+            if not isinstance(event, dict):
+                continue
+            key = event.get("sample_id")
+            if isinstance(key, str):
+                key = aliases.get(key, key)
+            status = event.get("status")
+            if (
+                isinstance(key, str)
+                and key in (expected if expected is not None else samples)
+                and isinstance(status, str)
+                and status in terminal
+            ):
+                done[key] = status
+        status = stage.get("status")
+        result[name] = {
+            "status": status if isinstance(status, str) and status in allowed else None,
+            "finish_count": len(done) if isinstance(events, list) else None,
+            "total_count": len(expected) if expected is not None else None,
+            "failed_count": sum(v in ("timeout", "failed") for v in done.values()),
+            "timeout_count": sum(v == "timeout" for v in done.values()),
+        }
+    return result or None
 
 
 def normalize(task, identity, source, observed_at, *, snapshot_kind="live"):
@@ -337,11 +385,40 @@ async def save_observation(sessions, settings, binding_id, task, source, observe
         if binding is None:
             raise ValueError("Monitor binding missing")
         projection = normalize(task, binding.identity, source, observed_at, snapshot_kind=kind)
+        if isinstance(task.get("stages"),dict) and binding.identity.get("dataset"):
+            from autoeval.infrastructure.models import RunSnapshot
+
+            frozen = await session.scalar(
+                select(RunSnapshot).where(RunSnapshot.run_id == binding.run_id)
+            )
+            jobs = frozen.canonical_body.get("inputs", {}).get("tasks", []) if frozen else []
+            planned = [
+                s
+                for job in jobs
+                if section_key(job) == section_key(binding.identity)
+                for s in job["samples"]
+            ]
+            if planned:
+                aliases = {s.get("tool_case_id", s["sample_id"]): s["sample_id"] for s in planned}
+                projection["stages"] = stage_counts(
+                    task, {s["sample_id"] for s in planned}, aliases
+                )
+        if projection.get("stages") and binding.latest:
+            for name, value in (binding.latest.get("stages") or {}).items():
+                projection["stages"].setdefault(name, {**value, "stale": True})
+        if projection.get("stages"):
+            for stage in projection["stages"].values():
+                if not stage.get("stale"):
+                    stage.update(source=source, observed_at=projection["observed_at"])
+        elif (binding.latest or {}).get("stages"):
+            projection["stages"] = {
+                k: {**v, "stale": True} for k, v in binding.latest["stages"].items()
+            }
         if not accept_observation(binding.latest, projection):
             return binding.latest
         # Persist changes/terminal evidence, not a full JSON row every poll.
         changed = not binding.latest or any(
-            projection[k] != binding.latest.get(k)
+            projection.get(k) != binding.latest.get(k)
             for k in [
                 "tool_status",
                 "finish_count",
@@ -352,7 +429,14 @@ async def save_observation(sessions, settings, binding_id, task, source, observe
                 "diagnostics",
             ]
         )
-        if changed:
+
+        def phase_values(value):
+            return {
+                k: {a: b for a, b in v.items() if a != "observed_at"}
+                for k, v in (value.get("stages") or {}).items()
+            }
+
+        if changed or phase_values(projection) != phase_values(binding.latest or {}):
             raw = canonical_manifest(
                 {
                     "projection": projection,
@@ -379,7 +463,23 @@ async def save_observation(sessions, settings, binding_id, task, source, observe
 router = APIRouter(prefix="/api/autoeval/v1/runs", tags=["run monitoring"])
 
 
-@router.get("/{run_id}/monitor")
+class StageObservation(BaseModel, extra="allow"):
+    status: str | None
+    finish_count: int | None
+    total_count: int | None
+    failed_count: int
+    timeout_count: int
+
+
+class MonitorDataset(BaseModel, extra="allow"):
+    stages: dict[str, StageObservation] | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+class RunMonitorView(MonitorDataset):
+    datasets: list[MonitorDataset]
+
+
+@router.get("/{run_id}/monitor", response_model=Envelope[RunMonitorView])
 async def latest(run_id: uuid.UUID, request: Request):
     async with request.app.state.sessions() as session:
         run = await session.get(EvaluationRun, run_id)

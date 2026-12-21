@@ -1,0 +1,40 @@
+# 精度测评过程指标与诊断
+
+对应 [Issue #14](https://github.com/AISBench/autoeval-platform/issues/14)。适用于精度任务的 task-report.v2 数据集结果。性能报告和正式计分沿用原规则。
+
+## 查看过程
+
+在任务运行概览的「指标概览」切换报告版本、数据集与测评序号，选择本版选中用量或截至本版累计用量。点击「查看过程指标」进入报告。也可以从报告的「数据集结果」进入数据集详情。
+
+点击柱形按左闭右开区间筛选，再点一次取消。按 Token 数升降序查看样本，展开详情核对尝试和轮次。历次执行证据是任务级历史，可能包含其他版本。版本内统计只读该份报告归档的计数。旧报告没有过程指标时沿用原页面。
+
+## 指标字典
+
+| RFC 编号 | 字段 | 计算依据 |
+| --- | --- | --- |
+| 1～4 | stages.inference、stages.judging | 分阶段终态 Case 去重，状态由原生事件提供。应判清单缺失时仅显示完成数 |
+| 5、7 | accuracy、mean_score | 核验后的准确率和原生均分，合法零分保留。等权且计分单位完整时允许复算均分 |
+| 6 | best_of_n_accuracy | 仅对冻结 N 和选择器版本与原生记录一致、候选和选中结果齐全的 LLM 样本计分 |
+| 8～10 | case_failure_rate、case_timeout_rate、attempt_error_rate | 每项单独计算可判定终态分母。判分超时保留已知主模型用量 |
+| 11、12 | truncated_case_rate、mean_case_truncation_rate | 截断 Case 占比与逐例截断比例的等权均值。生成记录不全时只接受明确命中 |
+| 13～15 | mean_input_tokens_per_attempt、mean_output_tokens_per_attempt、mean_think_tokens_per_attempt | 各分项按有效尝试统计，估算分列 |
+| 16、19、21 | mean_total_tokens_per_case、mean_output_tokens_per_case、mean_reasoning_tokens_per_case | 各分项先汇总同一 Case 的全部选中试次，再计算完整 Case 均值 |
+| 17、18、20 | mean_content_tokens_per_iteration、mean_output_tokens_per_iteration、mean_reasoning_tokens_per_iteration | 按有对应计数的原生 Agent 轮次统计 |
+| 22 | mean_first_prompt_tokens_per_case | 先平均每例各次尝试的首轮输入，再对 Case 平均 |
+| 23、24 | mean_inference_seconds、mean_judging_seconds | 阶段明示秒数或同一阶段配对时间，缺失时留空 |
+| 25～27 | mean_iterations_per_case、max_iterations_per_case、min_iterations_per_case | 完整轨迹按试次与原生轮 ID 去重，逐例合计后统计 |
+| 28 | case_token_distribution | 每个维度单独计算覆盖、均值、P50、P90、P95 和区间计数。分位数按升序取第 ceil(p × n) 个值 |
+
+百分比返回 0～100。每项含 value、unit、observed、expected、numerator、denominator、source 和 missing_reason。缺失不补零，输入缺失不影响输出。已确认的总量优先，输入和输出都完整时可相加。思考、正文、其他属于输出分项。已归档的旧适配器零值无法追溯区分，不做历史推算。
+
+## 版本与接口
+
+- `GET /api/autoeval/v1/reports/{report_id}` 在已核验的数据集结果中返回可选 `process_metrics`。共同指标在 metrics 下，用量指标及分布按 selected 和 cumulative 隔离。版本列表由 versions 提供。
+- `GET /api/autoeval/v1/reports/{report_id}/process-metrics/cases?dataset_key=GPQA&repeat_index=1&scope=selected&dimension=total&lower=0&upper=20000&order=desc&offset=0&limit=20` 返回 items、total。最多每页 100 条。未设区间时保留缺值样本并置尾。分项和估算字段以对应范围的分布键为准。
+- 报告 ID 绑定不可变摘要和 S3 对象摘要。逐例记录独立分块，详情接口按需读回、校验后筛选分页。明细不可用时返回错误，禁止用最新收集替代。极端单例超过分块预算时保留各项合计并标记 detail_unavailable。
+- `GET /api/autoeval/v1/runs/{run_id}/monitor` 的数据集观测可含 stages。推理和判分各自提供 status、finish_count、total_count、failed_count、timeout_count、source 和 observed_at。保留原 snapshot_kind、stale 及样本归档进度。
+- 数据集、测评序号、样本 ID 和平台归档尝试号共同标识消耗。续跑复用未选样本，重新判分复用原尝试身份。正式成绩、基线、门禁和榜单不读取过程指标。
+
+## 验证入口
+
+在 backend 目录运行 `uv run pytest -q tests/reporting/test_report_process_metrics.py`。浏览器按[浏览器回归说明](../../backend/tests/browser_checks/README.md)运行 test_process_metrics.py。跨版本和 S3 验收按[测试前置条件](../../backend/tests/README.md)运行 test_resume_postgres.py。固定产物可验证基础指标，原生分段、选优、逐轮记录与阶段事件仍需按部署工具版本分别验收。

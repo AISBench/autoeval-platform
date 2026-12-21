@@ -1,0 +1,95 @@
+"""Verify the two entry points with an actual process projection and mock transport."""
+
+import json
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import expect
+
+from autoeval.reporting.process_metrics import project
+
+
+@pytest.mark.parametrize("theme", ["紫色", "金黄色"])
+def test_process_drilldown(browser_page, theme):
+    page, url, _ = browser_page
+    sample = {
+        "case_id": "one",
+        "attempt": 2,
+        "status": "success",
+        "input_tokens": 100,
+        "output_tokens": 80,
+    }
+    projection = project(
+        {"dataset": "GPQA", "samples": [{"sample_id": "one"}]},
+        {"accuracy": 100, "scored_cases": 1},
+        {"cases": [sample]},
+        [{**sample, "attempt": 1}],
+    )
+    page.add_init_script(
+        Path(__file__).with_name("charts.js").read_text(encoding="utf-8")
+        + "const metrics = "
+        + json.dumps(projection)
+        + ";"
+        + """
+        const report = window.chartReport;
+        report.versions = [{id:report.id,version:2},{id:"prior",version:1}];
+        report.summary={...report.summary,expected_samples:1,successful_samples:1,executed_attempts:1,accuracy:100};
+        report.dataset_results = [{dataset_key:"GPQA", evidence_status:"verified",
+          validity:"complete", baseline_comparison:report.baseline_comparison,
+          summary:report.summary,process_metrics:metrics.process_metrics}];
+        const original = window.fetch;
+        window.fetch = async url => {
+          const path=String(url);
+          const respond=data=>new Response(JSON.stringify({data,total:0,next_offset:null}));
+          if(path.endsWith("/reports/prior")) {
+            const old = JSON.parse(JSON.stringify(report));
+            old.id="prior";
+            old.dataset_results[0].process_metrics.cumulative = metrics.process_metrics.selected;
+            return respond(old);
+          }
+          if(path.includes("/case-executions?")) window.evidenceQuery=path;
+          if(path.includes("process-metrics/cases")) {
+            window.caseUrl=path;
+            const row=metrics.process_cases[0];
+            return respond({total:1,items:[{...row,usage:row.cumulative,value:path.includes("dimension=input") ? 200 : 360}]});
+          }
+          if(path.includes("evaluation-tasks/fixture-run")) return respond({
+            id:report.run_id, state:"completed", run_mode:"exploration",report,
+            snapshot:{parameters:{},sample_count:1},cleanup:{state:"cleaned",attempt_count:0},
+            datasets:[{id:"1",dataset:"GPQA",state:"succeeded",selected_cases:1}]
+          });
+          if(path.includes("/runs/") || path.endsWith("evaluation-tasks")) return respond([]);
+          return original(url);
+        };
+        """
+    )
+    page.goto(url + "/#run/fixture-run")
+    page.get_by_role("button", name="外观设置", exact=True).click()
+    page.get_by_role("dialog", name="外观设置").get_by_role("button", name=theme).click()
+    page.keyboard.press("Escape")
+    overview = page.get_by_role("region", name="指标概览")
+    expect(overview).to_contain_text("180 Token")
+    overview.get_by_label("Token 范围").select_option("cumulative")
+    expect(overview).to_contain_text("360 Token")
+    overview.get_by_label("报告版本").select_option("prior")
+    expect(overview).to_contain_text("180 Token")
+    overview.get_by_label("报告版本").select_option("chart-fixture")
+    expect(overview).to_contain_text("360 Token")
+    overview.get_by_text("查看过程指标").click()
+    expect(page.get_by_label("Token 范围")).to_have_value("cumulative")
+    bar = page.locator(".process-bins button").first
+    bar.focus()
+    bar.press("Enter")
+    page.wait_for_function("window.caseUrl?.includes('lower=0')")
+    expect(page.locator(".process-table")).to_contain_text("one")
+    page.locator(".process-table summary").click()
+    expect(page.locator(".process-table")).to_contain_text("尝试 2")
+    page.get_by_text("查看此样本的历次执行证据").click()
+    page.wait_for_function("window.evidenceQuery?.includes('sample_id=one')")
+    page.get_by_text("关闭执行证据").click()
+    page.locator(".process-table summary").click()
+    expect(bar).to_have_attribute("aria-pressed", "true")
+    page.get_by_role("button", name="输入", exact=True).click()
+    page.wait_for_function(
+        "window.caseUrl?.includes('dimension=input') && !window.caseUrl.includes('lower=')"
+    )

@@ -2070,6 +2070,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/autoeval/v1/reports/{report_id}/process-metrics/cases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Process Cases */
+        get: operations["process_cases_api_autoeval_v1_reports__report_id__process_metrics_cases_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/autoeval/v1/runs/{run_id}/badcase-comparison": {
         parameters: {
             query?: never;
@@ -2768,6 +2785,14 @@ export interface components {
             /** Target */
             target: string;
         };
+        /** DatasetReport */
+        DatasetReport: {
+            /** Dataset Key */
+            dataset_key: string;
+            process_metrics?: components["schemas"]["ProcessMetrics"] | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** Decision */
         Decision: {
             /** Expected Revision */
@@ -2958,9 +2983,21 @@ export interface components {
             /** Request Id */
             request_id: string;
         };
+        /** Envelope[ProcessPage] */
+        Envelope_ProcessPage_: {
+            data: components["schemas"]["ProcessPage"];
+            /** Request Id */
+            request_id: string;
+        };
         /** Envelope[ReportView] */
         Envelope_ReportView_: {
             data: components["schemas"]["ReportView"];
+            /** Request Id */
+            request_id: string;
+        };
+        /** Envelope[RunMonitorView] */
+        Envelope_RunMonitorView_: {
+            data: components["schemas"]["RunMonitorView"];
             /** Request Id */
             request_id: string;
         };
@@ -3543,6 +3580,15 @@ export interface components {
             /** Version */
             version: string;
         };
+        /** MonitorDataset */
+        MonitorDataset: {
+            /** Stages */
+            stages?: {
+                [key: string]: components["schemas"]["StageObservation"];
+            } | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** MonitoredInput */
         MonitoredInput: {
             /**
@@ -3840,6 +3886,66 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** ProcessCase */
+        ProcessCase: {
+            /** Sample Id */
+            sample_id: string;
+            /** Failed */
+            failed: boolean | null;
+            /** Timeout */
+            timeout: boolean | null;
+            /** Truncated */
+            truncated: boolean | null;
+            /** Value */
+            value: number | null;
+            /** Usage */
+            usage: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /** ProcessMetric */
+        ProcessMetric: {
+            /** Value */
+            value: number | null;
+            /** Unit */
+            unit: string;
+            /** Numerator */
+            numerator: number | null;
+            /** Denominator */
+            denominator: number;
+            /** Observed */
+            observed: number;
+            /** Expected */
+            expected: number;
+            /** Source */
+            source: string;
+            /** Missing Reason */
+            missing_reason: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ProcessMetrics */
+        ProcessMetrics: {
+            /** Version */
+            version: number;
+            /** Agent */
+            agent: boolean;
+            /** Metrics */
+            metrics: {
+                [key: string]: components["schemas"]["ProcessMetric"];
+            };
+            selected: components["schemas"]["TokenScope"];
+            cumulative: components["schemas"]["TokenScope"];
+        };
+        /** ProcessPage */
+        ProcessPage: {
+            /** Items */
+            items: components["schemas"]["ProcessCase"][];
+            /** Total */
+            total: number;
+        };
         /** ProfileInput */
         ProfileInput: {
             /** Profile Key */
@@ -3925,6 +4031,13 @@ export interface components {
             request_id: string;
             filters: components["schemas"]["ReportFilters"];
         };
+        /** ReportVersion */
+        ReportVersion: {
+            /** Id */
+            id: string;
+            /** Version */
+            version: number;
+        };
         /** ReportView */
         ReportView: {
             /**
@@ -3935,9 +4048,9 @@ export interface components {
             /** Dataset Concurrency */
             dataset_concurrency?: number | null;
             /** Dataset Results */
-            dataset_results?: {
-                [key: string]: unknown;
-            }[] | null;
+            dataset_results?: components["schemas"]["DatasetReport"][] | null;
+            /** Versions */
+            versions?: components["schemas"]["ReportVersion"][] | null;
             /** Id */
             id: string;
             /** Run Id */
@@ -4023,6 +4136,17 @@ export interface components {
             remote_model: string | null;
             /** Resource Kind */
             resource_kind?: string | null;
+        };
+        /** RunMonitorView */
+        RunMonitorView: {
+            /** Stages */
+            stages?: {
+                [key: string]: components["schemas"]["StageObservation"];
+            } | null;
+            /** Datasets */
+            datasets: components["schemas"]["MonitorDataset"][];
+        } & {
+            [key: string]: unknown;
         };
         /** SSHCredential */
         SSHCredential: {
@@ -4140,6 +4264,21 @@ export interface components {
             harbor_revision: string;
             /** Tool Root */
             tool_root: string;
+        };
+        /** StageObservation */
+        StageObservation: {
+            /** Status */
+            status: string | null;
+            /** Finish Count */
+            finish_count: number | null;
+            /** Total Count */
+            total_count: number | null;
+            /** Failed Count */
+            failed_count: number;
+            /** Timeout Count */
+            timeout_count: number;
+        } & {
+            [key: string]: unknown;
         };
         /** StandardConfigOption */
         StandardConfigOption: {
@@ -4435,6 +4574,17 @@ export interface components {
             completed: number;
             /** Failed Cancelled */
             failed_cancelled: number;
+        };
+        /** TokenScope */
+        TokenScope: {
+            /** Metrics */
+            metrics: {
+                [key: string]: components["schemas"]["ProcessMetric"];
+            };
+            /** Case Token Distribution */
+            case_token_distribution: {
+                [key: string]: components["schemas"]["ProcessMetric"];
+            };
         };
         /** ToolContract */
         ToolContract: {
@@ -5419,7 +5569,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["Envelope_RunMonitorView_"];
                 };
             };
             /** @description Validation Error */
@@ -8830,6 +8980,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_dict_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    process_cases_api_autoeval_v1_reports__report_id__process_metrics_cases_get: {
+        parameters: {
+            query: {
+                dataset_key: string;
+                repeat_index?: number;
+                scope?: "selected" | "cumulative";
+                dimension?: "input" | "output" | "total" | "reasoning" | "think" | "content" | "other" | "think_estimated" | "content_estimated" | "other_estimated";
+                lower?: number | null;
+                upper?: number | null;
+                order?: "asc" | "desc";
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                report_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_ProcessPage_"];
                 };
             };
             /** @description Validation Error */

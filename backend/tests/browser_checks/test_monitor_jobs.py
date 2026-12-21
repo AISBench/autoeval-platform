@@ -61,6 +61,22 @@ def test_monitor_jobs(browser_page, theme):
                         **measurements[index],
                         "attempt": attempt,
                         "tool_status": status,
+                        "stages": {
+                            "inference": {
+                                "finish_count": 5,
+                                "total_count": 5,
+                                "status": "succeeded",
+                                "failed_count": 0,
+                                "timeout_count": 0,
+                            },
+                            "judging": {
+                                "finish_count": 4,
+                                "total_count": 5,
+                                "status": "failed",
+                                "failed_count": 1,
+                                "timeout_count": 1,
+                            },
+                        },
                         "finish_count": 3,
                         "total_count": 5,
                         "snapshot_kind": "final",
@@ -79,6 +95,9 @@ def test_monitor_jobs(browser_page, theme):
     page.get_by_role("button", name="外观设置", exact=True).click()
     page.get_by_role("dialog", name="外观设置").get_by_role("button", name=theme).press("Enter")
     page.keyboard.press("Escape")
+    progress = page.get_by_label("数据集最新执行进度")
+    expect(progress).to_contain_text("推理 · 执行成功 · 完成 5 / 5")
+    expect(progress).to_contain_text("判分 · 执行失败 · 完成 4 / 5")
     page.get_by_role("button", name="监控快照", exact=True).click()
     jobs_view = page.locator(".monitor-jobs")
     rows = jobs_view.locator("summary")
@@ -92,7 +111,7 @@ def test_monitor_jobs(browser_page, theme):
     second.press("Enter")
     opened = jobs_view.locator("details[open]")
     expect(opened).to_have_count(1)
-    expect(opened).to_contain_text("执行失败")
+    expect(opened).to_contain_text("判分 · 执行失败 · 完成 4 / 5 · 失败 1（超时 1）")
     expect(opened).to_contain_text("a" * 40)
     expect(opened.locator(".monitor-output-path code")).to_have_text(
         [jobs[i]["environment"]["host_output_path"] for i in (2, 0)]

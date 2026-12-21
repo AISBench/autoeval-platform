@@ -4,6 +4,7 @@ import { ReportHint } from "./ReportHint";
 import { validityLabels } from "../../shared/status";
 import { ArrowRight } from "lucide-react";
 import { PerformanceReport, type NativePerformance } from "./PerformanceReport";
+import { ProcessPanel, ProcessSummary } from "./ProcessMetrics";
 import { type DatasetChartResult, ReportCharts } from "./ReportCharts";
 import { CopyIdentifier } from "../../shared/ui/CopyIdentifier";
 import { CaseHistory } from "./CaseHistory";
@@ -49,6 +50,7 @@ type BaselineComparison = {
 };
 
 export type Report = {
+  versions?: { id: string; version: number }[];
   task_type?: "accuracy" | "performance" | "other";
   dataset_key?: string;
   execution_kind?: string;
@@ -123,7 +125,16 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
     setEvidenceRequested(false);
     setEvidenceOpen(false);
     apiGet<Report>(`/reports/${id}`, controller.signal)
-      .then(setReport)
+      .then(value => {
+        if (controller.signal.aborted) return;
+        const label = new URLSearchParams(location.hash.split("?")[1]).get("process");
+        if (label && value.dataset_results?.some(d => d.process_metrics && measurementLabel(d) === label)) {
+          setView("数据集结果");
+          setDatasetKey(label);
+          setTab("过程指标");
+        }
+        setReport(value);
+      })
       .catch(() => {
         if (!controller.signal.aborted) setMessage("报告不存在或无法读取。");
       });
@@ -275,6 +286,14 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
             <span>运行方式 <b>{report.dataset_concurrency == null ? "待确认" : report.dataset_concurrency > 1 ? "并行" : "串行"} · 探索</b></span>
           </div>
           <ReportCharts report={report} datasets={datasets} />
+          {verified && datasets.filter(d => d.process_metrics && d.evidence_status === "verified").map(d =>
+            <section className="process-block" key={measurementLabel(d)}>
+              <div className="process-tools"><h3>{measurementLabel(d)} · 本版选中用量</h3>
+                <button className="link" onClick={() => { setView("数据集结果"); setTab("过程指标"); setDatasetKey(measurementLabel(d)); }}>查看过程指标</button>
+              </div>
+              <ProcessSummary dataset={d} />
+            </section>)}
+
         </>}
         {view === "数据集结果" && <section className="report-datasets-tab">
           <div className="table-wrap">
@@ -327,7 +346,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
           <span className={`coverage ${coverage}`}>{validityLabels[selected.validity] ?? selected.validity}</span>
         </div>
         <div className="tabs">
-          {["结果分析", "样本明细", "报告证据"].map((name) => (
+          {["结果分析", ...(selected.process_metrics ? ["过程指标"] : []), "样本明细", "报告证据"].map((name) => (
             <button
               className={tab === name ? "active" : ""}
               key={name}
@@ -340,6 +359,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
 
         {tab === "结果分析" ? (
           <>
+            <ProcessSummary dataset={selected} />
             <div className="report-quality-metrics">
               <div>
                 <span>准确率{accuracyLabel}</span>
@@ -381,7 +401,8 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
               <button className="link" onClick={() => { setDatasetKey(null); setView("智能分析"); }}>前往智能分析</button>
             </p>
           </>
-        ) : tab === "样本明细" ? <CaseHistory initialRun={report.run_id}
+        ) : tab === "过程指标" ? <ProcessPanel report={report} selected={selected} select={setDatasetKey} />
+          : tab === "样本明细" ? <CaseHistory initialRun={report.run_id}
           fixedDataset={report.dataset_results || indexedDatasets ? measurementLabel(selected) : undefined} datasets={datasets} /> : (
           <section>
             <p className="report-evidence-action">

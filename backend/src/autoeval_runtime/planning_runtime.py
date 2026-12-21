@@ -990,6 +990,13 @@ def restore_accuracy_indices(result, contract):
             raise ValueError("Unified output exceeds frozen accuracy slice")
         case["native_case_id"] = index
         case["case_id"] = mapping[index]
+    selection = result.get("best_of_n")
+    if isinstance(selection, dict) and isinstance(selection.get("samples"), dict):
+        groups = selection["samples"]
+        if all(index in mapping for index in groups):
+            selection["samples"] = {mapping[index]: value for index, value in groups.items()}
+        else:
+            result.pop("best_of_n", None)
 
 
 def collect_terminal_harbor_trials(output, credential):
@@ -1713,6 +1720,13 @@ def execute(folder, spec):
                             finish_count=len(found),
                             total_count=len(contract["case_ids"]),
                             source="aisbench_native_predictions",
+                            stages={"inference": {
+                                "planned_ids": contract["case_ids"],
+                                "events": [
+                                    {"sample_id": key, "status": "succeeded" if entry[0]["success"] else "failed"}
+                                    for key,entry in found.items()
+                                ],
+                            }},
                             process_id=proc.pid,
                             start_time=start,
                             snapshot_kind="final" if final else "live",

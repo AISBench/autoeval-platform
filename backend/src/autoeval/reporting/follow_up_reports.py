@@ -5,10 +5,13 @@ from types import SimpleNamespace
 
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
 from autoeval.evaluation.repetitions import repetition_fields, section_key
+from autoeval.reporting.process_metrics import project
 from autoeval.reporting.task_reports import checksum, dataset_context, scored_summary
 
 
-async def build_follow_up_report(settings, run_id, frozen, case_evidence, historical_state):
+async def build_follow_up_report(
+    settings, run_id, frozen, case_evidence, historical_state, records=()
+):
     """Each identity maps to the evidence selected from a single execution group."""
     datasets = []
     for task in frozen["inputs"]["tasks"]:
@@ -53,6 +56,20 @@ async def build_follow_up_report(settings, run_id, frozen, case_evidence, histor
         }
         raw = canonical_manifest(combined)
         summary = scored_summary(raw, task, require_attempt_group=True)
+        selected_ids = {ref["id"] for entry in index for ref in entry["attempts"]}
+        history = []
+        for prior in records:
+            if (
+                prior.dataset_key != dataset
+                or getattr(prior, "repeat_index", 1) != task.get("repeat_index", 1)
+                or str(prior.id) in selected_ids
+                or not prior.object_key
+            ):
+                continue
+            metadata = prior.tool_metadata or {}
+            if metadata.get("process_trial"):
+                metadata = {"archived_trial": metadata["process_trial"]}
+            history.append({**metadata, "case_id": prior.sample_id, "attempt": prior.attempt_no})
         sha = checksum(combined)
         index_number = task.get("repeat_index", 1)
         folder = "" if index_number == 1 else f"repeat-{index_number}/"
@@ -70,6 +87,7 @@ async def build_follow_up_report(settings, run_id, frozen, case_evidence, histor
                 "context": dataset_context(frozen, task),
                 "archive": {"object_key": key, "sha256": sha, "kind": "follow_up"},
                 "case_index": index,
+                **project(task, summary, combined, history),
             }
         )
     complete = all(dataset["validity"] == "complete" for dataset in datasets)
@@ -79,7 +97,11 @@ async def build_follow_up_report(settings, run_id, frozen, case_evidence, histor
         **({"job_count": len(datasets)} if any("repeat_index" in d for d in datasets) else {}),
         "scoring_status": "succeeded" if complete else "partial",
         "dataset_results": [
-            {"dataset_key": dataset["dataset_key"], **repetition_fields(dataset), "summary": dataset["summary"]}
+            {
+                "dataset_key": dataset["dataset_key"],
+                **repetition_fields(dataset),
+                "summary": dataset["summary"],
+            }
             for dataset in datasets
         ],
     }

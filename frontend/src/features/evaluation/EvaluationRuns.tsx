@@ -18,6 +18,7 @@ import { useDefaultConfig, useOptions } from "./hooks";
 import { useExplorationSubmission } from "./submitIntent";
 import { usePolling } from "../../shared/hooks/usePolling";
 import { cleanupStatus, datasetStatus, executionStatus, taskStatus, validityLabels } from "../../shared/status";
+import { TaskMetrics } from "../reporting/ProcessMetrics";
 import type { Report } from "../reporting/ReportView";
 import { CaseHistory } from "../reporting/CaseHistory";
 import { FollowUpConfirmation, type CaseTarget } from "./FollowUpConfirmation";
@@ -355,7 +356,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
               {detail.datasets?.map(d => <p key={d.id}><b>{measurementLabel(d)}</b> · {datasetStatus(d.state).label} · {formatDuration(d.actual_duration_sec)}</p>)}
               {detail.report && <a className="link" href={`#report/${detail.report.id}`}>查看性能指标和原生 CSV</a>}
             </section> : <>
-            {!!detail.datasets?.length && <section className="run-section" aria-label="数据集执行结果">
+            {!!detail.datasets?.length && <TaskMetrics key={detail.id + reportId} report={verified} generated={!!reportId} jobs={detail.datasets} showCases={showCases} fallback={<section className="run-section" aria-label="数据集执行结果">
               <div className="spread"><h2>数据集执行结果</h2>
                 {detail.dataset_report && <ManagementDrawer title="数据集报告与证据">
                   <button onClick={() => void apiGet(`/evaluation-tasks/${detail.id}/report`).then(setReportEvidence).catch(() => setMessage("报告证据读取或完整性校验失败"))}>读取归档报告</button>
@@ -382,7 +383,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                   </tr>;
                 })}</tbody>
               </table></TableWrap>
-            </section>}
+            </section>} />}
             {detail.datasets?.some(d => d.summary?.recovery_report_id) && <p className="notice">本任务已从同次执行的原始产物恢复评分与归档；原失败历史保留，未重新调用模型。正式成绩见关联报告。</p>}
             <section id="case-detail" ref={caseSection} tabIndex={-1} className="run-section" data-testid="case-detail" aria-label="样本执行记录">
               <CaseHistory key={`${detail.id}:${terminal(detail.state)}`} initialRun={detail.id} taskView hasOutcome={Boolean(detail.outcome)} filterRequest={caseFilter} showPending={detail.follow_up_enabled && (detail.state === "failed" || detail.state === "cancelled")} datasets={detail.datasets ?? []}

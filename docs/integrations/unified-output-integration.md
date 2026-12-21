@@ -43,3 +43,12 @@ task-plan 本轮不实现，继续显示“暂无可靠估算”。真实 GPQA�
 从 `backend/` 运行 `uv run pytest -q -rs tests/reporting/test_unified_outputs.py tests/configuration/test_standard_inputs.py`，验证固定样本解析、尝试历史和配置契约。在已迁移的隔离 PostgreSQL 和测试 S3 上，归档专项目标为 `tests/reporting/test_unified_outputs.py::test_archive_idempotency_conflict_and_original_bytes`，启用条件见[核心测试说明](../../backend/tests/README.md)。
 
 浏览器在本地 Vite 上运行 `uv run pytest -q tests/browser_checks/test_mocked_flows.py`，使用 `AE_BROWSER_TEST=1` 和本地前端 URL，验证报告图表、证据与样本明细导航。[浏览器检查](../../backend/tests/browser_checks/README.md)
+
+## 精度过程指标扩展
+
+[过程指标字典与查询](../reporting/process-metrics.md)列出可选字段、范围和历史语义。旧版统一输出可继续解析。相邻适配器仓库的新增能力需随工具镜像更新后才会进入远端执行链，本文开头的历史固定版本不包含这些扩展。
+
+- 单次尝试可附带 process，包含 total_tokens、reasoning_tokens、think_tokens、content_tokens、other_tokens、inference_seconds、judging_seconds、timeout 和 timeout_stage。缺失用量留空。Agent 轨迹按原生轮次先后提供 iterations，保留 id、input_tokens、output_tokens、reasoning_tokens 和 content_tokens，完整时声明 iterations_complete。
+- generations 按生成 ID 保留 finish_reason。仅在有完整生成集合时声明 generations_complete。原始模型输出的分片仅在适配器内合并。采用 think-v1 模板时，上游提供同一次生成的 answer_fragments、token_offsets 和记录级 tokenizer_version。也可在适配器环境配置 AE_PROCESS_TOKENIZER_JSON、AE_PROCESS_TOKENIZER_VERSION 和可选 tokenizers 包进行本地分词。分词器版本须匹配。每次生成可用 iteration_id 关联迭代，non_answer_tokens 仅计与回答区域互斥的工具参数或控制符。仅对可靠对齐、分项合计匹配的结果输出估算，保留规则与分词器版本。禁止传入提示词、工具参数或引用示例作为回答区域。
+- 原生选优由结果文件中的 best_of_n 提供 n、selector_version 和按样本 ID 索引的 samples。每例提供候选 ID 到正确性布尔值的 candidates 映射及 selected 候选 ID。冻结编译参数 params.best_of_n 必须有一致的 n 和 selector_version。没有该契约的工具保留缺失状态。
+- 作业进度可提供 stages.inference、stages.judging。每项可附带 status、planned_ids 和 events，事件仅使用 sample_id、status。平台按冻结清单过滤，分别统计 succeeded、failed、timeout、cancelled 终态。推理状态不依据判分、归档或工具退出状态推断。

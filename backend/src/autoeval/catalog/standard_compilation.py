@@ -41,6 +41,7 @@ COMMON = {
     "keep_container",
 }
 ACCURACY = {
+    "best_of_n",
     "model_type",
     "datasets",
     "dataset_test_range",
@@ -203,6 +204,7 @@ def validate_config(value):
         raise ValueError("extra_cli_args can bypass standard constraints")
     params = value["params"]
     dictionaries = {
+        "best_of_n",
         "generation_kwargs",
         "llm_kwargs",
         "model_info",
@@ -320,6 +322,16 @@ def validate_config(value):
             raise ValueError("Positive value required: " + key)
     if "datasets" in params and not params["datasets"]:
         raise ValueError("datasets cannot be empty")
+    if "best_of_n" in params:
+        policy = params["best_of_n"]
+        if (
+            set(policy) != {"n", "selector_version"}
+            or type(policy.get("n")) is not int
+            or policy["n"] < 1
+            or not isinstance(policy.get("selector_version"), str)
+            or not policy["selector_version"].strip()
+        ):
+            raise ValueError("Invalid native best_of_n policy")
     reject_secrets(value)
     return value
 

@@ -144,6 +144,7 @@ contract = spec.get('harbor_dispatch_contract') or {}
 expected = set(contract.get('case_ids', []))
 aliases = contract.get('aliases', {})
 done = set()
+judged = []
 output = Path(os.environ.get('AE_JOB_OUTPUT_DIR', root / 'output'))
 for path in output.rglob('result.json'):
     if path.is_symlink() or not path.resolve().is_relative_to(output.resolve()):
@@ -164,10 +165,18 @@ for path in output.rglob('result.json'):
     case_id = aliases.get(name, name)
     if not expected or case_id in expected:
         done.add(case_id)
+        verifier = result.get('verifier_result')
+        error = result.get('exception_info')
+        code = error.get('exception_type') if isinstance(error, dict) else None
+        if code == 'VerifierTimeoutError':
+            judged.append({'sample_id':case_id,'status':'timeout'})
+        elif isinstance(verifier,dict) and isinstance(verifier.get('rewards'),dict) and verifier['rewards']:
+            judged.append({'sample_id':case_id,'status':'succeeded'})
 
 print(json.dumps({
     'job_id': root.name, 'source': 'harbor_result_files',
     'finish_count': len(done), 'total_count': len(expected) or None,
+    **({'stages':{'judging':{'events':judged}}} if judged else {}),
     'observed_at': datetime.now(timezone.utc).isoformat(), 'snapshot_kind': 'live',
 }))
 """

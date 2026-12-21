@@ -1,0 +1,19 @@
+.process-block { display: grid; min-width: 0; gap: 16px; }
+.process-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.process-tools :is(h2,h3) { margin: 0 auto 0 0; }
+.process-tools select { width: auto; max-width: 100%; }
+.process-cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit,minmax(min(100%,160px),1fr)); }
+.process-cards .case-stat { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 10px; }
+.process-cards strong { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.process-cards small { color: var(--muted); }
+.process-bins { display: flex; align-items: end; overflow-x: auto; padding: 6px; gap: 6px; }
+.process-bins button { display: grid; flex: 1 0 92px; gap: 8px; height: auto; padding: 8px 4px; white-space: normal; justify-items: center; grid-template-columns: minmax(0, 1fr); }
+.process-bins i { width: 74%; background: var(--accent); border-radius: 4px 4px 0 0; }
+.process-bins small { font-size: 12px; min-height: 38px; }
+.process-block button:hover { background: var(--accent-hover); }
+.process-block button[aria-pressed=true] { border-color: var(--accent-border); background: var(--accent-soft); color: var(--primary); }
+.process-block :is(button,select,summary,a):focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.process-table { overflow-x: auto; }
+.process-table td { max-width: 460px; overflow-wrap: anywhere; white-space: normal; }
+.process-table summary { cursor: pointer; color: var(--primary); }
+.process-table details p { font-variant-numeric: tabular-nums; }

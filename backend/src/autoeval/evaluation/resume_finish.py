@@ -74,7 +74,7 @@ async def finish_round(sessions, settings, run_id, round_id, frozen, children, c
         cancelled = cancelled or run.cancel_requested_at is not None
         historical_state = "cancelled" if cancelled else "completed"
         report_body = await build_follow_up_report(
-            settings, run_id, frozen, selected, historical_state
+            settings, run_id, frozen, selected, historical_state, records
         )
         projection = execution_projection(
             frozen["inputs"]["tasks"],

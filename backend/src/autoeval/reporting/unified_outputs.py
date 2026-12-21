@@ -19,6 +19,7 @@ from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, storage, write_manifest
 from autoeval.infrastructure.models import EvaluationRun
 from autoeval.reporting.models import CaseExecutionRecord, UnifiedCollection
+from autoeval.reporting.process_metrics import trial
 from autoeval.reporting.result_identity import DEEPSWE_APPLY_FAILED, deepswe_apply_failed
 
 
@@ -328,7 +329,19 @@ async def archive_output(
                     error_code=None
                     if case["status"] == "success"
                     else case.get("error_code", "UPSTREAM_EXECUTION_FAILURE"),
-                    tool_metadata={k: v for k, v in case.items() if k != "raw"},
+                    tool_metadata={
+                        **{k: v for k, v in case.items() if k != "raw"},
+                        **(
+                            {
+                                "process_trial": trial(
+                                    {**case["raw"], "attempt": case["attempt_no"]},
+                                    case["dataset_key"],
+                                )
+                            }
+                            if case["raw"].get("process")
+                            else {}
+                        ),
+                    },
                 )
             )
             if json.loads(raw).get("subcommand") == "harbor_agent":

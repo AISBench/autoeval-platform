@@ -129,13 +129,15 @@ def test_repeated_submission_and_sample_filter(browser_page, theme):
     )
     strategy.screenshot(path=artifacts / f"strategy-{theme}.png")
     submit.click()
-    rows = page.get_by_role("region", name="数据集执行结果").locator("tbody tr")
-    expect(rows).to_have_count(3)
+    overview = page.get_by_role("region", name="指标概览")
+    expect(overview.get_by_text("待生成")).to_have_count(6)
+    selector = overview.get_by_label("数据集与测评序号")
+    expect(selector.locator("option")).to_have_count(3)
     assert len(sent) == 1 and sent[0]["dataset_concurrency"] == 2
     assert len(sent[0]["tasks"]) == 1 and sent[0]["tasks"][0]["repeat_count"] == 3
-    expect(rows.nth(1)).to_contain_text("第 2 次")
+    selector.select_option(index=1)
     with page.expect_request("**/case-executions?*repeat_index=2*") as cases:
-        rows.nth(1).get_by_text("查看样本", exact=True).click()
+        overview.get_by_text("查看样本", exact=True).click()
     assert parse_qs(urlsplit(cases.value.url).query)["dataset_key"] == ["GPQA"]
 
 

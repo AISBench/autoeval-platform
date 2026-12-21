@@ -75,6 +75,14 @@ def normalize_result_identities(result, dataset, config, samples):
     sample_ids = {s["sample_id"] for s in samples}
     if not isinstance(value.get("cases"), list):
         raise ValueError("Invalid result cases")  # noqa: TRY004 - result validation contract
+    selection = value.get("best_of_n")
+    if isinstance(selection, dict) and isinstance(selection.get("samples"), dict):
+        groups = selection["samples"]
+        mapped = {aliases.get(key, key): group for key, group in groups.items()}
+        if len(groups) == len(mapped) and set(mapped) == sample_ids:
+            selection["samples"] = mapped
+        else:
+            value.pop("best_of_n",None)
     recovered_score = False
     for index, case in enumerate(value["cases"]):
         if not isinstance(case, dict):

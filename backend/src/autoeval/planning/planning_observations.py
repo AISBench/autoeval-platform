@@ -115,6 +115,7 @@ async def publish(sessions, settings, run_id, child, progress):
         else (binding.latest or {}).get("total_count"),
         "progress_description": description,
         "online_badcase": progress.get("online_badcase"),
+        **({"stages":progress["stages"]} if isinstance(progress.get("stages"),dict) else {}),
     }
     accepted = await save_observation(
         sessions,

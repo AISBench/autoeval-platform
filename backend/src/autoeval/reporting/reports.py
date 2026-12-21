@@ -7,11 +7,12 @@ from contextlib import closing
 from datetime import UTC, datetime
 from functools import partial
 from time import perf_counter
+from types import SimpleNamespace
 from typing import Any, Literal
 
 import anyio
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import String, and_, case, cast, func, literal_column, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
@@ -42,10 +43,45 @@ ADMIN_GUARD = Depends(require_admin)
 USER_GUARD = Depends(require_user)
 
 
+class ProcessMetric(BaseModel, extra="allow"):
+    value: int | float | None
+    unit: str
+    numerator: int | float | None
+    denominator: int
+    observed: int
+    expected: int
+    source: str
+    missing_reason: str | None
+
+
+class TokenScope(BaseModel):
+    metrics: dict[str, ProcessMetric]
+    case_token_distribution: dict[str, ProcessMetric]
+
+
+class ProcessMetrics(BaseModel):
+    version: int
+    agent: bool
+    metrics: dict[str, ProcessMetric]
+    selected: TokenScope
+    cumulative: TokenScope
+
+
+class DatasetReport(BaseModel, extra="allow"):
+    dataset_key: str
+    process_metrics: ProcessMetrics | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+class ReportVersion(BaseModel):
+    id: str
+    version: int
+
+
 class ReportView(BaseModel):
     task_type: Literal["accuracy", "performance", "other"]
     dataset_concurrency: int | None = None
-    dataset_results: list[dict] | None = None
+    dataset_results: list[DatasetReport] | None = None
+    versions: list[ReportVersion] | None = Field(default=None, exclude_if=lambda v: v is None)
     id: str
     run_id: str
     execution_kind: str
@@ -267,6 +303,10 @@ async def catalog(
 
 @router.get("/{report_id}", response_model=Envelope[ReportView])
 async def detail(report_id: uuid.UUID, request: Request):
+    return await _detail(report_id, request)
+
+
+async def _detail(report_id, request, *, cases=False):
 
     try:
         async with request.app.state.sessions() as session:
@@ -297,6 +337,11 @@ async def detail(report_id: uuid.UUID, request: Request):
             if row is None:
                 raise HTTPException(404, "Report not found")
 
+            if cases:
+                status, body = await verified_report_body(request.app.state.settings, *row)
+                if status != "verified" or not body:
+                    raise HTTPException(409, "Report evidence unavailable")
+                return body.get("datasets", [])
             baselines = (await session.scalars(select(BenchmarkBaseline))).all()
 
             job = await session.scalar(
@@ -318,6 +363,13 @@ async def detail(report_id: uuid.UUID, request: Request):
                 evidence_status=status,
             )
 
+            if body and any(d.get("process_metrics") for d in body.get("datasets", [])):
+                versions = await session.execute(
+                    select(EvaluationReport.id, EvaluationReport.version)
+                    .where(EvaluationReport.run_id == row[0].run_id)
+                    .order_by(EvaluationReport.version.desc())
+                )
+                data["versions"] = [{"id": str(key), "version": v} for key, v in versions]
             attach_datasets(data, body, baselines)
 
     except SQLAlchemyError as exc:
@@ -515,7 +567,11 @@ def attach_datasets(data, body, baselines, *, summary_only=False):
 
     data["dataset_results"] = [
         {
-            **d,
+            **{
+                k: v
+                for k, v in d.items()
+                if k != "process_archives" and (k != "case_index" or "process_metrics" not in d)
+            },
             "evidence_status": "verified" if d["archive"] else "missing",
             "baseline_comparison": compare_baseline(d["summary"], d["context"], baselines),
             "nomination_dataset": report_dataset(d["context"]),
@@ -527,3 +583,97 @@ def attach_datasets(data, body, baselines, *, summary_only=False):
         }
         for d in body["datasets"]
     ]
+
+
+class ProcessCase(BaseModel, extra="allow"):
+    sample_id: str
+    failed: bool | None
+    timeout: bool | None
+    truncated: bool | None
+    value: int | None
+    usage: dict
+
+
+class ProcessPage(BaseModel):
+    items: list[ProcessCase]
+    total: int
+
+
+@router.get("/{report_id}/process-metrics/cases", response_model=Envelope[ProcessPage])
+async def process_cases(
+    report_id: uuid.UUID,
+    request: Request,
+    dataset_key: str,
+    repeat_index: int = Query(1, ge=1, le=10),
+    scope: Literal["selected", "cumulative"] = "selected",
+    dimension: Literal[
+        "input",
+        "output",
+        "total",
+        "reasoning",
+        "think",
+        "content",
+        "other",
+        "think_estimated",
+        "content_estimated",
+        "other_estimated",
+    ] = "total",
+    lower: int | None = Query(None, ge=0),
+    upper: int | None = Query(None, ge=0),
+    order: Literal["asc", "desc"] = "desc",
+    offset: int = Query(0, ge=0),
+    limit: int = Query(25, ge=1, le=100),
+):
+    sections = await _detail(report_id, request, cases=True)
+    section = next(
+        (
+            d
+            for d in sections
+            if d["dataset_key"] == dataset_key and d.get("repeat_index", 1) == repeat_index
+        ),
+        None,
+    )
+    if section is None or "process_archives" not in section:
+        raise HTTPException(404, "Process metrics unavailable")
+    if lower is not None and upper is not None and lower >= upper:
+        raise HTTPException(422, "Invalid token range")
+    records = []
+    try:
+        for ref in section["process_archives"]:
+            chunk = await asyncio.to_thread(
+                read_manifest, request.app.state.settings, SimpleNamespace(**ref)
+            )
+            records.extend(chunk["cases"])
+    except (BotoCoreError, ClientError, ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(503, "Process evidence unavailable") from exc
+    rows = case_page(records, scope, dimension, order, lower, upper)
+    return {
+        "data": {"items": rows[offset : offset + limit], "total": len(rows)},
+        "request_id": request.state.request_id,
+    }
+
+
+def case_page(records, scope, dimension, order, lower, upper):
+    field = dimension.removesuffix("_estimated")
+    source = "estimated" if field != dimension else "native"
+    rows = []
+    for record in records:
+        usage = record[scope]
+        value = usage[field]
+        if field in ("think", "content", "other") and usage["source"] != source:
+            value = None
+        if lower is not None and (value is None or value < lower):
+            continue
+        if upper is not None and (value is None or value >= upper):
+            continue
+        rows.append(
+            {
+                **{k: v for k, v in record.items() if k not in ("selected", "cumulative")},
+                "usage": usage,
+                "value": value,
+            }
+        )
+    sign = 1 if order == "asc" else -1
+    return sorted(
+        rows, key=lambda r: (r["value"] is None, sign * (r["value"] or 0), r["sample_id"])
+    )

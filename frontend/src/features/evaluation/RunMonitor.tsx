@@ -32,6 +32,7 @@ type Monitor = {
   attempt?: number;
   process_id?: number;
   tool_status?: string;
+  stages?: Record<string, { stale?: boolean; status: string | null; finish_count: number | null; total_count: number | null; failed_count: number; timeout_count: number }>;
   finish_count?: number | null;
   total_count?: number | null;
   observed_at?: string;
@@ -60,6 +61,7 @@ const SNAPSHOT_LABEL: Record<string, string> = {
   last_observed: "最后观测",
 };
 const STATUS_LABEL: Record<string, string> = {
+  waiting: "等待中", running: "执行中", cancelled: "已取消", timeout: "已超时",
   finish: "已完成",
   finished: "已完成",
   inferencing: "推理中",
@@ -248,6 +250,14 @@ function groupAttempts(items: NonNullable<Monitor["datasets"]>) {
   });
 }
 
+function StageProgress({ value }: { value?: Pick<Monitor, "stages"> | null }) {
+  return <>{Object.entries(value?.stages ?? {}).map(([key, stage]) => <p key={key}>
+        {key === "inference" ? "推理" : "判分"} · {stage.status ? STATUS_LABEL[stage.status] || stage.status : "未采集状态"}
+        {stage.stale && "（最后观测）"}{" · 完成 "}{stage.finish_count ?? "—"}{stage.total_count != null && " / " + stage.total_count}
+        {stage.finish_count != null && <> · 失败 {stage.failed_count}（超时 {stage.timeout_count}）</>}
+      </p>)}</>;
+}
+
 export function RunProgress({ runId, terminal, stage, state, createdAt, events = [], performanceTask = false, results = [], action, caseErrors = 0 }: {
   caseErrors?: number;
   runId: string; terminal: boolean; stage: string; state: string; createdAt?: string; events?: ProgressEvent[]; results?: DatasetResult[]; performanceTask?: boolean; action?: ReactNode;
@@ -306,11 +316,12 @@ export function RunProgress({ runId, terminal, stage, state, createdAt, events =
         const saved = datasetSampleProgress(results.find(row => measurementLabel(row) === name));
         return <div key={name}>
           <div><b>{name}</b>{!terminal && latest?.tool_status && <span> · {STATUS_LABEL[latest.tool_status] ?? latest.tool_status}</span>}</div>
+          <StageProgress value={latest} />
           <MonitorProgress value={latest ?? null} saved={saved} error={Boolean(error)} terminal={terminal} />
         </div>;
       })}
-    </div> : <MonitorProgress value={datasets[0]?.latest ?? value} saved={datasetSampleProgress(results[0])}
-      error={Boolean(error)} terminal={terminal} />)}
+    </div> : <><StageProgress value={datasets[0]?.latest ?? value} /><MonitorProgress value={datasets[0]?.latest ?? value} saved={datasetSampleProgress(results[0])}
+      error={Boolean(error)} terminal={terminal} /></>)}
     {recoveredAfterEnd && <p>总耗时截至原始运行结束。</p>}
     {(value?.stale || error) && <p className="notice" role="status">{error ? "读取监控接口失败，保留上次观测。" : "监控数据更新延迟，保留上次观测。"}</p>}
   </section>;
@@ -381,6 +392,7 @@ function MonitorJob({ name, result, attempts, group, terminal, error }: {
       <span className="monitor-job-toggle"><span>详情</span><ChevronDown size={16} aria-hidden="true" /></span>
     </summary>
     <div className="monitor-job-body">
+      <StageProgress value={latest} />
       {!attempts.length && !group && <p className="muted">暂无该作业的执行环境和工具观测记录。</p>}
       {attempts.map(({ round, job_id, environment: env }) => <div key={job_id}>
         {attempts.length > 1 && <p>第 {round} 轮 · 作业 {job_id}</p>}
@@ -518,6 +530,7 @@ export function MonitorSnapshots({ runId, terminal, results = [], jobs = [] }: {
     {evidence !== null && (
       <div className="monitor-evidence">
         <h4>快照内容 · 已通过完整性校验</h4>
+        <StageProgress value={detail} />
         <p>{detail?.progress_description?.trim() || detail?.progress_text?.trim() || "未记录进展"}</p>
         <dl className="detail-properties">
           <div><dt>数据集</dt><dd>{(selectedSnapshot && measurementLabel(selectedSnapshot)) || "未记录"}</dd></div>

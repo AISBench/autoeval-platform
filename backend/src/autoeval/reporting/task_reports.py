@@ -26,6 +26,7 @@ from autoeval.evaluation.repetitions import record_key, repetition_fields, secti
 from autoeval.evaluation.sample_progress import report_summary, with_terminal_progress
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.reporting.models import UnifiedCollection
+from autoeval.reporting.process_metrics import project
 from autoeval.reporting.result_identity import normalize_result_identities
 from autoeval.reporting.unified_outputs import parse_output
 
@@ -414,6 +415,43 @@ async def archive_revision(session, settings, run_id, dataset, raw, *, reason, s
     return row
 
 
+def process_chunks(rows):
+    """Keep optional diagnostic objects below read_manifest's 16 MiB limit."""
+    if not rows:
+        return
+    raw = canonical_manifest({"cases": rows})
+    if len(raw) <= 12 * 1024 * 1024:
+        yield raw
+    elif len(rows) > 1:
+        middle = len(rows) // 2
+        yield from process_chunks(rows[:middle])
+        yield from process_chunks(rows[middle:])
+    else:
+        # A pathological single trajectory must not block publication of a score.
+        row = rows[0]
+        compact = {**row}
+        for key in ("selected", "cumulative"):
+            compact[key] = {**row[key], "attempts": [], "detail_unavailable": True}
+        yield canonical_manifest({"cases": [compact]})
+
+
+async def archive_process_cases(settings, run_id, sections):
+    for section in sections:
+        rows = section.pop("process_cases", None)
+        if rows is None:
+            continue
+        refs = []
+        for raw in process_chunks(rows):
+            digest = hashlib.sha256(raw).hexdigest()
+            key = f"reports/{run_id}/process/{digest}.json"
+            await asyncio.to_thread(write_manifest, settings, key, raw)
+            await asyncio.to_thread(
+                read_manifest, settings, SimpleNamespace(object_key=key, sha256=digest)
+            )
+            refs.append({"object_key": key, "sha256": digest})
+        section["process_archives"] = refs
+
+
 async def publish_task_report(
     session, settings, run_id, *, revision_ids=(), expected_report_sha256=None
 ):
@@ -505,6 +543,7 @@ async def publish_task_report(
                 "validity": summary["validity"],
                 "context": dataset_context(frozen, task),
                 "archive": ref,
+                **(project(task, summary, body) if ref and (not old or recovered or "process_metrics" in prior_sections.get(section_key(task),{})) else {}),
                 "provenance": row.provenance if recovered else None,
             }
         )
@@ -550,6 +589,7 @@ async def publish_task_report(
         return await publish_follow_up_report(
             session, settings, run_id, 1, snapshot, body, allow_same_round=True
         )
+    await archive_process_cases(settings,run_id,datasets)
     digest = checksum(body)
     if old:
         if old.sha256 != digest:
@@ -589,6 +629,7 @@ async def publish_follow_up_report(
         "round": round_number,
     }
     await attach_measurement_times(session, run_id, body["datasets"], round_number)
+    await archive_process_cases(settings,run_id,body["datasets"])
     report_digest = checksum(body)
     reports = list(
         await session.scalars(select(EvaluationReport).where(EvaluationReport.run_id == run_id))
@@ -716,6 +757,7 @@ async def republish_native_summary(
         raise ValueError("No verified AISBench native summary is available")
     section = {
         **datasets[0],
+        **project(tasks[0], summary, raw),
         "summary": summary,
         "validity": summary["validity"],
         "archive": archive,
@@ -756,6 +798,7 @@ async def republish_native_summary(
             "source_result_sha256": archive["sha256"],
         },
     }
+    await archive_process_cases(settings,run_id,[section])
     if current.id != source.id:
         existing = await asyncio.to_thread(read_manifest, settings, current)
         if current.execution_round != 1 or existing != body:
