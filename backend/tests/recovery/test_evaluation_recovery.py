@@ -364,3 +364,18 @@ async def test_started_attempt_blocks_activity_and_reconciliation_without_model_
         ).all()
         assert [audit.action for audit in audits] == ["recovery.unresolved"]
         assert audits[0].details["reason"] == "started_attempt"
+
+
+async def test_attempt_identity_includes_repeat_index(recovery_harness):
+    run, _ = await make_run(recovery_harness)
+    sessions = recovery_harness.sessions
+    first = AttemptInput(
+        run_id=run.id, dataset_key="GPQA", sample_id="sample-1", attempt_no=1, operation_key="one"
+    )
+    original = await begin_attempt(sessions, first)
+    second = first.model_copy(update={"repeat_index": 2})
+    with pytest.raises(ValueError, match="operation key"):
+        await begin_attempt(sessions, second)
+    second.operation_key = "two"
+    repeated = await begin_attempt(sessions, second)
+    assert original != repeated == await begin_attempt(sessions, second)

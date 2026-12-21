@@ -3,8 +3,8 @@
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0055_user_permissions"
-down_revision = "0054_execution_outcome"
+revision = "0056_user_permissions"
+down_revision = "0055_dataset_repeats"
 branch_labels = depends_on = None
 
 TABLE = "user_permission"

@@ -1,3 +1,4 @@
+import { measurementLabel } from "../../shared/measurements";
 import { formatAccuracy, formatScore } from "../../shared/format";
 import { ReportHint } from "./ReportHint";
 import { validityLabels } from "../../shared/status";
@@ -14,6 +15,12 @@ import { BadcaseComparison } from "./BadcaseComparison";
 import { apiGet, apiPost } from "../../shared/api";
 
 type Summary = {
+  token_coverage?: {
+    input_tokens_known_sum: number | null;
+    output_tokens_known_sum: number | null;
+    known_attempts: number;
+    total_attempts: number;
+  };
   performance?: NativePerformance;
   expected_samples: number;
   executed_attempts: number;
@@ -56,7 +63,7 @@ export type Report = {
   updated_at: string;
   created_by: string;
   created_by_name: string;
-  summary: Summary & { dataset_results?: { dataset_key: string; summary: Summary & { validity?: string } }[] };
+  summary: Summary & { dataset_results?: { dataset_key: string; repeat_index?: number; repeat_count?: number; summary: Summary & { validity?: string } }[] };
   sha256: string;
   snapshot_sha256: string;
   run_mode: string;
@@ -190,7 +197,8 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
     ...entry, validity: entry.summary.validity ?? "unknown", evidence_status: "unavailable",
     baseline_comparison: report.baseline_comparison,
   })) ?? [{ ...report, dataset_key: report.dataset_key || "GPQA" }];
-  const selected = datasets.find(dataset => dataset.dataset_key === datasetKey);
+  const repeated = datasets.some(item => (item.repeat_count ?? 1) > 1);
+  const selected = datasets.find(dataset => measurementLabel(dataset) === datasetKey);
   const result = selected ?? report;
   const verified = report.evidence_status === "verified" && result.evidence_status === "verified";
   const summary = result.summary;
@@ -271,19 +279,25 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
         {view === "数据集结果" && <section className="report-datasets-tab">
           <div className="table-wrap">
             <table>
-              <thead><tr><th>数据集</th><th>覆盖</th><th>准确率</th><th>基线 <ReportHint label="基线">按数据集和测评条件匹配基线；只有口径可比且证据可核验时才显示差值。</ReportHint></th><th>百分点差值</th><th>操作</th></tr></thead>
+              <thead><tr><th>数据集</th><th>覆盖</th><th>准确率</th>{repeated && <><th>作业耗时</th><th>已知 Token（输入 / 输出）</th><th>证据</th></>}<th>基线 <ReportHint label="基线">按数据集和测评条件匹配基线；只有口径可比且证据可核验时才显示差值。</ReportHint></th><th>百分点差值</th><th>操作</th></tr></thead>
               <tbody>{datasets.map(dataset => {
                 const hasEvidence = report.evidence_status === "verified" && dataset.evidence_status === "verified";
                 const comparison = dataset.baseline_comparison;
-                return <tr key={dataset.dataset_key}>
-                  <td>{dataset.dataset_key}</td>
+                const tokens = hasEvidence ? dataset.summary.token_coverage : null;
+                return <tr key={measurementLabel(dataset)}>
+                  <td>{measurementLabel(dataset)}</td>
                   <td>{dataset.summary.successful_samples ?? "—"}/{dataset.summary.expected_samples ?? "—"} · {validityLabels[dataset.validity] ?? dataset.validity}</td>
                   <td>{formatAccuracy(hasEvidence ? dataset.summary.accuracy : null)}</td>
+                  {repeated && <>
+                    <td>{dataset.actual_duration_sec == null ? "—" : `${dataset.actual_duration_sec.toFixed(1)} 秒`}</td>
+                    <td>{tokens?.input_tokens_known_sum ?? "—"} / {tokens?.output_tokens_known_sum ?? "—"}</td>
+                    <td>{hasEvidence ? "已核验" : "不可用"}</td>
+                  </>}
                   <td>{baselineValue(comparison.baseline_value, comparison.baseline_unit)}</td>
                   <td>{hasEvidence && comparison.difference != null ? comparison.difference.toFixed(2) : "不可直接比较"}</td>
                   <td><button className="link" onClick={() => {
                     setTab("结果分析");
-                    setDatasetKey(dataset.dataset_key);
+                    setDatasetKey(measurementLabel(dataset));
                   }}>查看详情 <ArrowRight size={14} aria-hidden="true" /></button></td>
                 </tr>;
               })}</tbody>
@@ -294,16 +308,20 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
           <AnalysisPanel reportId={report.id} status={report.analysis_status} executionOrigin={report.execution_origin} onStatus={(state) => setReport((current) => current ? { ...current, analysis_status: state } : current)} />
         </section>}
         {view === "Badcase 分析" && <section className="report-badcase-view">
-          <BadcaseComparison runId={report.run_id} go={go} embedded />
+          <BadcaseComparison key={report.id} reportId={report.id} runId={report.run_id} go={go} embedded />
         </section>}
       </section>}
 
       {selected && <section className="card stack report-dataset-result restored-detail">
         <div className="spread">
           <div>
-            <h2>{selected.dataset_key}</h2>
+            <h2>{measurementLabel(selected)}</h2>
             <p className="muted">
               范围 {scopeLabel} · 有效样本 {summary.successful_samples ?? "—"} / {summary.expected_samples ?? "—"}
+              {verified && repeated && summary.token_coverage && <>
+                {" · "}Token 覆盖 {summary.token_coverage.known_attempts} / {summary.token_coverage.total_attempts} 次尝试
+                （输入 {summary.token_coverage.input_tokens_known_sum ?? "—"} / 输出 {summary.token_coverage.output_tokens_known_sum ?? "—"}）
+              </>}
             </p>
           </div>
           <span className={`coverage ${coverage}`}>{validityLabels[selected.validity] ?? selected.validity}</span>
@@ -364,7 +382,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
             </p>
           </>
         ) : tab === "样本明细" ? <CaseHistory initialRun={report.run_id}
-          fixedDataset={report.dataset_results || indexedDatasets ? selected.dataset_key : undefined} /> : (
+          fixedDataset={report.dataset_results || indexedDatasets ? measurementLabel(selected) : undefined} datasets={datasets} /> : (
           <section>
             <p className="report-evidence-action">
               <button

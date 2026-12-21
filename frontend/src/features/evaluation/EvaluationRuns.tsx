@@ -1,3 +1,4 @@
+import { measurementLabel, datasetSummary } from "../../shared/measurements";
 import { UpdatedTime } from "../../shared/ui/UpdatedTime";
 import { TableWrap } from "../../shared/ui/TableWrap";
 import { formatAccuracy, formatDuration } from "../../shared/format";
@@ -166,8 +167,8 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
   const detailTabs = ["运行概览", "执行日志", "测评产物", "监控快照", "配置快照"];
   const jobOutput = detail && <ExecutorFiles key={detail.id} runId={detail.id} currentRound={detail.current_round}
     active={!terminal(detail.state)} logs={activeTab === "执行日志"} debug={debugEnabled}
-    onRetry={canSubmit && detail.job_retry_enabled && terminal(detail.state) ? jobId => setFollowUp({ runId: detail.id, jobId }) : undefined}
-    selection={selectedJob} select={selectJob} datasets={[...new Set(detail.datasets?.map(d => d.dataset))]}
+onRetry={canSubmit && detail.job_retry_enabled && terminal(detail.state) ? jobId => setFollowUp({ runId: detail.id, jobId }) : undefined}
+    selection={selectedJob} select={selectJob} datasets={detail.datasets ?? []}
     legacy={!detail.snapshot?.dataset_configurations?.length} />;
 
   const frozen = detail?.snapshot?.dataset_configurations?.find(row =>
@@ -249,7 +250,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                 <tbody>{filteredRuns.map(row => <tr key={row.id}>
                   <td><a className="link strong" href={runLink(row.id)} title={row.id}>任务 {row.id.slice(0, 8)}</a></td>
                   <td>{row.remote_model || "—"}</td>
-                  <td>{row.datasets?.join("、") || "历史测评"}</td>
+                  <td>{datasetSummary(row.datasets ?? []) || "历史测评"}</td>
                   <td className="run-sample-count">{row.sample_count ?? "—"}</td>
                   <td>{resourceLabel(row.resource_kind)}</td>
                   <td className="run-state-column"><TaskListStatus state={row.state} outcome={row.outcome} /></td>
@@ -355,7 +356,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                 {typeof summary?.total_requests === "number" && <div className="case-stat"><span>归档请求数</span><strong>{summary.total_requests}</strong></div>}
                 {typeof summary?.successful_requests === "number" && <div className="case-stat"><span>成功请求数</span><strong>{summary.successful_requests}</strong></div>}
               </div>
-              {detail.datasets?.map(d => <p key={d.id}><b>{d.dataset}</b> · {datasetStatus(d.state).label} · {formatDuration(d.actual_duration_sec)}</p>)}
+              {detail.datasets?.map(d => <p key={d.id}><b>{measurementLabel(d)}</b> · {datasetStatus(d.state).label} · {formatDuration(d.actual_duration_sec)}</p>)}
               {detail.report && <a className="link" href={`#report/${detail.report.id}`}>查看性能指标和原生 CSV</a>}
             </section> : <>
             {!!detail.datasets?.length && <section className="run-section" aria-label="数据集执行结果">
@@ -367,13 +368,13 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
               </div>
               <TableWrap><table><thead><tr><th>数据集</th><th>执行状态</th><th>已归档样本</th><th>准确率</th><th>耗时</th><th>操作</th></tr></thead>
                 <tbody>{detail.datasets.map(d => {
-                  const result = datasetResults?.find(row => row.dataset_key === d.dataset);
+                  const result = datasetResults?.find(row => row.dataset_key === d.dataset && (row.repeat_index ?? 1) === (d.repeat_index ?? 1));
                   const accuracy = result?.evidence_status === "verified" ? result.summary.accuracy
                     : !datasetResults?.length && detail.datasets?.length === 1 ? verified?.summary.accuracy : null;
                   const reason = d.summary?.diagnostic || d.summary?.reason;
                   const status = executionStatus(datasetStatus(d.state), d.outcome);
                   return <tr key={d.id}>
-                    <td><b>{d.dataset}</b></td>
+                    <td><b>{measurementLabel(d)}</b></td>
                     <td><span className={`run-status ${status.tone}`}>{status.label}</span>
                       {Boolean(reason) && <span className="dataset-diagnostic">{String(reason)}</span>}
                       {datasetSampleProgress(d)?.stale && <span className="dataset-diagnostic">样本观测已过期</span>}
@@ -381,17 +382,17 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                     <td>{String(d.summary?.observed_cases ?? "—")} / {String(d.summary?.expected_cases ?? d.selected_cases ?? "—")}</td>
                     <td>{formatAccuracy(accuracy)}</td>
                     <td>{formatDuration(d.actual_duration_sec)}</td>
-                    <td><button className="link" onClick={() => showCases(d.dataset)}>查看样本</button></td>
+                    <td><button className="link" onClick={() => showCases(measurementLabel(d))}>查看样本</button></td>
                   </tr>;
                 })}</tbody>
               </table></TableWrap>
             </section>}
             {detail.datasets?.some(d => d.summary?.recovery_report_id) && <p className="notice">本任务已从同次执行的原始产物恢复评分与归档；原失败历史保留，未重新调用模型。正式成绩见关联报告。</p>}
             <section id="case-detail" ref={caseSection} tabIndex={-1} className="run-section" data-testid="case-detail" aria-label="样本执行记录">
-              <CaseHistory key={`${detail.id}:${terminal(detail.state)}`} initialRun={detail.id} taskView hasOutcome={Boolean(detail.outcome)} filterRequest={caseFilter} showPending={detail.follow_up_enabled && (detail.state === "failed" || detail.state === "cancelled")} datasets={detail.datasets?.map(d => d.dataset) ?? []}
+              <CaseHistory key={`${detail.id}:${terminal(detail.state)}`} initialRun={detail.id} taskView hasOutcome={Boolean(detail.outcome)} filterRequest={caseFilter} showPending={detail.follow_up_enabled && (detail.state === "failed" || detail.state === "cancelled")} datasets={detail.datasets ?? []}
                 onBatchRetry={canSubmit && detail.follow_up_enabled && terminal(detail.state) ? cases => setFollowUp({ runId: detail.id, cases }) : undefined}
-                onRetry={canSubmit && detail.follow_up_enabled && terminal(detail.state) ? (dataset_key, sample_id) => setFollowUp({
-                  runId: detail.id, target: { dataset_key, sample_id },
+                onRetry={canSubmit && detail.follow_up_enabled && terminal(detail.state) ? (dataset_key, sample_id, repeat_index) => setFollowUp({
+                  runId: detail.id, target: { dataset_key, sample_id, repeat_index },
                 }) : undefined} />
             </section>
             </>}

@@ -2366,6 +2366,11 @@ export interface components {
         };
         /** CaseExecutionItem */
         CaseExecutionItem: {
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
             /** Metadata Provenance */
             metadata_provenance?: {
                 [key: string]: unknown;
@@ -2407,6 +2412,8 @@ export interface components {
         };
         /** CaseRetryConfirmation */
         CaseRetryConfirmation: {
+            /** Repeat Index */
+            repeat_index?: number | null;
             /** Dataset Key */
             dataset_key: string;
             /** Sample Id */
@@ -2418,6 +2425,8 @@ export interface components {
         };
         /** CaseTarget */
         CaseTarget: {
+            /** Repeat Index */
+            repeat_index?: number | null;
             /** Dataset Key */
             dataset_key: string;
             /** Sample Id */
@@ -2882,6 +2891,8 @@ export interface components {
             source_sha256: string;
             /** Report Id */
             report_id?: string | null;
+            /** Repeat Index */
+            repeat_index?: number | null;
             /**
              * Notes
              * @default
@@ -3152,6 +3163,16 @@ export interface components {
             id: string;
             /** Dataset */
             dataset: string;
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /**
+             * Repeat Count
+             * @default 1
+             */
+            repeat_count: number;
             /** Round */
             round: number;
         };
@@ -3235,8 +3256,12 @@ export interface components {
         };
         /** ExportInput */
         ExportInput: {
+            /** Report Id */
+            report_id?: string | null;
             /** Dataset Key */
             dataset_key?: string | null;
+            /** Repeat Index */
+            repeat_index?: number | null;
             /**
              * Scope
              * @default suspicious
@@ -3259,7 +3284,7 @@ export interface components {
             round: number;
             /** Target */
             target: {
-                [key: string]: string;
+                [key: string]: string | number;
             };
         };
         /** FollowUpConfirmation */
@@ -3278,7 +3303,7 @@ export interface components {
             operation: string;
             /** Target */
             target: {
-                [key: string]: string;
+                [key: string]: string | number;
             };
             /** Samples */
             samples: components["schemas"]["FollowUpSample"][];
@@ -3293,6 +3318,16 @@ export interface components {
         };
         /** FollowUpSample */
         FollowUpSample: {
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /**
+             * Repeat Count
+             * @default 1
+             */
+            repeat_count: number;
             /** Dataset Key */
             dataset_key: string;
             /** Sample Id */
@@ -3365,6 +3400,16 @@ export interface components {
             id: string;
             /** Dataset */
             dataset: string;
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /**
+             * Repeat Count
+             * @default 1
+             */
+            repeat_count: number;
             /** Round */
             round: number;
             /** State */
@@ -3372,6 +3417,16 @@ export interface components {
         };
         /** JobEnvironmentView */
         JobEnvironmentView: {
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /**
+             * Repeat Count
+             * @default 1
+             */
+            repeat_count: number;
             /** Round */
             round: number;
             /** Job Id */
@@ -3438,6 +3493,16 @@ export interface components {
         };
         /** LeaderboardEntry */
         LeaderboardEntry: {
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /**
+             * Repeat Count
+             * @default 1
+             */
+            repeat_count: number;
             /** Report Id */
             report_id: string;
             /** Run Id */
@@ -3899,6 +3964,16 @@ export interface components {
         };
         /** ReplayJob */
         ReplayJob: {
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /**
+             * Repeat Count
+             * @default 1
+             */
+            repeat_count: number;
             /** Job Round */
             job_round: number;
             /** Dataset */
@@ -4274,6 +4349,16 @@ export interface components {
         };
         /** TaskDatasetView */
         TaskDatasetView: {
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /**
+             * Repeat Count
+             * @default 1
+             */
+            repeat_count: number;
             /** State */
             state: string;
             outcome?: components["schemas"]["ExecutionConclusion"] | null;
@@ -4306,6 +4391,12 @@ export interface components {
         };
         /** TaskInput */
         TaskInput: {
+            /**
+             * Repeat Count
+             * @description 完整测评次数
+             * @default 1
+             */
+            repeat_count: number;
             /** Concurrency */
             concurrency?: number | null;
             /**
@@ -4382,6 +4473,12 @@ export interface components {
         };
         /** TaskSelection */
         TaskSelection: {
+            /**
+             * Repeat Count
+             * @description 完整测评次数
+             * @default 1
+             */
+            repeat_count: number;
             /** Concurrency */
             concurrency?: number | null;
             /**
@@ -5607,6 +5704,7 @@ export interface operations {
         parameters: {
             query?: {
                 dataset_key?: string | null;
+                repeat_index?: number;
                 round_number?: number | null;
                 shard_id?: string | null;
             };
@@ -6552,6 +6650,7 @@ export interface operations {
             query: {
                 dataset_key: string;
                 sample_id: string;
+                repeat_index?: number | null;
             };
             header?: never;
             path: {
@@ -7324,6 +7423,7 @@ export interface operations {
         parameters: {
             query?: {
                 dataset_key?: string | null;
+                repeat_index?: number | null;
                 sample_id?: string | null;
                 state?: ("started" | "succeeded" | "failed" | "current_errors") | null;
                 prioritize_retries?: boolean;
@@ -7432,6 +7532,7 @@ export interface operations {
                 state?: string | null;
                 prioritize_retries?: boolean;
                 dataset_key?: string | null;
+                repeat_index?: number | null;
             };
             header?: never;
             path: {
@@ -8944,7 +9045,9 @@ export interface operations {
     };
     badcase_comparison_api_autoeval_v1_runs__run_id__badcase_comparison_get: {
         parameters: {
-            query?: never;
+            query?: {
+                report_id?: string | null;
+            };
             header?: never;
             path: {
                 run_id: string;
@@ -8978,6 +9081,8 @@ export interface operations {
             query: {
                 sample_id: string;
                 dataset_key?: string | null;
+                repeat_index?: number;
+                report_id?: string | null;
             };
             header?: never;
             path: {

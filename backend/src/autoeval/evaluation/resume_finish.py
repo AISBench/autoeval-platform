@@ -10,6 +10,7 @@ from autoeval.catalog.datasets import read_manifest
 from autoeval.evaluation.execution_outcomes import execution_projection
 from autoeval.evaluation.models import EvaluationReport, ExecutionRound
 from autoeval.evaluation.orchestration import advance_run
+from autoeval.evaluation.repetitions import record_key, section_key
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.reporting.follow_up_reports import build_follow_up_report
 from autoeval.reporting.models import CaseExecutionRecord
@@ -55,7 +56,7 @@ async def finish_round(sessions, settings, run_id, round_id, frozen, children, c
             for row in current.selection["samples"]:
                 if row["category"] == "reusable":
                     reusable.append(row)
-                    selected[(row["dataset_key"], row["sample_id"])] = [
+                    selected[(section_key(row), row["sample_id"])] = [
                         by_id[attempt_id] for attempt_id in row["attempt_ids"]
                     ]
 
@@ -63,12 +64,12 @@ async def finish_round(sessions, settings, run_id, round_id, frozen, children, c
         for child in children:
             if current.operation in {"case_retry", "job_retry"}:
                 for sample in child.payload["samples"]:
-                    selected.pop((child.payload["dataset"], sample["sample_id"]), None)
+                    selected.pop((section_key(child.payload), sample["sample_id"]), None)
             collection_keys.add(f"round-shard:{child.id}")
         for record in records:
             key = (record.tool_metadata or {}).get("execution_collection_key")
             if key in collection_keys:
-                selected[(record.dataset_key, record.sample_id)].append(record)
+                selected[(record_key(record), record.sample_id)].append(record)
 
         cancelled = cancelled or run.cancel_requested_at is not None
         historical_state = "cancelled" if cancelled else "completed"
@@ -118,7 +119,7 @@ async def inherit_untouched(session, settings, run_id, records, by_id, selected)
         body = await asyncio.to_thread(read_manifest, settings, previous)
         for dataset in body["datasets"]:
             for case in dataset["case_index"]:
-                selected[(dataset["dataset_key"], case["sample_id"])] = [
+                selected[(section_key(dataset), case["sample_id"])] = [
                     by_id[reference["id"]] for reference in case["attempts"]
                 ]
         return previous
@@ -126,5 +127,5 @@ async def inherit_untouched(session, settings, run_id, records, by_id, selected)
         if (record.tool_metadata or {}).get(
             "execution_collection_key"
         ) is None and record.state != "started":
-            selected[(record.dataset_key, record.sample_id)].append(record)
+            selected[(record_key(record), record.sample_id)].append(record)
     return previous

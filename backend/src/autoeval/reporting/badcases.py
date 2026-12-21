@@ -20,6 +20,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from autoeval.catalog.dataset_identity import report_dataset
 from autoeval.catalog.datasets import canonical_manifest, read_manifest
 from autoeval.evaluation.models import EvaluationReport
+from autoeval.evaluation.repetitions import repetition_fields
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.reporting.models import CaseExecutionRecord
 from autoeval.reporting.report_integrity import verified_report_body
@@ -200,12 +201,14 @@ def missing_case():
     }
 
 
-async def latest_records(session, run_id, sample_ids, dataset_keys=None):
+async def latest_records(session, run_id, sample_ids, dataset_keys=None, repeat_index=1,
+                         *, archived_cases=None, original_only=False):
     if not sample_ids:
         return {}
     query = select(CaseExecutionRecord).where(
         CaseExecutionRecord.run_id == run_id,
         CaseExecutionRecord.sample_id.in_(sample_ids),
+        CaseExecutionRecord.repeat_index == repeat_index,
     )
     if dataset_keys:
         query = query.where(CaseExecutionRecord.dataset_key.in_(sorted(dataset_keys)))
@@ -216,6 +219,12 @@ async def latest_records(session, run_id, sample_ids, dataset_keys=None):
     ).all()
     latest = {}
     for row in rows:
+        if original_only and (row.tool_metadata or {}).get("execution_collection_key"):
+            continue
+        if archived_cases is not None:
+            case = archived_cases.get(row.sample_id)
+            if case is None or row.attempt_no != case["attempt_no"]:
+                continue
         latest[row.sample_id] = row
     return latest
 
@@ -240,7 +249,9 @@ async def dataset_cases(session, settings, run_id, context, archive, dataset_key
     except (ValueError, KeyError, TypeError, OSError):
         cases, from_archive = {}, False
     records = await latest_records(
-        session, run_id, sample_ids, dataset_keys_for(dataset_key)
+        session, run_id, sample_ids, dataset_keys_for(dataset_key),
+        (section_task(context) or {}).get("repeat_index", 1),
+        archived_cases=cases if archive else None, original_only=not archive,
     )
     statuses = await trace_statuses(session, list(records.values()))
     result = {}
@@ -477,8 +488,66 @@ def report_sections(report, snapshot, body):
     ]
 
 
-async def comparison(session, settings, run_id):
-    report = await session.scalar(select(EvaluationReport).where(EvaluationReport.run_id == run_id))
+async def selected_report(session, run_id, report_id=None):
+    query = select(EvaluationReport).where(EvaluationReport.run_id == run_id)
+    if report_id is None:
+        return await session.scalar(query.where(EvaluationReport.is_current))
+    report = await session.scalar(query.where(EvaluationReport.id == report_id))
+    if report is None:
+        raise HTTPException(404, "Report not found for this run")
+    return report
+
+
+async def comparable_history(session, settings, history_rows, dataset_key, config):
+    """Count each matching measurement once while keeping report counts distinct."""
+    history_reports = set()
+    history_scores = {}
+    for history_report, history_run, history_snapshot in history_rows:
+        if history_report.execution_origin != "real":
+            continue
+        status, history_body = await verified_report_body(
+            settings, history_report, history_run, history_snapshot
+        )
+        if status != "verified" or history_body is None:
+            continue
+        for history_section in report_sections(history_report, history_snapshot, history_body):
+            history_context = history_section["context"]
+            if canonical_dataset(history_context) != dataset_key:
+                continue
+            if not same_config(config, config_view(history_context)):
+                continue
+            history_key = (str(history_report.id), history_section.get("repeat_index", 1))
+            if history_key in history_reports:
+                continue
+            try:
+                history_cases, _ = await _section_cases_async(
+                    settings, history_context, history_section.get("archive")
+                )
+            except (ValueError, KeyError, TypeError, OSError):
+                history_cases = {}
+            if not history_cases and not history_section.get("archive"):
+                history_cases, _ = await _fallback_cases(
+                    session, history_report.run_id, history_context, dataset_key
+                )
+            history_reports.add(history_key)
+            for sample_id, case in history_cases.items():
+                if case.get("score") is None:
+                    continue
+                history_scores.setdefault(sample_id, []).append(
+                    {
+                        "report_id": str(history_report.id),
+                        **repetition_fields(history_section),
+                        "attempt_no": case.get("attempt_no"),
+                        "run_id": str(history_report.run_id),
+                        "created_at": history_report.created_at.isoformat(),
+                        "score": case["score"],
+                    }
+                )
+    return sorted({report_id for report_id, _ in history_reports}), history_scores
+
+
+async def comparison(session, settings, run_id, report_id=None):
+    report = await selected_report(session, run_id, report_id)
     if report is None:
         raise HTTPException(409, "report_not_published")
     run = await session.get(EvaluationRun, run_id)
@@ -506,55 +575,25 @@ async def comparison(session, settings, run_id):
     ).all()
 
     datasets = []
+    history_cache = {}
     for section in current_sections:
         context = section["context"]
         dataset_key = canonical_dataset(context)
         config = config_view(context)
-        history_reports = []
-        history_scores = {}
-        for history_report, history_run, history_snapshot in history_rows:
-            if history_report.execution_origin != "real":
-                continue
-            status, history_body = await verified_report_body(
-                settings, history_report, history_run, history_snapshot
+        history_key = (dataset_key, config_signature(config))
+        if history_key not in history_cache:
+            history_cache[history_key] = await comparable_history(
+                session, settings, history_rows, dataset_key, config
             )
-            if status != "verified" or history_body is None:
-                continue
-            for history_section in report_sections(history_report, history_snapshot, history_body):
-                history_context = history_section["context"]
-                if canonical_dataset(history_context) != dataset_key:
-                    continue
-                if not same_config(config, config_view(history_context)):
-                    continue
-                if str(history_report.id) in history_reports:
-                    continue
-                try:
-                    history_cases, _ = await _section_cases_async(
-                        settings, history_context, history_section.get("archive")
-                    )
-                except (ValueError, KeyError, TypeError, OSError):
-                    history_cases = {}
-                if not history_cases:
-                    history_cases, _ = await _fallback_cases(
-                        session, history_report.run_id, history_context, dataset_key
-                    )
-                history_reports.append(str(history_report.id))
-                for sample_id, case in history_cases.items():
-                    if case.get("score") is None:
-                        continue
-                    history_scores.setdefault(sample_id, []).append(
-                        {
-                            "report_id": str(history_report.id),
-                            "run_id": str(history_report.run_id),
-                            "created_at": history_report.created_at.isoformat(),
-                            "score": case["score"],
-                        }
-                    )
+        report_ids, history_scores = history_cache[history_key]
 
         current_cases, _ = await dataset_cases(
             session, settings, run_id, context, section.get("archive"), dataset_key
         )
-        if not current_cases:
+        if section.get("archive"):
+            for sample_id in section_samples(context):
+                current_cases.setdefault(sample_id, missing_case())
+        elif not current_cases:
             current_cases, _ = await _fallback_cases(
                 session, run_id, context, dataset_key
             )
@@ -593,10 +632,11 @@ async def comparison(session, settings, run_id):
         datasets.append(
             {
                 "dataset_key": dataset_key,
-                "config": {**config, "signature_sha256": config_signature(config)},
+                **repetition_fields(section_task(context) or {}),
+                "config": {**config, "signature_sha256": history_key[1]},
                 "history": {
-                    "approved_reports": len(set(history_reports)),
-                    "report_ids": sorted(set(history_reports)),
+                    "approved_reports": len(report_ids),
+                    "report_ids": report_ids,
                 },
                 "summary": counts,
                 "cases": rows,
@@ -628,7 +668,9 @@ async def comparison(session, settings, run_id):
 async def _fallback_cases(session, run_id, context, dataset_key):
     sample_ids = section_samples(context)
     records = await latest_records(
-        session, run_id, sample_ids, dataset_keys_for(dataset_key)
+        session, run_id, sample_ids, dataset_keys_for(dataset_key),
+        (section_task(context) or {}).get("repeat_index", 1),
+        original_only=True,
     )
     statuses = await trace_statuses(session, list(records.values()))
     cases = {}
@@ -637,9 +679,9 @@ async def _fallback_cases(session, run_id, context, dataset_key):
     return cases, False
 
 
-async def report_case(session, settings, run_id, dataset_key, sample_id, attempt_no=None):
+async def report_case(session, settings, run_id, dataset_key, sample_id, attempt_no=None, repeat_index=1, *, report_id=None):
     """Load one normalized case (including its raw inference payload) for export."""
-    report = await session.scalar(select(EvaluationReport).where(EvaluationReport.run_id == run_id))
+    report = await selected_report(session, run_id, report_id)
     if report is None:
         return None
     run = await session.get(EvaluationRun, run_id)
@@ -650,7 +692,7 @@ async def report_case(session, settings, run_id, dataset_key, sample_id, attempt
     if status != "verified" or body is None:
         return None
     for section in report_sections(report, snapshot, body):
-        if canonical_dataset(section["context"]) != dataset_key:
+        if section.get("repeat_index", 1) != repeat_index or canonical_dataset(section["context"]) != dataset_key:
             continue
         try:
             cases, _ = await _section_cases_async(
@@ -658,7 +700,7 @@ async def report_case(session, settings, run_id, dataset_key, sample_id, attempt
             )
         except (ValueError, KeyError, TypeError, OSError):
             cases = {}
-        if not cases:
+        if not cases and not section.get("archive"):
             cases, _ = await _fallback_cases(
                 session, run_id, section["context"], dataset_key
             )
@@ -672,10 +714,10 @@ async def report_case(session, settings, run_id, dataset_key, sample_id, attempt
 
 
 @router.get("/runs/{run_id}/badcase-comparison")
-async def badcase_comparison(run_id: uuid.UUID, request: Request):
+async def badcase_comparison(run_id: uuid.UUID, request: Request, report_id: uuid.UUID | None = None):
     try:
         async with request.app.state.sessions() as session:
-            data = await comparison(session, request.app.state.settings, run_id)
+            data = await comparison(session, request.app.state.settings, run_id, report_id)
         return {"data": data, "request_id": request.state.request_id}
     except SQLAlchemyError as exc:
         raise HTTPException(503, "Badcase comparison database unavailable") from exc

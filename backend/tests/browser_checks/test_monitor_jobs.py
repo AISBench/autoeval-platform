@@ -1,0 +1,107 @@
+"""Monitoring is read-only, including when displaying repeated jobs and retries."""
+
+from urllib.parse import urlsplit
+
+import pytest
+from playwright.sync_api import expect
+
+
+@pytest.mark.parametrize("theme", ["紫色", "金黄色"])
+def test_monitor_jobs(browser_page, theme):
+    page, url, artifacts = browser_page
+    measurements = [{"dataset": "GPQA", "repeat_index": i, "repeat_count": 2} for i in (1, 2)]
+    datasets = [
+        {
+            **measurement,
+            "id": str(i),
+            "state": "succeeded",
+            "summary": {"expected_cases": 5, "observed_cases": 5},
+            "outcome": {"state": "succeeded", "expected_cases": 5, "case_error_count": i},
+        }
+        for i, measurement in enumerate(measurements)
+    ]
+    jobs = [
+        {
+            **measurements[index],
+            "job_id": job,
+            "round": number,
+            "environment": {
+                "tool": "aisbench",
+                "revision": "a" * 40,
+                "state": "cleaned" if number == 2 else "cleanup_pending",
+                "host_output_path": f"/outputs/{job}/" + "b" * 80,
+                "host": "fixture.invalid",
+                "container_id": job,
+            },
+        }
+        for index, number, job in [(1, 2, "retry"), (0, 1, "first"), (1, 1, "second")]
+    ]
+
+    def mock(route):
+        path = urlsplit(route.request.url).path.split("/api/autoeval/v1")[-1]
+        data = []
+        if path == "/auth/me":
+            data = {"id": "user", "login": "user", "display_name": "User", "role": "admin"}
+        elif path == "/evaluation-tasks/fixture":
+            data = {
+                "id": "fixture",
+                "state": "completed",
+                "run_mode": "exploration",
+                "datasets": datasets,
+                "job_environments": jobs,
+                "snapshot": {"parameters": {}, "sample_count": 10},
+                "cleanup": {"state": "cleaned", "attempt_count": 0},
+                "report": None,
+            }
+        elif path == "/runs/fixture/monitor":
+            data = {
+                "collection_status": "collected",
+                "datasets": [
+                    {
+                        **measurements[index],
+                        "attempt": attempt,
+                        "tool_status": status,
+                        "finish_count": 3,
+                        "total_count": 5,
+                        "snapshot_kind": "final",
+                    }
+                    for index, attempt, status in [
+                        (0, 1, "failed"),
+                        (1, 2, "failed"),
+                        (1, 3, "succeeded"),
+                    ]
+                ],
+            }
+        route.fulfill(json={"data": data, "next_offset": None, "total": 0})
+
+    page.route("**/api/autoeval/v1/**", mock)
+    page.goto(url + "/#run/fixture")
+    page.get_by_role("button", name="外观设置", exact=True).click()
+    page.get_by_role("dialog", name="外观设置").get_by_role("button", name=theme).press("Enter")
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="监控快照", exact=True).click()
+    jobs_view = page.locator(".monitor-jobs")
+    rows = jobs_view.locator("summary")
+    expect(rows).to_have_count(2)
+    expect(rows.first).to_contain_text("执行失败")
+    second = rows.nth(1)
+    for text in ["第 2 次", "执行成功", "1 个", "5 / 5", "已归档", "已回收"]:
+        expect(second).to_contain_text(text)
+    expect(jobs_view.locator("details[open]")).to_have_count(0)
+    second.hover()
+    second.press("Enter")
+    opened = jobs_view.locator("details[open]")
+    expect(opened).to_have_count(1)
+    expect(opened).to_contain_text("执行失败")
+    expect(opened).to_contain_text("a" * 40)
+    expect(opened.locator(".monitor-output-path code")).to_have_text(
+        [jobs[i]["environment"]["host_output_path"] for i in (2, 0)]
+    )
+    expect(opened.get_by_role("button", name="复制路径")).to_have_count(2)
+    page.set_viewport_size({"width": 390, "height": 900})
+    assert jobs_view.evaluate("el => el.scrollWidth <= el.clientWidth")
+    jobs_view.screenshot(path=artifacts / f"monitor-jobs-{theme}.png")
+    second.press("Space")
+    expect(opened).to_have_count(0)
+    page.get_by_role("button", name="查看原始数据").click()
+    expect(page.get_by_test_id("monitor-raw")).to_contain_text("succeeded")
