@@ -1,5 +1,7 @@
 # Issue 14 过程指标与原型复验 · v1.2.4
 
+后续 [第 2、6、15、17 项本机新实测与原生归档复核](issue-14-cpu-recheck.md) 补充了新的六条生成序列、判分进度、归档回读和实际页面。下表统计范围仍为原 24 个历史版本。
+
 对照 [Issue #14](https://github.com/AISBench/autoeval-platform/issues/14) 的 28 项定义和四张原型，按[指标字典](../reporting/process-metrics.md)复核平台接口与页面。[前次验收](issue-14-process-metrics.md)保留适配器、固定产物、Qwen 本机实测和历史回填的原始范围。[PR 自测评论](https://github.com/AISBench/autoeval-platform/pull/25#issuecomment-7905892125)附页面截图。
 
 ## 结论和范围
