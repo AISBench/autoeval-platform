@@ -1428,7 +1428,13 @@ async def _upsert_asset(session, deployment, component: DeploymentComponent) -> 
             setattr(row, key, value)
 
 
-async def _finalize(sessions, deployment_id, entry: dict) -> str:
+async def _finalize(
+    sessions,
+    deployment_id,
+    entry: dict,
+    dataset_assets: dict | None = None,
+    settings=None,
+) -> str:
     """汇总组件结果；辅助资产失败时阻止本次 Runtime 登记为可部署。"""
     async with sessions() as session, session.begin():
         deployment = await session.scalar(
@@ -1473,6 +1479,26 @@ async def _finalize(sessions, deployment_id, entry: dict) -> str:
             # 两种情况都以行内路径登记，避免库存路径与实际目录漂移
             if row.state in completed:
                 await _upsert_asset(session, deployment, row)
+                dataset_entry = (dataset_assets or {}).get(
+                    (row.component_key, str(row.dataset_version))
+                )
+                if settings is not None and dataset_entry is not None:
+                    # 样本范围属于部署后的便捷登记，失败不阻断已成功的数据集库存
+                    try:
+                        from autoeval.resources.dataset_catalog import (
+                            ensure_deployed_dataset_catalog,
+                        )
+
+                        async with session.begin_nested():
+                            await ensure_deployed_dataset_catalog(
+                                session, settings, deployment, row, dataset_entry
+                            )
+                    except Exception:
+                        log.warning(
+                            "登记数据集样本范围失败 dataset=%s",
+                            row.component_key,
+                            exc_info=True,
+                        )
         return deployment.status
 
 
@@ -1711,5 +1737,5 @@ async def run_deployment(sessions, settings, deployment_id: uuid.UUID) -> dict:
         events.put_nowait(None)
         await consumer
 
-    status = await _finalize(sessions, deployment_id, entry)
+    status = await _finalize(sessions, deployment_id, entry, dataset_assets, settings)
     return {"deployment_id": str(deployment_id), "status": status}

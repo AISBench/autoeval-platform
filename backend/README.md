@@ -97,7 +97,7 @@ SSH 隔离预检使用 `GET /api/autoeval/v1/planning/probes/{job_id}` 查询进
 
 ## 远程执行与结果
 
-统一测评使用冻结的配置、工具版本、清单及资源身份。SSH 校验固定主机指纹；受控 runtime 独立下发到执行环境，不回退到任意宿主命令。工具依赖与工具镜像需要单独安装，修改本机源代码不等于远端已发布。
+统一测评使用冻结的配置、工具版本、清单及资源身份。SSH 校验固定主机指纹；受控 runtime 独立下发到执行环境，不回退到任意宿主命令。工具依赖与工具镜像需要单独安装，修改本机源代码不等于远端已发布。平台部署数据集资产成功后，会按资产 case 清单自动登记对应的全量/Lite 样本范围与默认 Profile，任务规划可直接选择。
 
 Harbor 通过宿主 Docker socket 执行时，日志与任务目录需要宿主机和 runner 的同绝对路径共享挂载。`planning-container.json` 的可选 `runtime_root` 只存在于后端受保护配置中。详情见 [Langfuse / AutomationBench 环境说明](../docs/integrations/langfuse/langfuse-integration.md)。
 

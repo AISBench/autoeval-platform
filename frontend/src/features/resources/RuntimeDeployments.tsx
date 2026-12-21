@@ -577,7 +577,7 @@ export function RuntimeDeployments({ nodeId, nodeLabel }: { nodeId: string; node
           {SCENARIO_LABELS[row.scenario] || row.scenario} {row.runtime_version}（{result.route}）：{result.ok ? `可达，${formatBytes(result.size)}，${result.elapsed_ms} ms` : `不可达：${result.error || "未知错误"}`}
         </li>)}
       </ul>}
-      <p className="muted">可选依赖与数据集都按需勾选：未勾选时不生成组件，已就绪项由服务端直接跳过。数据集不下载数据，只在节点逐项核对文件摘要、目录布局与 case 镜像身份。</p>
+      <p className="muted">可选依赖与数据集都按需勾选：未勾选时不生成组件，已就绪项由服务端直接跳过。数据集按资产包安装并核对文件摘要、目录布局与 case 镜像身份，成功后自动登记样本范围。</p>
     </>}
     {message && <p role="alert">{message}</p>}
     {deployments.length > 0 && <section className="deploy-progress">
