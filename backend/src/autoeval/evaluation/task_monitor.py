@@ -206,6 +206,7 @@ def stage_counts(task, samples, aliases=None):
             "total_count": len(expected) if expected is not None else None,
             "failed_count": sum(v in ("timeout", "failed") for v in done.values()),
             "timeout_count": sum(v == "timeout" for v in done.values()),
+            "cancelled_count": sum(v == "cancelled" for v in done.values()),
         }
     return result or None
 
@@ -385,7 +386,18 @@ async def save_observation(sessions, settings, binding_id, task, source, observe
         if binding is None:
             raise ValueError("Monitor binding missing")
         projection = normalize(task, binding.identity, source, observed_at, snapshot_kind=kind)
-        if isinstance(task.get("stages"),dict) and binding.identity.get("dataset"):
+        if source == "local_monitor":
+            # This legacy GPQA path has no per-case terminal IDs in its monitor.
+            # Only an explicit phase status or its own terminal file is authoritative.
+            phase = {"inferencing": "inference", "evaluating": "judging"}.get(task.get("status"))
+            if phase and kind == "live":
+                task = {**task, "stages": {phase: {"status": "running"}}}
+            if isinstance(task.get("stages"), dict):
+                projection["stages"] = stage_counts(task, set())
+                for stage in (projection["stages"] or {}).values():
+                    stage["total_count"] = None
+                    stage["finish_count"] = None
+        elif isinstance(task.get("stages"), dict) and binding.identity.get("dataset"):
             from autoeval.infrastructure.models import RunSnapshot
 
             frozen = await session.scalar(
@@ -469,6 +481,7 @@ class StageObservation(BaseModel, extra="allow"):
     total_count: int | None
     failed_count: int
     timeout_count: int
+    cancelled_count: int | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class MonitorDataset(BaseModel, extra="allow"):

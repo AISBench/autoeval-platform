@@ -258,3 +258,77 @@ def test_stage_event_contract(status):
     assert result["judging"]["status"] == "waiting"
     assert result["judging"]["total_count"] == 1
     assert result["judging"]["finish_count"] == 0
+
+
+def test_prediction_stages_preserve_slice_and_judging_identity(tmp_path):
+    from autoeval_runtime.native_predictions import prediction_stages
+
+    contract = {
+        "model_abbr": "fixture",
+        "dataset_abbr": "GPQA_diamond",
+        "case_ids": ["5", "8", "11"],
+        "slice_index_to_tool_id": {"0": "5", "1": "8", "2": "11"},
+    }
+    answer = {"success": True, "origin_prompt": ["q"], "prediction": "wrong"}
+    found = {
+        "5": (answer, {}),
+        "8": ({"success": False, "error_info": {"type": "CancelledError"}}, {}),
+        "11": ({"success": False, "error_info": {"type": "TimeoutError"}}, {}),
+    }
+    path = tmp_path / "run/results/fixture/GPQA_diamond.json"
+    path.parent.mkdir(parents=True)
+    detail = {"prompt": ["q"], "origin_prediction": "wrong", "correct": [False]}
+
+    def observe():
+        stages = prediction_stages(tmp_path, contract, found)
+        assert "wrong" not in json.dumps(stages)
+        return stage_counts({"stages": stages}, set(contract["case_ids"]))
+
+    path.write_text("{")
+    result = observe()
+    assert "judging" not in result
+    assert result["inference"]["finish_count"] == 3
+    assert result["inference"]["timeout_count"] == 1
+    assert result["inference"]["cancelled_count"] == 1
+    for change in ({"correct": []}, {"prompt": ["else"]}, {"origin_prediction": "other"}):
+        path.write_text(json.dumps({"details": {"0": {**detail, **change}, "4": detail}}))
+        assert "judging" not in observe()
+    path.write_text(json.dumps({"details": {"0": detail, "1": detail, "2": detail}}))
+    judging = observe()["judging"]
+    assert judging["total_count"] is None
+    assert judging["status"] is None
+    assert judging["finish_count"] == 1 and judging["failed_count"] == 0
+    other = tmp_path / "other/results/fixture/GPQA_diamond.json"
+    other.parent.mkdir(parents=True)
+    other.write_bytes(path.read_bytes())
+    assert "judging" not in observe()
+
+
+@pytest.mark.asyncio
+async def test_cli_final_monitors_match_phase_and_task(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from autoeval.evaluation import monitored_execution as cli
+
+    task = {"task_name": "test/GPQA", "status": "finish"}
+    scoring = {**task, "status": "failed"}
+    files = {"monitor-final.json": [task], "monitor-final.json.evaluation": [scoring]}
+    gateway = SimpleNamespace(read=lambda name: json.dumps({"tasks": files[name]}))
+    save = AsyncMock()
+    monkeypatch.setattr(cli, "save_observation", save)
+
+    async def stages():
+        binding = SimpleNamespace(id=1, run_id=1)
+        assert await cli.archive_terminal_monitor(None, None, binding, gateway, task) == "final"
+        return save.await_args.args[3]["stages"]
+
+    assert await stages() == {
+        "inference": {"status": "succeeded"},
+        "judging": {"status": "failed"},
+    }
+    for mismatched in ([scoring, scoring], [{"task_name": "foreign", "status": "finish"}], []):
+        files["monitor-final.json.evaluation"] = mismatched
+        assert await stages() == {"inference": {"status": "succeeded"}}
+    del files["monitor-final.json.evaluation"]
+    assert await stages() == {"inference": {"status": "succeeded"}}

@@ -367,6 +367,33 @@ def test_adaptor_cli_flags_follow_installed_revision(monkeypatch, current):
     assert planning_runtime.adaptor_options() == (["--local"] if current else [])
 
 
+def test_process_adaptor_pin_and_preflight(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from autoeval.catalog.adaptor_versions import EXECUTION_ADAPTORS, PROCESS_ADAPTOR
+
+    root = Path(__file__).resolve().parents[3]
+    monkeypatch.syspath_prepend(str(root / "deploy/executors/deepswe/native"))
+    from source_lock import source_lock
+
+    released = source_lock(False)
+    candidate = source_lock(True)
+    assert released["sources"]["adaptor"]["revision"] == planning_runtime.DEEPSWE_ADAPTOR
+    assert candidate["sources"]["adaptor"]["revision"] == PROCESS_ADAPTOR
+    assert "images_manifest" not in candidate
+    assert EXECUTION_ADAPTORS == planning_runtime.EXECUTION_ADAPTORS
+    task = {"compilation": {
+        "adaptor_revision": PROCESS_ADAPTOR,
+        "config": {"subcommand": "llm_accuracy", "params": {"ais_bench_root": str(tmp_path)}},
+    }}
+    monkeypatch.setattr(planning_runtime, "installed_revision", lambda _: None)
+    assert planning_runtime.tool_available(task)[1] == ["process_adaptor_mismatch"]
+    monkeypatch.setattr(planning_runtime, "installed_revision", lambda _: PROCESS_ADAPTOR)
+    monkeypatch.setattr(planning_runtime, "_module_importable", lambda *_: True)
+    assert planning_runtime.adaptor_options() == ["--local"]
+    assert "process_adaptor_mismatch" not in planning_runtime.tool_available(task)[1]
+
+
 def test_offline_image_requires_registered_archive_and_pinned_identity(tmp_path):
     from autoeval.planning.planning_transport import (
         IsolatedPlanningContainer,

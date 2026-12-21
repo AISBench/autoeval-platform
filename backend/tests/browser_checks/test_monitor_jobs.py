@@ -75,6 +75,7 @@ def test_monitor_jobs(browser_page, theme):
                                 "status": "failed",
                                 "failed_count": 1,
                                 "timeout_count": 1,
+                                "cancelled_count": 1,
                             },
                         },
                         "finish_count": 3,
@@ -111,7 +112,7 @@ def test_monitor_jobs(browser_page, theme):
     second.press("Enter")
     opened = jobs_view.locator("details[open]")
     expect(opened).to_have_count(1)
-    expect(opened).to_contain_text("判分 · 执行失败 · 完成 4 / 5 · 失败 1（超时 1）")
+    expect(opened).to_contain_text("判分 · 执行失败 · 完成 4 / 5 · 失败 1（超时 1） · 取消 1")
     expect(opened).to_contain_text("a" * 40)
     expect(opened.locator(".monitor-output-path code")).to_have_text(
         [jobs[i]["environment"]["host_output_path"] for i in (2, 0)]

@@ -10,9 +10,9 @@ import sys
 import tempfile
 import urllib.request
 
+from source_lock import source_lock
+
 NATIVE = Path(__file__).resolve().parent
-ROOT = NATIVE.parents[3]
-LOCK = json.loads((ROOT / "backend/tool-locks/aisbench-harbor-eb8e0522.json").read_text())
 
 
 def matches(path, digest):
@@ -47,10 +47,14 @@ def fetch_wheel(entry):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", type=Path)
+    parser.add_argument("--process-metrics", action="store_true", help="use the pinned candidate in separate directories")
     args = parser.parse_args()
+    lock = source_lock(args.process_metrics)
+    if args.process_metrics:
+        args.inputs = args.inputs / "process-metrics"
     sources = args.inputs / "sources"
     sources.mkdir(parents=True, exist_ok=True)
-    for name, package in LOCK["sources"].items():
+    for name, package in lock["sources"].items():
         output = sources / (name + ".pack")
         if matches(output, package["sha256"]):
             continue
@@ -71,10 +75,10 @@ def main():
         files.append((Path(path).name, expected, agent_dir))
     build_dir = args.inputs / "build-wheels"
     build_dir.mkdir(exist_ok=True)
-    files.extend((w["filename"], w["sha256"], build_dir) for w in LOCK["runner_wheels"])
+    files.extend((w["filename"], w["sha256"], build_dir) for w in lock["runner_wheels"])
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         list(pool.map(fetch_wheel, files))
-    subprocess.run(["docker", "pull", "--platform=linux/amd64", LOCK["base_image"]["reference"]], check=True)
+    subprocess.run(["docker", "pull", "--platform=linux/amd64", lock["base_image"]["reference"]], check=True)
 
 
 if __name__ == "__main__":

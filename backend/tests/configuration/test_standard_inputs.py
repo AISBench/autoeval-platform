@@ -12,7 +12,8 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR, DEEPSWE_ADAPTOR
+from autoeval.catalog.adaptor_bridge import invocation
+from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR, DEEPSWE_ADAPTOR, PROCESS_ADAPTOR
 from autoeval.catalog.standard_inputs import (
     Bundle,
     CompileInput,
@@ -68,6 +69,32 @@ def test_compile_full_inputs_without_activating_execution(index):
         assert result["adaptor_revision"] == DEEPSWE_ADAPTOR
     else:
         assert result["adaptor_revision"] == CURRENT_ADAPTOR
+
+
+@pytest.mark.parametrize("benchmark", ["GPQA_Diamond", "DeepSWE"])
+def test_opt_in_process_adaptor(benchmark):
+    entry = next(row for row in discover(bundle()) if row["benchmark"] == benchmark)
+    policy = {"n": 2, "selector_version": "selector-v1"}
+    body = CompileInput(
+        input_policy="repository",
+        model_id=uuid.uuid4(),
+        tool_root="/benchmark",
+        datasets_dir="/data",
+        task_path="/data/deep-swe/tasks" if benchmark == "DeepSWE" else None,
+        adjustments={} if benchmark == "DeepSWE" else {"params": {"best_of_n": policy}},
+        adaptor_revision=PROCESS_ADAPTOR,
+    )
+    result = compile_config(entry, body, target())
+    assert result["adaptor_revision"] == PROCESS_ADAPTOR
+    plan = invocation(result, str(uuid.uuid4()), "/work", "a" * 40)
+    assert "--local" in plan["command"]
+    if benchmark == "DeepSWE":
+        assert result["config"]["params"]["deps_path"] == "/opt/autoeval/mini-swe-agent.tar.gz"
+    else:
+        assert result["config"]["params"]["best_of_n"] == policy
+        old = body.model_copy(update={"adaptor_revision": CURRENT_ADAPTOR})
+        with pytest.raises(ValueError, match="best_of_n"):
+            compile_config(entry, old, target())
 
 
 def test_compile_freezes_allowed_ssh_resources():

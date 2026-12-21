@@ -17,7 +17,9 @@ from pathlib import Path
 PLANNER_REVISION = "0ee9abf49a57c5accc62df8900693cdcea88ea9a"
 ADAPTOR_REVISION = "955089ab32ef696c231d628f5ad0d9da28f430c4"
 DEEPSWE_ADAPTOR = "db6bf10c61d28d37da32b1b122ba2c216bc8c3b7"
-EXECUTION_ADAPTORS = (ADAPTOR_REVISION, DEEPSWE_ADAPTOR)
+PROCESS_ADAPTOR = "c47e066487c0e1af3c7487eff1a486bef109b07f"
+LOCAL_CLI_ADAPTORS = (DEEPSWE_ADAPTOR, PROCESS_ADAPTOR)
+EXECUTION_ADAPTORS = (ADAPTOR_REVISION, *LOCAL_CLI_ADAPTORS)
 PACKAGE_MODULES = {
     "autoeval-task-planner": "autoeval_planner",
     "autoeval-benchmark-adaptor": "autoeval_adaptor",
@@ -183,6 +185,11 @@ def tool_available(spec):
     params = config.get("params", {})
     tool = spec.get("tool", {})
     reasons, warnings = [], []
+    if (
+        spec["compilation"].get("adaptor_revision") == PROCESS_ADAPTOR
+        and installed_revision("autoeval-benchmark-adaptor") != PROCESS_ADAPTOR
+    ):
+        return None, ["process_adaptor_mismatch"], warnings
     root_value = params.get("ais_bench_root")
     root = Path(root_value) if isinstance(root_value, str) and root_value else None
     if root is None or not root.is_dir():
@@ -233,7 +240,7 @@ def _check_scorer(spec, tool, reasons, warnings):
 
 def adaptor_options():
     # The installed CLI parses the flags, even for a snapshot compiled elsewhere.
-    return ["--local"] if installed_revision("autoeval-benchmark-adaptor") == DEEPSWE_ADAPTOR else []
+    return ["--local"] if installed_revision("autoeval-benchmark-adaptor") in LOCAL_CLI_ADAPTORS else []
 
 
 class AutomationSamplingMismatch(ValueError):
@@ -611,6 +618,13 @@ def blocking_detail(code, context):
             "title": "持久化挂载不可用",
             "detail": f"执行器 {resource_id} 缺少可写持久挂载。",
             "action": "为规划容器登记可写持久卷后重新预检。",
+        }
+    if code == "process_adaptor_mismatch":
+        return {
+            "code": code,
+            "title": "过程指标适配器版本不匹配",
+            "detail": f"当前镜像未安装编译时指定的适配器 {PROCESS_ADAPTOR}。",
+            "action": "请选择包含该 Git 版本的执行镜像，或用默认适配器重新编译。",
         }
     if code == "adaptor_unavailable":
         return {
@@ -1619,7 +1633,7 @@ def execute(folder, spec):
                 }
             kwargs = params.get("agent_kwargs") or {}
             if (
-                spec["compilation"]["adaptor_revision"] == DEEPSWE_ADAPTOR
+                spec["compilation"]["adaptor_revision"] in LOCAL_CLI_ADAPTORS
                 and params.get("agent_name") == "mini-swe-agent"
                 and not params.get("agent_import_path")
                 and params.get("dataset_abbr") == "harbor_deepswe-v1.1"
@@ -1693,7 +1707,7 @@ def execute(folder, spec):
         (folder / "progress.json").write_text(json.dumps(progress))
         import time
 
-        from native_predictions import collect, selected
+        from native_predictions import collect, prediction_stages, selected
 
         start = datetime.now(UTC).timestamp()
         with (folder / "tool.log").open("wb") as log:
@@ -1720,13 +1734,7 @@ def execute(folder, spec):
                             finish_count=len(found),
                             total_count=len(contract["case_ids"]),
                             source="aisbench_native_predictions",
-                            stages={"inference": {
-                                "planned_ids": contract["case_ids"],
-                                "events": [
-                                    {"sample_id": key, "status": "succeeded" if entry[0]["success"] else "failed"}
-                                    for key,entry in found.items()
-                                ],
-                            }},
+                            stages=prediction_stages(output, contract, found),
                             process_id=proc.pid,
                             start_time=start,
                             snapshot_kind="final" if final else "live",

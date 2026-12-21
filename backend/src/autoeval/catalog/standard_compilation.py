@@ -5,7 +5,12 @@ import hashlib
 import json
 from urllib.parse import urlsplit
 
-from autoeval.catalog.adaptor_versions import DEEPSWE_ADAPTOR, separate_runtime
+from autoeval.catalog.adaptor_versions import (
+    DEEPSWE_ADAPTOR,
+    LOCAL_CLI_ADAPTORS,
+    PROCESS_ADAPTOR,
+    separate_runtime,
+)
 
 ADAPTOR_REVISION = "1fb877ace4a087cb805e9a3d5878dcce6349bc35"
 BENCHMARKS = {
@@ -499,6 +504,8 @@ def compile_config(entry, body, target=None):
     validate_config(base)
     apply(standard, "standard-lock")
     validate_config(base)
+    if "best_of_n" in base["params"] and body.adaptor_revision != PROCESS_ADAPTOR:
+        raise ValueError("Native best_of_n requires the process metrics adaptor")
     blockers = []
     if body.input_policy == "legacy" and "benchmark_config.json" not in entry["files"] and not body.template.get("params"):
         blockers.append("startup_template_required")
@@ -526,7 +533,7 @@ def compile_config(entry, body, target=None):
             if hostname and hostname.casefold() not in {host.casefold() for host in hosts}:
                 environment["extra_allowed_hosts"] = [*hosts, hostname]
     if (
-        body.adaptor_revision == DEEPSWE_ADAPTOR
+        body.adaptor_revision in LOCAL_CLI_ADAPTORS
         and entry["benchmark"] == "DeepSWE"
         and base["params"].get("agent_name") == "mini-swe-agent"
     ):

@@ -4277,6 +4277,8 @@ export interface components {
             failed_count: number;
             /** Timeout Count */
             timeout_count: number;
+            /** Cancelled Count */
+            cancelled_count?: number | null;
         } & {
             [key: string]: unknown;
         };

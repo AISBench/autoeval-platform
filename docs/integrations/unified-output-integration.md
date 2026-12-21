@@ -48,7 +48,13 @@ task-plan 本轮不实现，继续显示“暂无可靠估算”。真实 GPQA�
 
 [过程指标字典与查询](../reporting/process-metrics.md)列出可选字段、范围和历史语义。旧版统一输出可继续解析。相邻适配器仓库的新增能力需随工具镜像更新后才会进入远端执行链，本文开头的历史固定版本不包含这些扩展。
 
+可在标准输入编译请求中显式传入 [process-adaptor.json](../../backend/tool-locks/process-adaptor.json) 的完整 `revision` 作为 `adaptor_revision`。默认编译版本不变。新版本支持 `--local`，执行环境需能从安装包的 direct_url.json 读取同一提交，否则预检返回 `process_adaptor_mismatch`。原生选优参数只允许在此版本编译。DeepSWE 的构建步骤见[过程指标候选镜像](deepswe/deepswe-task-deployment.md#过程指标候选镜像)。
+
+AISBench LLM 预测行的 `data_abbr`、`uuid`、布尔 `success` 与 `prediction` 齐全时，适配器可读取 [generate 调用的 start_time 与 end_time](https://github.com/SJTUyh/benchmark/blob/698ff2d1e027c07df37bdd158b62aace2a41ae3b/ais_bench/benchmark/models/api_models/base_api.py#L435-L490)。计时包含请求准备、内部重试与响应处理，排除判分。显式 inference 字段优先，时间缺少时区或倒置则排除。单次响应的 `usage.completion_tokens_details` 或 `usage.output_tokens_details` 可补充 reasoning_tokens，两处冲突时留空。
+
 - 单次尝试可附带 process，包含 total_tokens、reasoning_tokens、think_tokens、content_tokens、other_tokens、inference_seconds、judging_seconds、timeout 和 timeout_stage。缺失用量留空。Agent 轨迹按原生轮次先后提供 iterations，保留 id、input_tokens、output_tokens、reasoning_tokens 和 content_tokens，完整时声明 iterations_complete。
-- generations 按生成 ID 保留 finish_reason。仅在有完整生成集合时声明 generations_complete。原始模型输出的分片仅在适配器内合并。采用 think-v1 模板时，上游提供同一次生成的 answer_fragments、token_offsets 和记录级 tokenizer_version。也可在适配器环境配置 AE_PROCESS_TOKENIZER_JSON、AE_PROCESS_TOKENIZER_VERSION 和可选 tokenizers 包进行本地分词。分词器版本须匹配。每次生成可用 iteration_id 关联迭代，non_answer_tokens 仅计与回答区域互斥的工具参数或控制符。仅对可靠对齐、分项合计匹配的结果输出估算，保留规则与分词器版本。禁止传入提示词、工具参数或引用示例作为回答区域。
+- generations 按生成 ID 保留 finish_reason。仅在有完整生成集合时声明 generations_complete。原始模型输出的分片仅在适配器内合并。采用 think-v1 模板时，上游提供同一次生成的 answer_fragments、token_offsets 和记录级 tokenizer_version。也可在适配器环境配置 AE_PROCESS_TOKENIZER_JSON、AE_PROCESS_TOKENIZER_VERSION 和可选 tokenizers 0.23.3 包进行本地分词。分词器版本须匹配。每次生成可用 iteration_id 关联迭代，non_answer_tokens 仅计与回答区域互斥的工具参数或控制符。仅对可靠对齐、分项合计匹配的结果输出估算，保留规则与分词器版本。禁止传入提示词、工具参数或引用示例作为回答区域。
 - 原生选优由结果文件中的 best_of_n 提供 n、selector_version 和按样本 ID 索引的 samples。每例提供候选 ID 到正确性布尔值的 candidates 映射及 selected 候选 ID。冻结编译参数 params.best_of_n 必须有一致的 n 和 selector_version。没有该契约的工具保留缺失状态。
 - 作业进度可提供 stages.inference、stages.judging。每项可附带 status、planned_ids 和 events，事件仅使用 sample_id、status。平台按冻结清单过滤，分别统计 succeeded、failed、timeout、cancelled 终态。推理状态不依据判分、归档或工具退出状态推断。
+
+规划执行器核对预测文件摘要、数据集、切片 ID 及冻结清单。判分详情只接受唯一的 `results/<模型>/<数据集>.json`，逐例核对预测行的提示和原始回答，布尔判分为假也算完成。未提供应判清单时只显示完成数。旧版 GPQA CLI 的 `monitor-final.json` 和 `monitor-final.json.evaluation` 分别提供两阶段终态，需唯一匹配当前任务。只有状态时，逐例进度留空。

@@ -21,7 +21,7 @@
 | 16、19、21 | mean_total_tokens_per_case、mean_output_tokens_per_case、mean_reasoning_tokens_per_case | 各分项先汇总同一 Case 的全部选中试次，再计算完整 Case 均值 |
 | 17、18、20 | mean_content_tokens_per_iteration、mean_output_tokens_per_iteration、mean_reasoning_tokens_per_iteration | 按有对应计数的原生 Agent 轮次统计 |
 | 22 | mean_first_prompt_tokens_per_case | 先平均每例各次尝试的首轮输入，再对 Case 平均 |
-| 23、24 | mean_inference_seconds、mean_judging_seconds | 阶段明示秒数或同一阶段配对时间，缺失时留空 |
+| 23、24 | mean_inference_seconds、mean_judging_seconds | 阶段明示秒数或同一阶段配对时间，缺失时留空。LLM 可用原生 generate 计时，包含请求准备和重试，不用 Agent 或任务总时长 |
 | 25～27 | mean_iterations_per_case、max_iterations_per_case、min_iterations_per_case | 完整轨迹按试次与原生轮 ID 去重，逐例合计后统计 |
 | 28 | case_token_distribution | 每个维度单独计算覆盖、均值、P50、P90、P95 和区间计数。分位数按升序取第 ceil(p × n) 个值 |
 
@@ -32,7 +32,7 @@
 - `GET /api/autoeval/v1/reports/{report_id}` 在已核验的数据集结果中返回可选 `process_metrics`。共同指标在 metrics 下，用量指标及分布按 selected 和 cumulative 隔离。版本列表由 versions 提供。
 - `GET /api/autoeval/v1/reports/{report_id}/process-metrics/cases?dataset_key=GPQA&repeat_index=1&scope=selected&dimension=total&lower=0&upper=20000&order=desc&offset=0&limit=20` 返回 items、total。最多每页 100 条。未设区间时保留缺值样本并置尾。分项和估算字段以对应范围的分布键为准。
 - 报告 ID 绑定不可变摘要和 S3 对象摘要。逐例记录独立分块，详情接口按需读回、校验后筛选分页。明细不可用时返回错误，禁止用最新收集替代。极端单例超过分块预算时保留各项合计并标记 detail_unavailable。
-- `GET /api/autoeval/v1/runs/{run_id}/monitor` 的数据集观测可含 stages。推理和判分各自提供 status、finish_count、total_count、failed_count、timeout_count、source 和 observed_at。保留原 snapshot_kind、stale 及样本归档进度。
+- `GET /api/autoeval/v1/runs/{run_id}/monitor` 的数据集观测可含 stages。推理和判分各自提供 status、finish_count、total_count、failed_count、timeout_count、cancelled_count、source 和 observed_at。保留原 snapshot_kind、stale 及样本归档进度。
 - 数据集、测评序号、样本 ID 和平台归档尝试号共同标识消耗。续跑复用未选样本，重新判分复用原尝试身份。正式成绩、基线、门禁和榜单不读取过程指标。
 
 ## 验证入口

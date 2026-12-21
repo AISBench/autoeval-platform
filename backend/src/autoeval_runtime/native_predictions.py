@@ -79,3 +79,69 @@ def selected(files, contract):
                 raise ValueError("Conflicting native predictions for one case")
             found[key] = (row, file)
     return found
+
+
+def judging_events(output, contract, found):
+    """Count only AISBench details matched to this job's native prediction."""
+    root = Path(output).resolve()
+    # Dataset names come from the validated case contract. Compare literal
+    # path components so neither globs nor path traversal can broaden selection.
+    suffix = ("results", contract["model_abbr"], contract["dataset_abbr"] + ".json")
+    paths = [p for p in root.rglob("*.json") if p.parts[-3:] == suffix]
+    if len(paths) != 1:
+        return None
+    path = paths[0]
+    if path.is_symlink() or not path.resolve().is_relative_to(root):
+        return None
+    with path.open("rb") as stream:
+        raw = stream.read(12 * 1024 * 1024 + 1)
+    if len(raw) > 12 * 1024 * 1024:
+        return None
+    document = json.loads(raw)
+    details = document.get("details") if isinstance(document, dict) else None
+    if not isinstance(details, dict):
+        return None
+    events = []
+    for key, detail in details.items():
+        mapping = contract.get("slice_index_to_tool_id")
+        tool_id = mapping.get(key) if mapping is not None else key
+        if tool_id not in found or not isinstance(detail, dict):
+            continue
+        row = found[tool_id][0]
+        correct = detail.get("correct")
+        if type(correct) is not bool and not (
+            isinstance(correct, list) and correct and all(type(v) is bool for v in correct)
+        ):
+            continue
+        if (
+            row["success"]
+            and row.get("origin_prompt") is not None
+            and row["origin_prompt"] == detail.get("prompt")
+            and row["prediction"] == detail.get("origin_prediction")
+        ):
+            events.append({"sample_id": tool_id, "status": "succeeded"})
+    return events or None
+
+
+def prediction_stages(output, contract, found):
+    # A prediction's terminal event and the evaluator's observation are independent.
+    events = []
+    for key, (row, _) in found.items():
+        status = "succeeded" if row["success"] else "failed"
+        error = row.get("error_info")
+        if not row["success"] and isinstance(error, dict):
+            code = error.get("exception_type") or error.get("type")
+            if code in ("TimeoutError", "InferenceTimeoutError", "TimeoutExpired"):
+                status = "timeout"
+            elif code == "CancelledError":
+                status = "cancelled"
+        events.append({"sample_id": key, "status": status})
+    result = {"inference": {"planned_ids": contract["case_ids"], "events": events}}
+    try:
+        judged = judging_events(output, contract, found) if found else None
+    except (OSError, ValueError, RecursionError):
+        # Results may still be in the middle of an append or rename.
+        judged = None
+    if judged:
+        result["judging"] = {"events": judged}
+    return result

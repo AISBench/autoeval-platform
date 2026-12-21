@@ -64,6 +64,9 @@ def test_process_drilldown(browser_page, theme):
         """
     )
     page.goto(url + "/#run/fixture-run")
+    package = Path(__file__).resolve().parents[3] / "frontend/package.json"
+    version = json.loads(package.read_text(encoding="utf8"))["version"]
+    expect(page.get_by_text(f"v{version}", exact=True)).to_be_visible()
     page.get_by_role("button", name="外观设置", exact=True).click()
     page.get_by_role("dialog", name="外观设置").get_by_role("button", name=theme).click()
     page.keyboard.press("Escape")
