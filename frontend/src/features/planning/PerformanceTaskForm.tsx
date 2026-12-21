@@ -171,7 +171,7 @@ export function PerformanceTaskForm({ poolRevision, onManagePool }: Props) {
         {message && <p role="alert">{message}</p>}
       </div>
       <div className="pf-actions">
-        <button type="button" disabled={busy || checking} onClick={() => void act(false)}>环境预检</button>
+        <button type="button" disabled={busy || checking || !canSubmit} title={canSubmit ? undefined : deniedHint("action.evaluation.submit")} onClick={() => void act(false)}>环境预检</button>
         <button type="submit" className="primary" disabled={busy || !ready || !canSubmit} title={canSubmit ? undefined : deniedHint("action.evaluation.submit")}>提交性能测评</button>
       </div>
     </div>

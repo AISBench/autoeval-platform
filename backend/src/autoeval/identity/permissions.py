@@ -47,9 +47,9 @@ PERMISSION_SPECS: tuple[PermissionSpec, ...] = (
         key="page.console",
         label="控制台",
         group=PAGE_GROUP,
-        api_label="GET /models · /test-configs · /ssh-resources",
+        api_label="GET /models · /test-configs · /ssh-resources · POST /planning/resources/preview",
         default_granted=True,
-        description="选择模型、数据集与执行资源，查看参数建议与耗时估算。",
+        description="选择模型、数据集与执行资源，查看参数建议与耗时估算（资源预览不落库）。",
     ),
     PermissionSpec(
         key="page.config",
@@ -87,7 +87,10 @@ PERMISSION_SPECS: tuple[PermissionSpec, ...] = (
         key="action.evaluation.submit",
         label="发起、续跑与重试测评",
         group=ACTION_GROUP,
-        api_label="POST /runs · /evaluation-tasks · /planning/probes · /planning/batch-configure",
+        api_label=(
+            "POST /runs · /evaluation-tasks · /planning/probes · /planning/batch-configure · "
+            "/planning/resources/preflight · /planning/throughput-profiles"
+        ),
         default_granted=True,
         description="提交测评、续跑、单 Case 重试、取消与清理任务，以及提交前自动生成所需的执行配置。",
     ),
@@ -170,6 +173,14 @@ _ROUTE_RULES: tuple[RouteRule, ...] = (
         exact=True,
     ),
     # 写操作：提交测评、续跑、重试、取消与清理
+    #   控制台的资源预览只做输入解析、不落库，随控制台页面权限放行，
+    #   使只读账号打开控制台时自动预览不再收到提交权限的 403
+    _rule(
+        r"^/api/autoeval/v1/planning/resources/preview",
+        {"POST"},
+        "page.console",
+        exact=True,
+    ),
     _rule(r"^/api/autoeval/v1/runs", WRITE_METHODS, "action.evaluation.submit"),
     _rule(r"^/api/autoeval/v1/evaluation-tasks", WRITE_METHODS, "action.evaluation.submit"),
     _rule(r"^/api/autoeval/v1/planning", WRITE_METHODS, "action.evaluation.submit"),

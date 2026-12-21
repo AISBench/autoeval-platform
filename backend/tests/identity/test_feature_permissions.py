@@ -97,9 +97,16 @@ def test_permission_for_request_maps_read_and_write():
         assert permission_for_request("GET", path) == {"page.reports"}, path
     assert permission_for_request("GET", "/api/autoeval/v1/runs/r1") == {"page.tasks"}
     assert permission_for_request("GET", "/api/autoeval/v1/planning/options") == {"page.console"}
-    assert permission_for_request("POST", "/api/autoeval/v1/planning/probes") == {
-        "action.evaluation.submit"
+    # 控制台的资源预览只做输入解析、不落库，随页面权限；会写记录的预检/探测/曲线仍属提交
+    assert permission_for_request("POST", "/api/autoeval/v1/planning/resources/preview") == {
+        "page.console"
     }
+    for path in (
+        "/api/autoeval/v1/planning/resources/preflight",
+        "/api/autoeval/v1/planning/probes",
+        "/api/autoeval/v1/planning/throughput-profiles",
+    ):
+        assert permission_for_request("POST", path) == {"action.evaluation.submit"}, path
     # 共享执行配置的副本与改名会长期留在配置库，归配置维护；
     # 控制台自动批量生成属提交链路，随提交权限放行
     for path in (
@@ -384,6 +391,19 @@ async def test_planning_run_reads_follow_task_and_report_permissions(isolated_da
                 assert denied.status_code == 403, url
             assert "任务管理" in (await console.get(runs)).json()["error"]["message"]
             assert "报告管理" in (await console.get(report)).json()["error"]["message"]
+
+            # 控制台的只读资源预览不落库，随控制台页面权限放行（后续是入参校验）；
+            # 环境预检、探测与导入曲线会写任务记录，仍需提交权限
+            preview = await console.post(f"{prefix}/planning/resources/preview", json={})
+            assert preview.status_code == 422, preview.text
+            for url in (
+                f"{prefix}/planning/resources/preflight",
+                f"{prefix}/planning/probes",
+                f"{prefix}/planning/throughput-profiles",
+            ):
+                denied = await console.post(url, json={})
+                assert denied.status_code == 403, url
+                assert "发起、续跑与重试测评" in denied.json()["error"]["message"], url
 
             # 任务权限可看轮次列表与执行环境（守卫通过，后续返回 404 等业务结果），
             # 归档报告仍需报告权限
