@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect
 
 
-def _setup(page, *, with_curve=True):
+def _setup(page, *, with_curve=True, probe_mode="success"):
     target = {
         "id": "target",
         "remote_model": "demo-model",
@@ -32,6 +32,19 @@ def _setup(page, *, with_curve=True):
         "runtime_config": {"manifest_ids": ["gpqa-lite"], "resource_ids": ["node"]},
         "adaptor_revision": "955089ab32ef696c231d628f5ad0d9da28f430c4",
     }
+    curves = (
+        [
+            {
+                "id": "curve",
+                "target_id": "target",
+                "resource_id": "node",
+                "resource_kind": "customer_ssh",
+                "measured_at": "2026-12-20T00:00:00Z",
+            }
+        ]
+        if with_curve
+        else []
+    )
     options = {
         "compilations": [config],
         "manifests": [
@@ -43,19 +56,7 @@ def _setup(page, *, with_curve=True):
                 "sha256": "c" * 64,
             }
         ],
-        "curves": (
-            [
-                {
-                    "id": "curve",
-                    "target_id": "target",
-                    "resource_id": "node",
-                    "resource_kind": "customer_ssh",
-                    "measured_at": "2026-12-20T00:00:00Z",
-                }
-            ]
-            if with_curve
-            else []
-        ),
+        "curves": curves,
     }
     report = {
         "input_sha256": "d" * 64,
@@ -86,6 +87,7 @@ def _setup(page, *, with_curve=True):
         ],
     }
     preflight_id = "preflight-1"
+    probe_id = "probe-1"
     plan_id = "plan-1"
     writes = []
 
@@ -113,6 +115,8 @@ def _setup(page, *, with_curve=True):
                 data = options
             elif path == "/planning/standard-configs":
                 data = []
+            elif path == "/planning/active-probe":
+                data = None
             elif path == f"/planning/probes/{preflight_id}":
                 data = {
                     "id": preflight_id,
@@ -130,6 +134,37 @@ def _setup(page, *, with_curve=True):
                     "updated_at": "2026-12-20T00:00:00Z",
                     "cancel_requested": False,
                 }
+            elif path == f"/planning/probes/{probe_id}":
+                if probe_mode == "failed":
+                    data = {
+                        "id": probe_id,
+                        "kind": "probe",
+                        "state": "failed",
+                        "result": {"reason": "remote_probe_failed"},
+                        "created_at": "2026-12-20T00:00:00Z",
+                        "updated_at": "2026-12-20T00:00:00Z",
+                        "cancel_requested": False,
+                    }
+                else:
+                    if not any(curve["id"] == "curve-auto" for curve in curves):
+                        curves.append(
+                            {
+                                "id": "curve-auto",
+                                "target_id": "target",
+                                "resource_id": "node",
+                                "resource_kind": "customer_ssh",
+                                "measured_at": "2026-12-20T00:00:00Z",
+                            }
+                        )
+                    data = {
+                        "id": probe_id,
+                        "kind": "probe",
+                        "state": "completed",
+                        "result": {"throughput_profile_id": "curve-auto"},
+                        "created_at": "2026-12-20T00:00:00Z",
+                        "updated_at": "2026-12-20T00:00:00Z",
+                        "cancel_requested": False,
+                    }
             elif path == f"/planning/probes/{plan_id}":
                 data = {
                     "id": plan_id,
@@ -159,6 +194,11 @@ def _setup(page, *, with_curve=True):
                 data = []
             elif path == "/planning/resources/preflight":
                 data = {"id": preflight_id, "state": "pending", "result": None}
+            elif path == "/planning/probes":
+                if probe_mode == "start_error":
+                    route.fulfill(status=503, json={"detail": "探测执行器未启用"})
+                    return
+                data = {"id": probe_id, "state": "pending", "result": None}
             elif path == "/planning/plans":
                 data = {"id": plan_id, "state": "pending", "result": None}
             elif path == "/evaluation-tasks":
@@ -196,6 +236,7 @@ def test_environment_check_starts_and_applies_optimal_repeat_plan(browser_page):
     assert len(plans) == 1
     assert plans[0]["recommend"] is True
     assert plans[0]["tasks"][0]["repeat_count"] == 3
+    assert not [path for path, _ in writes if path == "/planning/probes"]
     assert not [path for path, _ in writes if path == "/evaluation-tasks"]
     assert page.get_by_label("GPQA 测评次数", exact=True).input_value() == "3"
     assert page.get_by_label("GPQA case 并发", exact=True).input_value() == "2"
@@ -204,11 +245,48 @@ def test_environment_check_starts_and_applies_optimal_repeat_plan(browser_page):
     page.screenshot(path=artifacts / "auto-task-plan-repeat.png", full_page=True)
 
 
-def test_environment_check_without_curve_skips_auto_plan(browser_page):
+def test_environment_check_without_curve_auto_probes_and_applies_plan(browser_page):
     page, url, artifacts = browser_page
     writes = _setup(page, with_curve=False)
     _prepare_console(page, url, with_curve=False)
     page.get_by_role("button", name="环境检查", exact=True).click()
-    expect(page.get_by_text("未选择吞吐曲线", exact=False)).to_be_visible(timeout=15000)
+    expect(page.get_by_text("最优 task plan 已自动应用", exact=False)).to_be_visible(
+        timeout=15000
+    )
+    probes = [body for path, body in writes if path == "/planning/probes"]
+    plans = [body for path, body in writes if path == "/planning/plans"]
+    assert len(probes) == 1
+    assert probes[0]["target_id"] == "target"
+    assert probes[0]["resource_id"] == "node"
+    assert probes[0]["concurrency"] == [1, 2, 4, 8]
+    assert probes[0]["prompt_tokens"] == 512
+    assert probes[0]["max_tokens"] == 512
+    assert len(plans) == 1
+    assert plans[0]["recommend"] is True
+    assert plans[0]["throughput_profile_id"] == "curve-auto"
+    assert not [path for path, _ in writes if path == "/evaluation-tasks"]
+    expect(page.get_by_text("自动吞吐探测完成", exact=False)).to_be_visible()
+    page.screenshot(path=artifacts / "auto-probe-success.png", full_page=True)
+
+
+def test_auto_probe_failure_alerts_user_and_skips_plan(browser_page):
+    page, url, artifacts = browser_page
+    writes = _setup(page, with_curve=False, probe_mode="failed")
+    _prepare_console(page, url, with_curve=False)
+    page.get_by_role("button", name="环境检查", exact=True).click()
+    expect(page.get_by_text("自动吞吐探测失败", exact=False)).to_be_visible(timeout=15000)
+    expect(page.get_by_text("远端探测执行失败", exact=False)).to_be_visible()
     assert not [path for path, _ in writes if path == "/planning/plans"]
-    page.screenshot(path=artifacts / "auto-task-plan-no-curve.png", full_page=True)
+    expect(page.get_by_role("button", name="提交测评", exact=True)).to_be_enabled()
+    page.screenshot(path=artifacts / "auto-probe-failed.png", full_page=True)
+
+
+def test_auto_probe_start_error_alerts_user(browser_page):
+    page, url, artifacts = browser_page
+    writes = _setup(page, with_curve=False, probe_mode="start_error")
+    _prepare_console(page, url, with_curve=False)
+    page.get_by_role("button", name="环境检查", exact=True).click()
+    expect(page.get_by_text("自动吞吐探测失败", exact=False)).to_be_visible(timeout=15000)
+    expect(page.get_by_text("探测执行器未启用或暂不可用", exact=False)).to_be_visible()
+    assert not [path for path, _ in writes if path == "/planning/plans"]
+    page.screenshot(path=artifacts / "auto-probe-start-error.png", full_page=True)

@@ -72,6 +72,21 @@ type DatasetChoice = {
   issue?: string;
 };
 
+function probeFailureDetail(job: Job) {
+  const reason = job.result?.reason?.trim();
+  if (job.result?.dispatch_blocked) return reason || "探测执行器未启用";
+  const known: Record<string, string> = {
+    probe_cancelled: "探测已取消",
+    remote_probe_failed: "远端探测执行失败",
+    probe_preflight_blocked: "探测前环境检查未通过",
+    planning_operation_failed: "探测执行失败，请检查执行资源与工具版本",
+    remote_probe_unknown: "远端探测状态不确定",
+  };
+  if (reason && known[reason]) return known[reason];
+  if (reason) return reason;
+  return job.state === "cancelled" ? "探测已取消" : "远端探测失败";
+}
+
 function blankChoice(previous?: DatasetChoice): DatasetChoice {
   return {
     standard: "", compilation: "", manifest: previous?.manifest ?? "",
@@ -286,6 +301,12 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const autoPlanAttemptedRef = useRef<string | null>(null);
   const autoPlanAppliedRef = useRef(false);
   const autoPlanIntentRef = useRef<{ body: string; key: string } | null>(null);
+  const [autoProbeMessage, setAutoProbeMessage] = useState("");
+  const [autoProbeFailed, setAutoProbeFailed] = useState(false);
+  const autoProbeIdRef = useRef<string | null>(null);
+  const autoProbeAttemptedRef = useRef<string | null>(null);
+  const autoProbeIntentRef = useRef<{ body: string; key: string } | null>(null);
+  const probeRef = useRef<Job | null>(null);
   const [probeLookup, setProbeLookup] = useState(false);
   const [probeLookupFailed, setProbeLookupFailed] = useState(false);
   const [probe, setProbe] = useState<Job | null>(null);
@@ -393,6 +414,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       setCheckExpired(true);
       setPreflight(null);
       clearAutoPlan();
+      clearAutoProbe();
     }, Math.max(0, Date.parse(validUntil) - Date.now()));
     return () => clearTimeout(timer);
   }, [validUntil]);
@@ -401,11 +423,30 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const preflightRead = usePlanningJobStatus(preflight, setPreflight);
   const autoPlanRead = usePlanningJobStatus(autoPlanJob, setAutoPlanJob);
   useEffect(() => { autoPlanJobRef.current = autoPlanJob; }, [autoPlanJob]);
+  useEffect(() => { probeRef.current = probe; }, [probe]);
   const probeRead = usePlanningJobStatus(probe, row => {
+    probeRef.current = row;
     setProbe(row);
+    const autoProbe = autoProbeIdRef.current === row.id;
     if (row.result?.throughput_profile_id) {
       void refresh().catch(() => setMessage("吞吐曲线刷新失败，请重试。"));
       setCurve(row.result.throughput_profile_id);
+      if (autoProbe) {
+        setAutoProbeFailed(false);
+        setAutoProbeMessage("自动吞吐探测完成，已自动选用新吞吐曲线并计算最优 task plan。");
+      } else if (autoProbeFailed) {
+        setAutoProbeFailed(false);
+        setAutoProbeMessage("");
+      }
+    } else if (autoProbe && ["failed", "cancelled", "unresolved"].includes(row.state)) {
+      setAutoProbeFailed(true);
+      setAutoProbeMessage(`自动吞吐探测失败：${probeFailureDetail(row)}。未计算最优 task plan，请展开「吞吐曲线与主动探测」重试，或手动选择/导入吞吐曲线。`);
+    } else if (autoProbe && row.state === "completed") {
+      setAutoProbeFailed(true);
+      setAutoProbeMessage("自动吞吐探测失败：未返回有效吞吐曲线。未计算最优 task plan，请重试探测或手动选择吞吐曲线。");
+    } else if (autoProbe && ["pending", "running"].includes(row.state)) {
+      setAutoProbeFailed(false);
+      setAutoProbeMessage("正在自动探测吞吐曲线…");
     }
   }, true);
   useEffect(() => {
@@ -583,8 +624,11 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     target.querySelector("summary")?.focus();
     target.scrollIntoView({ block: "center" });
   }
+  const autoProbeKey = `${checkRequest}:${preflight?.id || ""}:${target}:${resource}:${resourceKind}`;
   const latestAutoPlan = useRef({ ready, curve, invalidRepeat, maxParallel, payload, fingerprint: autoPlanInputFingerprint });
   latestAutoPlan.current = { ready, curve, invalidRepeat, maxParallel, payload, fingerprint: autoPlanInputFingerprint };
+  const latestAutoProbe = useRef({ ready, invalidRepeat, target, resource, resourceKind, curve, autoProbeKey, validLevels, probeLevels, promptTokens, maxTokens });
+  latestAutoProbe.current = { ready, invalidRepeat, target, resource, resourceKind, curve, autoProbeKey, validLevels, probeLevels, promptTokens, maxTokens };
 
   function clearAutoPlan() {
     const active = autoPlanJobRef.current;
@@ -600,6 +644,64 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     setAutoPlanApplied(false);
     setAutoPlanAdjusted(false);
     setAutoPlanMessage("");
+  }
+
+  function clearAutoProbe(cancel = true) {
+    const id = autoProbeIdRef.current;
+    const active = id && probeRef.current?.id === id && ["pending", "running"].includes(probeRef.current.state);
+    if (cancel && active && id) {
+      void apiPost(`/planning/probes/${id}/cancel`, {}).catch(() => {});
+    }
+    autoProbeIdRef.current = null;
+    autoProbeAttemptedRef.current = null;
+    autoProbeIntentRef.current = null;
+    setAutoProbeMessage("");
+    setAutoProbeFailed(false);
+  }
+
+  async function startAutoProbe() {
+    const current = latestAutoProbe.current;
+    if (!current.ready || current.invalidRepeat || current.curve || !current.target || !current.resource) return;
+    const key = current.autoProbeKey;
+    if (autoProbeAttemptedRef.current === key) return;
+    autoProbeAttemptedRef.current = key;
+    const concurrency = current.validLevels ? current.probeLevels : [1, 2, 4, 8];
+    const promptTokens = Number.isInteger(current.promptTokens) && current.promptTokens >= 1 && current.promptTokens <= 4096 ? current.promptTokens : 512;
+    const maxTokens = Number.isInteger(current.maxTokens) && current.maxTokens >= 1 && current.maxTokens <= 4096 ? current.maxTokens : 512;
+    const body = {
+      target_id: current.target,
+      resource_id: current.resource,
+      resource_kind: current.resourceKind,
+      concurrency,
+      prompt_tokens: promptTokens,
+      max_tokens: maxTokens,
+    };
+    const serialized = JSON.stringify(body);
+    if (autoProbeIntentRef.current?.body !== serialized) {
+      autoProbeIntentRef.current = { body: serialized, key: crypto.randomUUID() };
+    }
+    setAutoProbeFailed(false);
+    setAutoProbeMessage("正在自动探测吞吐曲线…");
+    try {
+      const next = await apiPost<Job>("/planning/probes", body, autoProbeIntentRef.current.key);
+      if (latestAutoProbe.current.autoProbeKey !== key) {
+        if (["pending", "running"].includes(next.state)) {
+          void apiPost(`/planning/probes/${next.id}/cancel`, {}).catch(() => {});
+        }
+        return;
+      }
+      autoProbeIdRef.current = next.id;
+      probeRef.current = next;
+      setProbe(next);
+    } catch (error) {
+      if (latestAutoProbe.current.autoProbeKey !== key) return;
+      autoProbeIdRef.current = null;
+      let reason = error instanceof Error ? error.message : "请重试";
+      if (error instanceof ApiError && error.status === 503) reason = "探测执行器未启用或暂不可用";
+      if (error instanceof ApiError && error.status === 409) reason = error.message || "已有探测任务尚未结束";
+      setAutoProbeFailed(true);
+      setAutoProbeMessage(`自动吞吐探测失败：${reason}。未计算最优 task plan，请展开「吞吐曲线与主动探测」重试，或手动选择/导入吞吐曲线。`);
+    }
   }
 
   async function startAutoPlan() {
@@ -680,9 +782,17 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   }, [autoPlanInputFingerprint, preflight?.result?.execution_ready, ready, curve, invalidRepeat, checkExpired]);
 
   useEffect(() => {
+    if (!preflight?.result?.execution_ready || checkExpired || !ready || invalidRepeat || curve) return;
+    if (autoProbeAttemptedRef.current === autoProbeKey) return;
+    const timer = setTimeout(() => { void startAutoProbe(); }, 350);
+    return () => clearTimeout(timer);
+  }, [autoProbeKey, preflight?.result?.execution_ready, ready, invalidRepeat, curve, checkExpired]);
+
+  useEffect(() => {
     if (!preflight || ["pending", "running"].includes(preflight.state)) return;
     if (preflight.state === "completed" && preflight.result?.execution_ready) return;
     clearAutoPlan();
+    clearAutoProbe();
   }, [preflight?.id, preflight?.state, preflight?.result?.execution_ready]);
 
   useEffect(() => {
@@ -710,6 +820,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const sampleCount = payload.tasks.reduce((sum, t) => sum + (t.repeat_count ?? 1) * (options.manifests.find(m => m.id === t.manifest_id)?.sample_count || 0), 0);
   useEffect(() => {
     clearAutoPlan();
+    clearAutoProbe();
     setPreflight(null);
     setCheckExpired(false);
     setCheckError("");
@@ -724,7 +835,6 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
           setPreflight(result);
           const current = latestAutoPlan.current;
           if (current.ready && current.curve && !current.invalidRepeat) void startAutoPlan();
-          else if (!current.curve) setAutoPlanMessage("未选择吞吐曲线，未自动生成最优 task plan；选择曲线后可重新检查或使用手动获取优化建议。");
         })
         .catch(error => {
           if (!stopped) setCheckError(error instanceof ApiError
@@ -1010,6 +1120,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     {report && <details className="estimate-disclosure"><summary>查看当前参数耗时依据</summary><PlanEstimate report={report} /></details>}
     {autoPlanJob && ["pending", "running"].includes(autoPlanJob.state) && <p role="status">正在自动计算最优 task plan…</p>}
     {autoPlanMessage && <p role="status">{autoPlanMessage}</p>}
+    {autoProbeMessage && <p role={autoProbeFailed ? "alert" : "status"} className={autoProbeFailed ? "notice" : undefined}>{autoProbeMessage}</p>}
     {autoPlanApplied && autoPlanReport && <section className="stack" aria-label="已自动应用的最优 task plan"><h3>最优 task plan 已自动应用{autoPlanAdjusted ? "（已手动调整）" : ""}</h3><PlanEstimate report={autoPlanReport} /></section>}
     {adviceNotice && <p role="status">{adviceNotice}{adviceJob?.result?.reason && ` · ${adviceJob.result.reason}`}</p>}
     {advice && <section className="stack"><h3>优化建议（尚未采纳）</h3><details className="estimate-disclosure"><summary>查看优化建议与参数差异</summary><PlanEstimate report={advice} /><p>同时运行作业 {parallel} → {advice.plan.dataset_concurrency}</p>{advice.plan.dataset_order.map(id => <p key={id}>{id}：样本并发 {currentConcurrency(datasets.find(d => d.replaceAll("-", "_") === id) || id)} → {advice.plan.case_concurrency[id]}</p>)}</details><button disabled={busy || advice.conditional} onClick={() => {
