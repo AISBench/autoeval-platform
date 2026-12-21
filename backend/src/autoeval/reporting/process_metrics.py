@@ -1,11 +1,18 @@
 """Immutable, count-only projections of a report's selected and consumed trials."""
 
+import re
 from collections import defaultdict
 from math import ceil, floor, isfinite, log10
 
 from autoeval.reporting.result_identity import deepswe_apply_failed
 
 DIMENSIONS = ("total", "input", "output", "reasoning", "think", "content", "other")
+SPLITS = ("think", "content", "other")
+
+
+def split_source(entry, key):
+    """V1 archives used a single source. New records can mix native and estimated channels."""
+    return entry.get("sources", {}).get(key, entry["source"])
 
 
 def number(value, integer=True):
@@ -143,6 +150,13 @@ def trial(raw, dataset):
         and proc.get("generations_complete") is True
         and None not in events.values()
     )
+    estimated = proc.get("estimated_fields")
+    source = "estimated" if proc.get("source") == "estimated" else "native"
+    sources = {key: source for key in SPLITS}
+    if isinstance(estimated, list):
+        sources = {key: "estimated" if key in estimated else "native" for key in SPLITS}
+    if proc.get("reasoning_is_thinking") is True and usage["reasoning"] is not None:
+        sources["think"] = "native"
     return dict(
         attempt=raw["attempt"],
         status=status,
@@ -162,13 +176,104 @@ def trial(raw, dataset):
         judging=number(proc.get("judging_seconds"), False),
         truncated=sum(v is True for v in events.values()),
         generated=len(events) if finished else None,
-        source="estimated" if proc.get("source") == "estimated" else "native",
+        source=source,
+        sources=sources,
         **{
             key: proc[key][:100]
-            for key in ("rule_version", "tokenizer_version")
+            for key in ("rule_version", "tokenizer_version", "events_sha256")
             if isinstance(proc.get(key), str)
+            and re.fullmatch(
+                "[a-f0-9]{64}" if key == "events_sha256" else "[a-zA-Z0-9._-]{1,100}", proc[key]
+            )
         },
     )
+
+
+def native_choice(best, sample):
+    """Keep the selector outcome, never raw candidate messages or retries."""
+    if not isinstance(best, dict) or not number(best.get("n")):
+        return None
+    version = best.get("selector_version")
+    answers = best.get("samples")
+    answer = answers.get(sample) if isinstance(answers, dict) else None
+    if not isinstance(version, str) or not version.strip() or not isinstance(answer, dict):
+        return None
+    group = answer.get("candidates")
+    selected = answer.get("selected")
+    if (
+        not isinstance(group, dict)
+        or len(group) != best["n"]
+        or not all(
+            isinstance(k, str) and 0 < len(k) <= 128 and type(v) is bool for k, v in group.items()
+        )
+        or not isinstance(selected, str)
+        or selected not in group
+    ):
+        return None
+    ranking = {}
+    if version == "transformers-4.57.6-beam-search-lp1":
+        scores = answer.get("sequence_scores")
+        if (
+            not isinstance(scores, list)
+            or len(scores) != len(group)
+            or any(type(x) not in (int, float) or not -1e12 < x < 1e12 for x in scores)
+            or set(group) != {str(i) for i in range(len(scores))}
+            or selected != "0"
+            or scores[0] != max(scores)
+        ):
+            return None
+        ranking["sequence_scores"] = scores
+    return {
+        **ranking,
+        "n": best["n"],
+        "selector_version": version,
+        "selected": selected,
+        "candidates": group,
+    }
+
+
+def selected_policy(evidence):
+    choices = {}
+    policy = None
+    for item in evidence:
+        choice = item.get("native_choice")
+        if not choice:
+            continue
+        frozen = {k: choice[k] for k in ("n", "selector_version")}
+        if policy is not None and frozen != policy:
+            return {}
+        policy = frozen
+        sample = item["sample_id"]
+        if sample in choices:
+            return {}
+        choices[sample] = {
+            k: choice[k] for k in ("selected", "candidates", "sequence_scores") if k in choice
+        }
+    return {"best_of_n": {**policy, "samples": choices}} if policy else {}
+
+
+def _accuracy_metric(summary, n):
+    accuracy = summary.get("accuracy")
+    return dict(
+        observe([], n, "%", "report"),
+        value=accuracy,
+        observed=summary.get("scored_cases", summary.get("successful_samples", 0)),
+        denominator=n,
+        missing_reason="unverified" if accuracy is None else None,
+    )
+
+
+def native_mean(body, summary, n):
+    accuracy = summary.get("accuracy")
+    native = number(body.get("total_score"), False)
+    if (
+        accuracy is not None
+        and native is not None
+        and summary.get("score_source") == "ais_bench_results_json"
+        and abs(native - accuracy / 100) <= 0.000051
+    ):
+        return dict(_accuracy_metric(summary, n), value=native, unit="分", source="native")
+    return None
 
 
 def project(task, summary, body, history=()):
@@ -221,11 +326,14 @@ def project(task, summary, body, history=()):
                 else None
                 for k in DIMENSIONS
             }
-            sources = {t["source"] for t in attempts}
-            source = next(iter(sources)) if len(sources) == 1 else "mixed"
-            if source == "mixed":
-                counts.update(think=None, content=None, other=None)
-            row[scope] = dict(**counts, source=source, attempts=attempts)
+            sources = {}
+            for key in SPLITS:
+                origins = {split_source(t, key) for t in attempts}
+                sources[key] = next(iter(origins)) if len(origins) == 1 else "mixed"
+                if sources[key] == "mixed":
+                    counts[key] = None
+            source = sources["think"] if len(set(sources.values())) == 1 else "mixed"
+            row[scope] = dict(**counts, source=source, sources=sources, attempts=attempts)
         rows.append(row)
     n = len(rows)
     metrics = {}
@@ -249,22 +357,10 @@ def project(task, summary, body, history=()):
             metrics[op + "_iterations_per_case"] = observe(
                 [r["iterations"] for r in rows], n, "轮", operation=op
             )
-    accuracy = summary.get("accuracy")
-    metrics["accuracy"] = dict(
-        observe([], n, "%", "report"),
-        value=accuracy,
-        observed=summary.get("scored_cases", summary.get("successful_samples", 0)),
-        denominator=n,
-        missing_reason="unverified" if accuracy is None else None,
-    )
-    native = number(body.get("total_score"), False)
-    if (
-        accuracy is not None
-        and native is not None
-        and summary.get("score_source") == "ais_bench_results_json"
-        and abs(native - accuracy / 100) <= 0.000051
-    ):
-        metrics["mean_score"] = dict(metrics["accuracy"], value=native, unit="分", source="native")
+    metrics["accuracy"] = _accuracy_metric(summary, n)
+    mean = native_mean(body, summary, n)
+    if mean:
+        metrics["mean_score"] = mean
     else:
         scores = [case.get("score") for case in body["cases"]]
         verified_equal = (
@@ -277,36 +373,35 @@ def project(task, summary, body, history=()):
     params = task.get("compilation", {}).get("config", {}).get("params", {})
     policy = params.get("best_of_n")
     if not agent and isinstance(policy, dict):
-        metrics["best_of_n_accuracy"] = observe([], n, "%")
-    if (
-        not agent
-        and isinstance(best, dict)
-        and number(best.get("n"))
-        and isinstance(policy, dict)
-        and type(policy.get("n")) is int
-        and policy["n"] == best["n"]
-        and isinstance(best.get("selector_version"), str)
-        and best["selector_version"]
-        and policy.get("selector_version") == best["selector_version"]
-    ):
-        answers = best.get("samples")
         scores = []
         for row in rows:
-            answer = answers.get(row["sample_id"]) if isinstance(answers, dict) else None
-            if not isinstance(answer, dict):
-                continue
-            candidates = answer.get("candidates")
+            choice = native_choice(best, row["sample_id"])
             if (
-                isinstance(candidates, dict)
-                and len(candidates) == best["n"]
-                and all(type(value) is bool for value in candidates.values())
-                and isinstance(answer.get("selected"), str)
+                not choice
+                or type(policy.get("n")) is not int
+                or policy["n"] != choice["n"]
+                or policy.get("selector_version") != choice["selector_version"]
+                or not row["selected"]["attempts"]
             ):
-                score = candidates.get(answer["selected"])
-                if type(score) is bool:
-                    scores.append(score)
-        metrics["best_of_n_accuracy"] = observe(scores if len(scores) == n else [], n, "%")
-    result = {"version": 1, "agent": agent, "metrics": metrics}
+                continue
+            score = choice["candidates"][choice["selected"]]
+            row["selection"] = {
+                "n": choice["n"],
+                "selector_version": choice["selector_version"][:100],
+                "selected": choice["selected"][:128],
+                "correct": score,
+                **(
+                    {"sequence_scores": choice["sequence_scores"]}
+                    if "sequence_scores" in choice
+                    else {}
+                ),
+            }
+            scores.append(score)
+        observed = observe(scores, n, "%")
+        if len(scores) != n:
+            observed.update(value=None, missing_reason="incomplete_selection")
+        metrics["best_of_n_accuracy"] = observed
+    result = {"version": 2, "agent": agent, "metrics": metrics}
     for scope in ("selected", "cumulative"):
         attempts = [t for r in rows for t in r[scope]["attempts"]]
         rounds = [it for t in attempts for it in t["rounds"]]
@@ -314,7 +409,11 @@ def project(task, summary, body, history=()):
         expected = sum(max(required, len(r[scope]["attempts"])) for r in rows)
         for key in ("input", "output", "think"):
             tokens[f"mean_{key}_tokens_per_attempt"] = observe(
-                [t["usage"][key] for t in attempts if key != "think" or t["source"] == "native"],
+                [
+                    t["usage"][key]
+                    for t in attempts
+                    if key != "think" or split_source(t, key) == "native"
+                ],
                 expected,
                 "Token",
             )
@@ -340,11 +439,13 @@ def project(task, summary, body, history=()):
             tokens["mean_first_prompt_tokens_per_case"] = observe(first, n, "Token")
         distributions = {}
         for key in DIMENSIONS:
-            split = key in ("think", "content", "other")
+            split = key in SPLITS
             for source in ("native", "estimated") if split else ("native",):
                 name = key if source == "native" else key + "_estimated"
                 values = [
-                    row[scope][key] for row in rows if not split or row[scope]["source"] == source
+                    row[scope][key]
+                    for row in rows
+                    if not split or split_source(row[scope], key) == source
                 ]
                 if split and not any(v is not None for v in values):
                     continue
@@ -352,9 +453,9 @@ def project(task, summary, body, history=()):
                     distribution(values, n, key == "total" and dataset.lower().startswith("gpqa")),
                     source=source,
                 )
-        if any(t["source"] == "estimated" for t in attempts):
+        if any(split_source(t, "think") == "estimated" for t in attempts):
             tokens["mean_think_tokens_per_attempt_estimated"] = observe(
-                [t["usage"]["think"] for t in attempts if t["source"] == "estimated"],
+                [t["usage"]["think"] for t in attempts if split_source(t, "think") == "estimated"],
                 expected,
                 "Token",
                 "estimated",

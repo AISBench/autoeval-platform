@@ -17,7 +17,7 @@ from pathlib import Path
 PLANNER_REVISION = "0ee9abf49a57c5accc62df8900693cdcea88ea9a"
 ADAPTOR_REVISION = "955089ab32ef696c231d628f5ad0d9da28f430c4"
 DEEPSWE_ADAPTOR = "db6bf10c61d28d37da32b1b122ba2c216bc8c3b7"
-PROCESS_ADAPTOR = "c47e066487c0e1af3c7487eff1a486bef109b07f"
+PROCESS_ADAPTOR = "dab837b8d14c4c71944478563616dbdcb7f15a72"
 LOCAL_CLI_ADAPTORS = (DEEPSWE_ADAPTOR, PROCESS_ADAPTOR)
 EXECUTION_ADAPTORS = (ADAPTOR_REVISION, *LOCAL_CLI_ADAPTORS)
 PACKAGE_MODULES = {
@@ -1601,6 +1601,8 @@ def execute(folder, spec):
         )
         environment = dict(os.environ)
         contract = spec.get("case_contract")
+        observe = spec["compilation"].get("adaptor_revision") == PROCESS_ADAPTOR
+        harbor_contract = None
         tool_root = config["params"]["ais_bench_root"]
         if config.get("subcommand") == "llm_accuracy" and contract:
             with (compatibility / "sitecustomize.py").open("a", encoding="utf-8") as stream:
@@ -1611,6 +1613,16 @@ def execute(folder, spec):
                     "import GenInferencer\n"
                     f"    install(GenInferencer, {str(folder / 'sample-dispatch')!r}, {contract!r})\n"
                 )
+                if observe:
+                    stream.write(
+                        "    from process_observer import install_predictions\n"
+                        "    install_predictions()\n"
+                        f"if is_task_process({tool_root!r}, 'llm_judging'):\n"
+                        "    from ais_bench.benchmark.openicl.icl_evaluator.icl_base_evaluator "
+                        "import BaseEvaluator\n"
+                        "    from process_observer import observe_evaluator\n"
+                        f"    observe_evaluator(BaseEvaluator, {str(folder)!r}, {len(contract['case_ids'])})\n"
+                    )
         if config.get("subcommand") == "harbor_agent":
             params = config["params"]
             prepare_automation_sampling(params)
@@ -1661,6 +1673,11 @@ def execute(folder, spec):
                         f"    install_harbor(Trial, {str(folder / 'sample-dispatch')!r}, "
                         f"{harbor_contract['aliases']!r})\n"
                     )
+                    if observe:
+                        stream.write(
+                            "    from process_observer import observe_harbor\n"
+                            f"    observe_harbor(Trial, {str(folder)!r}, {harbor_contract['aliases']!r})\n"
+                        )
             scope_harbor_compose(folder, environment)
         from urllib.parse import urlsplit
 
@@ -1709,6 +1726,10 @@ def execute(folder, spec):
 
         from native_predictions import collect, prediction_stages, selected
 
+        if observe:
+            import process_observer
+
+        final_stages = {}
         start = datetime.now(UTC).timestamp()
         with (folder / "tool.log").open("wb") as log:
             retained = private != folder
@@ -1743,6 +1764,26 @@ def execute(folder, spec):
                             value["tool_exit_code"] = proc.returncode
                     except (OSError, ValueError, UnicodeError):
                         value["collection_error"] = "native_prediction_observation_failed"
+                if observe:
+                    try:
+                        if contract and "stages" in value:
+                            process_observer.llm_stages(folder, value["stages"], found)
+                        elif harbor_contract:
+                            value.update(
+                                stages=process_observer.harbor_stages(
+                                    folder, harbor_contract["case_ids"], params.get("n_attempts", 1)
+                                ),
+                                snapshot_kind="final" if final else "live",
+                            )
+                        if final:
+                            value["tool_exit_code"] = proc.returncode
+                            final_stages.update(value.get("stages", {}))
+                            for phase in final_stages.values():
+                                # An interrupted worker has no authoritative phase terminal event.
+                                if phase.get("status") in ("waiting", "running"):
+                                    phase.pop("status")
+                    except (KeyError, TypeError, OSError, ValueError):
+                        value["collection_error"] = "phase_observation_failed"
                 temporary = folder / "progress.tmp"
                 temporary.write_text(json.dumps(value))
                 temporary.replace(folder / "progress.json")
@@ -1762,6 +1803,11 @@ def execute(folder, spec):
             diagnostic = diagnostic.replace(key, "[REDACTED]")
         result, size = read_unified_result(output, key)
         restore_accuracy_indices(result, contract)
+        if observe and contract and final_stages:
+            try:
+                process_observer.singleton_timing(folder, result, final_stages)
+            except (KeyError, TypeError, OSError, ValueError, AttributeError):
+                pass
         if config.get("subcommand") == "harbor_agent":
             attach_harbor_evidence(output, result, max(0, 12 * 1024 * 1024 - size), key)
         native_files = collect(output, contract) if contract else []

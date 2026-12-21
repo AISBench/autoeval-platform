@@ -13,6 +13,7 @@ def is_task_process(tool_root, kind, argv=None):
     """Exclude the adaptor, launcher, and scorer from the coverage marker."""
     arguments = sys.argv if argv is None else argv
     scripts = {
+        "llm_judging": "ais_bench/benchmark/tasks/openicl_eval.py",
         "llm_accuracy": "ais_bench/benchmark/tasks/openicl_api_infer.py",
         "harbor_agent": "ais_bench/benchmark/tasks/custom_tasks/harbor_agent_task.py",
     }

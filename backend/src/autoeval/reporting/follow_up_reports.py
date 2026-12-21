@@ -1,12 +1,43 @@
 """Build a task report against the original manifest from selected case evidence."""
 
 import asyncio
+import re
+from collections import Counter
 from types import SimpleNamespace
+
+from botocore.exceptions import BotoCoreError, ClientError
 
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
 from autoeval.evaluation.repetitions import repetition_fields, section_key
-from autoeval.reporting.process_metrics import project
+from autoeval.reporting.process_metrics import native_mean, project, selected_policy
 from autoeval.reporting.task_reports import checksum, dataset_context, scored_summary
+
+
+def _selected_mean(settings, run_id, task, origins, choices):
+    """Recover an all-manifest native mean only from the exact original collection."""
+    if len(origins) != 1 or not choices:
+        return None
+    sha = next(iter(origins))
+    if not isinstance(sha, str) or not re.fullmatch("[a-f0-9]{64}", sha):
+        return None
+    repeat = task.get("repeat_index", 1)
+    folder = "" if repeat == 1 else f"repeat-{repeat}/"
+    key = f"unified-results/{run_id}/{folder}{sha}.json"
+    try:
+        body = read_manifest(settings, SimpleNamespace(object_key=key, sha256=sha))
+        if body.get("score_source") != "ais_bench_results_json" or Counter(
+            checksum(c) for c in body["cases"]
+        ) != Counter(checksum(c["raw"]) for c in choices):
+            return None
+        checked = scored_summary(canonical_manifest(body), task)
+        if checked["accuracy"] is None or checked.get("missing_cases"):
+            return None
+        mean = native_mean(body, checked, len(task["samples"]))
+        if not mean:
+            return None
+        return dict(mean, collection_sha256=sha, score_source=body["score_source"])
+    except (BotoCoreError, ClientError, ValueError, KeyError, TypeError, OSError):
+        return None
 
 
 async def build_follow_up_report(
@@ -17,12 +48,14 @@ async def build_follow_up_report(
     for task in frozen["inputs"]["tasks"]:
         dataset = task["dataset"]
         cases = []
+        choices = []
+        origins = set()
         index = []
         for sample in task["samples"]:
             sample_id = sample["sample_id"]
-            records = case_evidence.get((section_key(task), sample_id), ())
+            sample_records = case_evidence.get((section_key(task), sample_id), ())
             refs = []
-            for record in records:
+            for record in sample_records:
                 evidence = await asyncio.to_thread(read_manifest, settings, record)
                 if (
                     evidence.get("dataset_key") != dataset
@@ -31,6 +64,9 @@ async def build_follow_up_report(
                     or evidence.get("attempt_no") != record.attempt_no
                 ):
                     raise ValueError("Archived case identity differs from the report selection")
+                choices.append(evidence)
+                metadata = getattr(record, "tool_metadata", None) or {}
+                origins.add(metadata.get("native_summary_sha256"))
                 cases.append(
                     {
                         **evidence["raw"],
@@ -52,6 +88,7 @@ async def build_follow_up_report(
             "tool": "ais_bench",
             "subcommand": task["compilation"]["config"]["subcommand"],
             "cases": cases,
+            **selected_policy(choices),
             "case_count": len(cases),
         }
         raw = canonical_manifest(combined)
@@ -70,6 +107,11 @@ async def build_follow_up_report(
             if metadata.get("process_trial"):
                 metadata = {"archived_trial": metadata["process_trial"]}
             history.append({**metadata, "case_id": prior.sample_id, "attempt": prior.attempt_no})
+        projection = project(task, summary, combined, history)
+        if projection and len(origins) == 1 and None not in origins:
+            mean = await asyncio.to_thread(_selected_mean, settings, run_id, task, origins, choices)
+            if mean:
+                projection["process_metrics"]["metrics"]["mean_score"] = mean
         sha = checksum(combined)
         index_number = task.get("repeat_index", 1)
         folder = "" if index_number == 1 else f"repeat-{index_number}/"
@@ -87,7 +129,7 @@ async def build_follow_up_report(
                 "context": dataset_context(frozen, task),
                 "archive": {"object_key": key, "sha256": sha, "kind": "follow_up"},
                 "case_index": index,
-                **project(task, summary, combined, history),
+                **projection,
             }
         )
     complete = all(dataset["validity"] == "complete" for dataset in datasets)

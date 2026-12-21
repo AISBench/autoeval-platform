@@ -83,7 +83,9 @@ def deep_swe():
 
 
 def llm_partial(dataset="GPQA"):
-    body = json.loads((Path(__file__).parents[1] / "fixtures/unified_outputs/gpqa.json").read_bytes())
+    body = json.loads(
+        (Path(__file__).parents[1] / "fixtures/unified_outputs/gpqa.json").read_bytes()
+    )
     body["cases"] = body["cases"][:3]
     for index, case in enumerate(body["cases"]):
         case.update(
@@ -411,3 +413,56 @@ def test_mmmu_overview_uses_verified_cases_when_native_accuracy_absent(score):
     native["raw_accuracy"] = None
     task["samples"].append({"sample_id": "missing"})
     assert gpqa_report_summary(summary, body, task)["accuracy"] is None
+
+
+async def test_follow_up_mean_only_for_matching_native_collection(monkeypatch):
+    from autoeval.reporting import follow_up_reports as follow
+    from autoeval.reporting.unified_outputs import parse_output
+
+    body, task = llm_partial()
+    policy = {"n": 2, "selector_version": "native"}
+    task["compilation"]["config"]["params"]["best_of_n"] = policy
+    body["best_of_n"] = {
+        **policy,
+        "samples": {
+            str(i): {"candidates": {"a": i == 0, "b": False}, "selected": "a"} for i in range(3)
+        },
+    }
+    run_id = uuid.uuid4()
+    sha = tr.checksum(body)
+    objects = {f"unified-results/{run_id}/{sha}.json": body}
+    frozen = {"inputs": {"tasks": [task]}}
+    cases, _ = parse_output(canonical_manifest(body), {"GPQA": ["0", "1", "2"]}, "GPQA")
+    selected = {}
+    for case in cases:
+        key = case["sample_id"]
+        objects[key] = case
+        selected[("GPQA", key)] = [
+            SimpleNamespace(
+                id=uuid.uuid4(),
+                object_key=key,
+                sha256=tr.checksum(case),
+                attempt_no=1,
+                tool_metadata={"native_summary_sha256": sha},
+            )
+        ]
+    monkeypatch.setattr(follow, "read_manifest", lambda settings, row: objects[row.object_key])
+    monkeypatch.setattr(
+        follow,
+        "write_manifest",
+        lambda settings, key, raw: objects.__setitem__(key, json.loads(raw)),
+    )
+
+    async def check():
+        report = await follow.build_follow_up_report(None, run_id, frozen, selected, "completed")
+        section = report["datasets"][0]
+        assert section["summary"]["accuracy"] is None
+        assert section["summary"]["validity"] == "partial"
+        metrics = section["process_metrics"]["metrics"]
+        assert metrics["best_of_n_accuracy"]["value"] == pytest.approx(100 / 3)
+        return metrics["mean_score"]
+
+    original = await check()
+    assert original["value"] == 0.3333 and original["collection_sha256"] == sha
+    selected[("GPQA", "0")][0].tool_metadata["native_summary_sha256"] = "b" * 64
+    assert (await check())["value"] is None

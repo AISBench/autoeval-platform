@@ -1,0 +1,264 @@
+"""Opt-in, count-only observers for the pinned accuracy worker processes."""
+
+import asyncio
+import hashlib
+import json
+import time
+from contextlib import suppress
+from functools import wraps
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+
+def _response(output, data):
+    state = vars(output).setdefault("_ae_response", {})
+    identifier = data.get("id")
+    if identifier and state.setdefault("id", identifier) != identifier:
+        state["ambiguous"] = True
+    choices = data.get("choices") or []
+    if len(choices) > 1 or (choices and choices[0].get("index", 0) != 0):
+        state["ambiguous"] = True
+    if choices and (reason := choices[0].get("finish_reason")):
+        if "finish_reason" in state:
+            state["ambiguous"] = True
+        state["finish_reason"] = reason
+    usage = data.get("usage") or {}
+    for field in (usage, usage.get("completion_tokens_details") or {}):
+        value = field.get("reasoning_tokens")
+        if (
+            type(value) is int
+            and 0 <= value < 2**63
+            and state.setdefault("reasoning_tokens", value) != value
+        ):
+            state["reasoning_tokens"] = None
+
+
+def observe_predictions(model, handler, api):
+    parse = model._parse_usage
+    prediction = handler.get_prediction_result
+    generate = api.generate
+
+    @wraps(parse)
+    async def usage(self, json_content, output):
+        result = await parse(self, json_content, output)
+        with suppress(Exception):
+            _response(output, json_content)
+        return result
+
+    @wraps(generate)
+    async def timed(self, input_data, max_out_len, output, *args, **kwargs):
+        start = time.perf_counter()
+        try:
+            return await generate(self, input_data, max_out_len, output, *args, **kwargs)
+        finally:
+            with suppress(Exception):
+                output._ae_inference = time.perf_counter() - start
+
+    @wraps(prediction)
+    def project(self, output, *args, **kwargs):
+        row = prediction(self, output, *args, **kwargs)
+        with suppress(Exception):
+            if hasattr(output, "_ae_inference"):
+                row["inference_seconds"] = output._ae_inference
+            state = getattr(output, "_ae_response", {})
+            if not state.get("ambiguous") and row.get("success") is True:
+                reason = state.get("finish_reason")
+                if reason in (
+                    "stop",
+                    "length",
+                    "tool_calls",
+                    "max_tokens",
+                    "max_output_tokens",
+                    "eos",
+                    "end_turn",
+                    "function_call",
+                ) and row.get("uuid"):
+                    row.update(finish_reason=reason, generation_id=row["uuid"])
+                reasoning = state.get("reasoning_tokens")
+                if reasoning is not None and reasoning <= row["output_tokens"]:
+                    row["reasoning_tokens"] = reasoning
+        return row
+
+    model._parse_usage = usage
+    api.generate = timed
+    handler.get_prediction_result = project
+
+
+def install_predictions():
+    from ais_bench.benchmark.models.api_models.base_api import BaseAPIModel
+    from ais_bench.benchmark.models.api_models.vllm_custom_api_chat import VLLMCustomAPIChat
+    from ais_bench.benchmark.openicl.icl_inferencer.output_handler.gen_inferencer_output_handler import (
+        GenInferencerOutputHandler,
+    )
+
+    observe_predictions(VLLMCustomAPIChat, GenInferencerOutputHandler, BaseAPIModel)
+
+
+def _write(folder, key, data):
+    # Optional observations may fail without interrupting, retrying or rescoring a task.
+    with suppress(OSError, ValueError):
+        root = Path(folder) / "phase-progress"
+        root.mkdir(exist_ok=True, mode=0o700)
+        with NamedTemporaryFile(dir=root, mode="w", delete=False) as file:
+            json.dump(data, file)
+        Path(file.name).replace(root / key)
+
+
+def _failure(error):
+    if isinstance(error, asyncio.CancelledError):
+        return "cancelled"
+    if isinstance(error, TimeoutError) or type(error).__name__ in (
+        "AgentTimeoutError",
+        "VerifierTimeoutError",
+    ):
+        return "timeout"
+    return "failed"
+
+
+def observe_evaluator(evaluator, folder, count):
+    original = evaluator.evaluate
+
+    @wraps(original)
+    def evaluate(self, k, n, original_dataset, **kwargs):
+        matched = False
+        with suppress(Exception):
+            matched = n == 1 and len(original_dataset) == count == len(kwargs["predictions"])
+        if not matched:
+            return original(self, k, n, original_dataset, **kwargs)
+        _write(folder, "evaluation", {"status": "running"})
+        start = time.perf_counter()
+        try:
+            result = original(self, k, n, original_dataset, **kwargs)
+        except BaseException as exc:
+            _write(folder, "evaluation", {"status": _failure(exc)})
+            raise
+        _write(
+            folder, "evaluation", {"status": "succeeded", "elapsed": time.perf_counter() - start}
+        )
+        return result
+
+    evaluator.evaluate = evaluate
+
+
+def observe_harbor(trial, folder, aliases):
+    def wrap(original, phase):
+        @wraps(original)
+        async def observe(self, *args, **kwargs):
+            case = aliases.get(self.task.name)
+            name = self.config.trial_name
+            if case is None or kwargs.get("step_cfg") is not None or not name:
+                return await original(self, *args, **kwargs)
+            key = hashlib.sha256(json.dumps([phase, case, name]).encode()).hexdigest()
+            event = {
+                "phase": phase,
+                "sample_id": case,
+                "trial": hashlib.sha256(name.encode()).hexdigest(),
+                "judge": getattr(getattr(self.config, "verifier", None), "disable", None) is False,
+            }
+            _write(folder, key, dict(event, status="running"))
+            try:
+                result = await original(self, *args, **kwargs)
+            except BaseException as exc:
+                _write(folder, key, dict(event, status=_failure(exc)))
+                raise
+            _write(folder, key, dict(event, status="succeeded"))
+            return result
+
+        return observe
+
+    for attr in ("_run_agent_phase", "_run_shared_verifier", "_run_separate_verifier"):
+        if hasattr(trial, attr):
+            setattr(
+                trial,
+                attr,
+                wrap(
+                    getattr(trial, attr), "inference" if attr == "_run_agent_phase" else "judging"
+                ),
+            )
+
+
+def _read(path):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 4096:
+        return {}
+    value = json.loads(path.read_bytes())
+    return value if isinstance(value, dict) else {}
+
+
+def _status(events, expected):
+    if len(events) != expected:
+        return "running"
+    return next(
+        (s for s in ("timeout", "failed", "cancelled") if any(e["status"] == s for e in events)),
+        "succeeded",
+    )
+
+
+def llm_stages(folder, stages, found):
+    inference = stages["inference"]
+    ids = inference["planned_ids"]
+    if found or any(
+        (Path(folder) / "sample-dispatch" / key).is_file() for key in ids if key.isdigit()
+    ):
+        inference["status"] = _status(inference["events"], len(ids))
+    if not ids or set(found) != set(ids) or not all(v[0]["success"] for v in found.values()):
+        return
+    evaluation = _read(Path(folder) / "phase-progress" / "evaluation")
+    if evaluation:
+        phase = stages.setdefault("judging", {"events": []})
+        status = evaluation["status"]
+        phase.update(planned_ids=ids, status=status)
+        # A failed batch cannot identify which individual cases failed.
+        if len(ids) == 1 and status in ("failed", "timeout", "cancelled") and not phase["events"]:
+            phase["events"].append({"sample_id": ids[0], "status": status})
+
+
+def singleton_timing(folder, result, stages):
+    phase = stages.get("judging", {})
+    cases = result.get("cases") or []
+    if (
+        len(cases) != 1
+        or phase.get("status") != "succeeded"
+        or len(phase.get("planned_ids", [])) != 1
+    ):
+        return
+    case = cases[0]
+    if phase.get("events") != [{"sample_id": str(case["case_id"]), "status": "succeeded"}]:
+        return
+    evaluation = _read(Path(folder) / "phase-progress" / "evaluation")
+    elapsed = evaluation.get("elapsed")
+    if type(elapsed) in (float, int) and 0 <= elapsed < 1e12:
+        case.setdefault("process", {}).setdefault("judging_seconds", elapsed)
+
+
+def harbor_stages(folder, ids, attempts):
+    if not ids or type(attempts) is not int or attempts < 1:
+        return {}
+    batches = {"inference": {}, "judging": {}}
+    enabled = set()
+    allowed = set(ids)
+    for path in (Path(folder) / "phase-progress").glob("?" * 64):
+        entry = _read(path)
+        case = entry.get("sample_id")
+        if case not in allowed or entry.get("phase") not in batches:
+            continue
+        if entry.get("judge"):
+            enabled.add(case)
+        batches[entry["phase"]].setdefault(case, {})[entry["trial"]] = entry
+    if not any(batches.values()):
+        return {}
+    stages = {}
+    for phase, rows in batches.items():
+        planned = phase == "inference" or allowed == enabled
+        if not rows and not planned:
+            continue
+        events = []
+        for case, trials in rows.items():
+            values = list(trials.values())
+            if len(values) == attempts and all(v["status"] != "running" for v in values):
+                events.append({"sample_id": case, "status": _status(values, attempts)})
+        stage = {"events": sorted(events, key=lambda e: e["sample_id"])}
+        if planned:
+            stage["planned_ids"] = ids
+        stage["status"] = _status(events, len(ids)) if rows else "waiting"
+        stages[phase] = stage
+    return stages

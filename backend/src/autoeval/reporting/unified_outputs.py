@@ -19,7 +19,7 @@ from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, storage, write_manifest
 from autoeval.infrastructure.models import EvaluationRun
 from autoeval.reporting.models import CaseExecutionRecord, UnifiedCollection
-from autoeval.reporting.process_metrics import trial
+from autoeval.reporting.process_metrics import native_choice, trial
 from autoeval.reporting.result_identity import DEEPSWE_APPLY_FAILED, deepswe_apply_failed
 
 
@@ -149,6 +149,7 @@ def parse_output(
                 issues.append("reversed_tool_time")
             elif duration is not None and abs((end - start).total_seconds() - duration) > 0.01:
                 issues.append("duration_mismatch")
+        choice = None if harbor else native_choice(body.get("best_of_n"), sample)
         normalized.append(
             {
                 "dataset_key": dataset,
@@ -165,6 +166,7 @@ def parse_output(
                 "statistics_source": "autoeval-adaptor.unified.v1",
                 "diagnostics": issues,
                 **({"error_code": DEEPSWE_APPLY_FAILED} if DEEPSWE_APPLY_FAILED in issues else {}),
+                **({"native_choice": choice} if choice else {}),
                 "raw": case,
             }
         )
@@ -331,6 +333,12 @@ async def archive_output(
                     else case.get("error_code", "UPSTREAM_EXECUTION_FAILURE"),
                     tool_metadata={
                         **{k: v for k, v in case.items() if k != "raw"},
+                        **(
+                            {"native_summary_sha256": sha}
+                            if summary.get("score_source") == "ais_bench_results_json"
+                            and summary.get("upstream_total_score") is not None
+                            else {}
+                        ),
                         **(
                             {
                                 "process_trial": trial(

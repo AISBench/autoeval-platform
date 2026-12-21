@@ -16,6 +16,9 @@ async def report_evidence_status(settings, report, run, snapshot):
 
 
 def verify_follow_up_cases(read, dataset, task, combined):
+    from autoeval.reporting.process_metrics import selected_policy
+
+    choices = []
     index = dataset["case_index"]
     if [entry["sample_id"] for entry in index] != [
         sample["sample_id"] for sample in task["samples"]
@@ -36,6 +39,7 @@ def verify_follow_up_cases(read, dataset, task, combined):
                 or record.get("sample_id") != entry["sample_id"]
             ):
                 return False
+            choices.append(record)
             cases.append(
                 {
                     **record["raw"],
@@ -44,7 +48,10 @@ def verify_follow_up_cases(read, dataset, task, combined):
                     "attempt": record["attempt_no"],
                 }
             )
-    return cases == combined["cases"]
+    return (
+        cases == combined["cases"]
+        and selected_policy(choices).get("best_of_n") == combined.get("best_of_n")
+    )
 
 
 async def verified_report_body(settings, report, run, snapshot, *, verify_performance_bytes=False):

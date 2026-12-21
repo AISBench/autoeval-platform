@@ -592,6 +592,7 @@ class ProcessCase(BaseModel, extra="allow"):
     truncated: bool | None
     value: int | None
     usage: dict
+    selection: dict | None = None
 
 
 class ProcessPage(BaseModel):
@@ -654,13 +655,15 @@ async def process_cases(
 
 
 def case_page(records, scope, dimension, order, lower, upper):
+    from autoeval.reporting.process_metrics import SPLITS, split_source
+
     field = dimension.removesuffix("_estimated")
     source = "estimated" if field != dimension else "native"
     rows = []
     for record in records:
         usage = record[scope]
         value = usage[field]
-        if field in ("think", "content", "other") and usage["source"] != source:
+        if field in SPLITS and split_source(usage, field) != source:
             value = None
         if lower is not None and (value is None or value < lower):
             continue

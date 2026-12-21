@@ -8396,7 +8396,7 @@
           },
           "adaptor_revision": {
             "type": "string",
-            "pattern": "^(955089ab32ef696c231d628f5ad0d9da28f430c4|db6bf10c61d28d37da32b1b122ba2c216bc8c3b7|c47e066487c0e1af3c7487eff1a486bef109b07f|1fb877ace4a087cb805e9a3d5878dcce6349bc35)$",
+            "pattern": "^(955089ab32ef696c231d628f5ad0d9da28f430c4|db6bf10c61d28d37da32b1b122ba2c216bc8c3b7|dab837b8d14c4c71944478563616dbdcb7f15a72|1fb877ace4a087cb805e9a3d5878dcce6349bc35)$",
             "title": "Adaptor Revision",
             "description": "省略时，DeepSWE 选用原生 Agent 镜像对应的适配器，其他基准沿用其默认适配器。"
           },
@@ -12271,6 +12271,18 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Usage"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection"
           }
         },
         "additionalProperties": true,
