@@ -27,7 +27,7 @@ git archive "$REV" | tar -xf - -C "$STAGE"
 
 | 交付物 | 必须能验证的内容 |
 | --- | --- |
-| 完整 ZIP | `release.json` 记录 source、frontend_version、migration_head，以及各镜像的 platform、tag、image_id、uri、bytes 和 sha256。将平台归档和同版前端放入 `payload/<sha256>.tar.gz`。随包提供 prepare.py、upgrade.sh、update-platform.sh、KIT-SHA256SUMS 和中文部署说明。 |
+| 完整 ZIP | `release.json` 记录 source、frontend_version、migration_head，以及各镜像的 platform、tag、image_id、uri、bytes 和 sha256。将平台归档和同版前端放入 `payload/<sha256>.tar.gz`。随包提供 prepare.py、upgrade.sh、同一发布提交的 update-platform.sh、KIT-SHA256SUMS 和中文部署说明。 |
 | 轻量 ZIP | `offline-bundle.json` 指向完整 ZIP 的固定 OBS URI、长度和摘要。`download_offline.py` 在联网中转机下载到临时文件，校验成功后交付。两种 ZIP 分别生成外部 .sha256。 |
 
 平台侧更新沿用目标的模型、SSH 资源、执行模板和数据卷。涉及 DeepSWE 时，读取所选提交的工具锁与执行器发布清单。在上述示例提交中，`deploy/executors/deepswe/native/release.json` 的 promotion 为 `blocked_upstream_pip_check`，包内附该清单供核对，现场继续用已验收的 Runner。只有执行器更新也在范围内并通过对应发布条件时，才交付新的执行模板和切换步骤。原生 Pier 使用[独立验收流程](deepswe-pier-x86.md)。
@@ -64,4 +64,4 @@ bash upgrade.sh check
 
 启用 Langfuse 的目标还要核对导入 Worker 所属 Compose 项目、镜像和轮询队列，复用现场的服务地址及凭据。对 DeepSWE 做环境验收时，在选定的 SSH 节点按本次版本核对任务输出目录。示例提交使用 `/data/autoeval/outputs/<任务 UUID>/<子作业 UUID>/`，检查数据盘挂载和执行账号创建子目录的权限。
 
-核对 API 与各 Worker 的镜像 ID、数据库 head、Temporal 轮询、经网关访问的首页版本与 API。抽查历史榜单、报告及 S3 对象。数据库迁移处理原业务库。迁到另一台空服务器时，需要从备份恢复相应数据和证据。失败时保留现场，按[验收与恢复](acceptance-recovery.md)在隔离环境验证旧发布及配套备份。
+检查实际用户入口直接显示平台登录页，外层代理也须对 AutoEval 路由关闭 Basic 挑战。按[入口验收](acceptance-recovery.md)核对状态码。核对 API 与各 Worker 的镜像 ID、数据库 head、Temporal 轮询、经网关访问的首页版本与 API。抽查历史榜单、报告及 S3 对象。数据库迁移处理原业务库。迁到另一台空服务器时，需要从备份恢复相应数据和证据。失败时保留现场，按[验收与恢复](acceptance-recovery.md)在隔离环境验证旧发布及配套备份。
