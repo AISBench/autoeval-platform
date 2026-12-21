@@ -276,6 +276,16 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const [requestedParallel, setParallel] = useState(2);
   const [job, setJob] = useState<Job | null>(null);
   const [adviceJob, setAdviceJob] = useState<Job | null>(null);
+  const [autoPlanJob, setAutoPlanJob] = useState<Job | null>(null);
+  const [autoPlanReport, setAutoPlanReport] = useState<Report | null>(null);
+  const [autoPlanApplied, setAutoPlanApplied] = useState(false);
+  const [autoPlanAdjusted, setAutoPlanAdjusted] = useState(false);
+  const [autoPlanMessage, setAutoPlanMessage] = useState("");
+  const autoPlanJobRef = useRef<Job | null>(null);
+  const autoPlanMetaRef = useRef<{ fingerprint: string; preflightId: string } | null>(null);
+  const autoPlanAttemptedRef = useRef<string | null>(null);
+  const autoPlanAppliedRef = useRef(false);
+  const autoPlanIntentRef = useRef<{ body: string; key: string } | null>(null);
   const [probeLookup, setProbeLookup] = useState(false);
   const [probeLookupFailed, setProbeLookupFailed] = useState(false);
   const [probe, setProbe] = useState<Job | null>(null);
@@ -356,6 +366,13 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       online_badcase: onlineBadcase && (d === "GPQA" || d === "MMMU-Pro"),
     })) };
   const fingerprint = JSON.stringify(payload);
+  const autoPlanInputFingerprint = JSON.stringify({
+    target_id: target, resource_id: resource, resource_kind: resourceKind, resource_ids: resourceIds,
+    throughput_profile_id: curve || null,
+    tasks: payload.tasks.map(({ task_id, dataset, compilation_id, manifest_id, repeat_count }) => ({
+      task_id, dataset, compilation_id, manifest_id, repeat_count: repeat_count ?? 1,
+    })).sort((a, b) => a.task_id.localeCompare(b.task_id)),
+  });
   // Online detection is precision-only; never carry the switch onto Agent datasets.
   useEffect(() => { if (!enabled.some(d => d === "GPQA" || d === "MMMU-Pro")) setOnlineBadcase(false); }, [enabled]);
   const requestedCheck = useRef("");
@@ -375,12 +392,15 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     const timer = setTimeout(() => {
       setCheckExpired(true);
       setPreflight(null);
+      clearAutoPlan();
     }, Math.max(0, Date.parse(validUntil) - Date.now()));
     return () => clearTimeout(timer);
   }, [validUntil]);
   const jobRead = usePlanningJobStatus(job, setJob);
   const adviceRead = usePlanningJobStatus(adviceJob, setAdviceJob);
   const preflightRead = usePlanningJobStatus(preflight, setPreflight);
+  const autoPlanRead = usePlanningJobStatus(autoPlanJob, setAutoPlanJob);
+  useEffect(() => { autoPlanJobRef.current = autoPlanJob; }, [autoPlanJob]);
   const probeRead = usePlanningJobStatus(probe, row => {
     setProbe(row);
     if (row.result?.throughput_profile_id) {
@@ -563,38 +583,155 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     target.querySelector("summary")?.focus();
     target.scrollIntoView({ block: "center" });
   }
+  const latestAutoPlan = useRef({ ready, curve, invalidRepeat, maxParallel, payload, fingerprint: autoPlanInputFingerprint });
+  latestAutoPlan.current = { ready, curve, invalidRepeat, maxParallel, payload, fingerprint: autoPlanInputFingerprint };
+
+  function clearAutoPlan() {
+    const active = autoPlanJobRef.current;
+    if (active && ["pending", "running"].includes(active.state)) {
+      void apiPost(`/planning/probes/${active.id}/cancel`, {}).catch(() => {});
+    }
+    autoPlanJobRef.current = null;
+    autoPlanMetaRef.current = null;
+    autoPlanAttemptedRef.current = null;
+    autoPlanAppliedRef.current = false;
+    setAutoPlanJob(null);
+    setAutoPlanReport(null);
+    setAutoPlanApplied(false);
+    setAutoPlanAdjusted(false);
+    setAutoPlanMessage("");
+  }
+
+  async function startAutoPlan() {
+    const current = latestAutoPlan.current;
+    if (!current.ready || !current.curve || current.invalidRepeat) return;
+    const fp = current.fingerprint;
+    if (autoPlanAttemptedRef.current === fp) return;
+    autoPlanAttemptedRef.current = fp;
+    autoPlanMetaRef.current = { fingerprint: fp, preflightId: preflight?.id || "" };
+    const body = { ...current.payload, recommend: true };
+    const serialized = JSON.stringify(body);
+    if (autoPlanIntentRef.current?.body !== serialized) {
+      autoPlanIntentRef.current = { body: serialized, key: crypto.randomUUID() };
+    }
+    try {
+      const next = await apiPost<Job>("/planning/plans", body, autoPlanIntentRef.current.key);
+      if (autoPlanMetaRef.current?.fingerprint !== fp) {
+        if (["pending", "running"].includes(next.state)) {
+          void apiPost(`/planning/probes/${next.id}/cancel`, {}).catch(() => {});
+        }
+        return;
+      }
+      setAutoPlanJob(next);
+    } catch (error) {
+      if (autoPlanMetaRef.current?.fingerprint === fp) {
+        setAutoPlanMessage(`自动寻优请求失败：${error instanceof Error ? error.message : "请重试"}`);
+      }
+    }
+  }
+
+  function applyAutoPlan(autoReport: Report): boolean {
+    const current = latestAutoPlan.current;
+    if (!current.ready || autoPlanMetaRef.current?.fingerprint !== current.fingerprint) return false;
+    const taskToDataset = new Map(current.payload.tasks.map(t => [t.task_id, t.dataset] as const));
+    const ordered = autoReport.plan.dataset_order.map(id => taskToDataset.get(id));
+    const currentDatasets = current.payload.tasks.map(t => t.dataset);
+    const validOrder = ordered.every(Boolean)
+      && ordered.length === currentDatasets.length
+      && new Set(ordered).size === ordered.length
+      && currentDatasets.every(d => ordered.includes(d));
+    const dc = autoReport.plan.dataset_concurrency;
+    if (!validOrder || !Number.isInteger(dc) || dc < 1 || dc > current.maxParallel) return false;
+    const proposed: Record<string, number> = {};
+    for (const task of current.payload.tasks) {
+      const value = autoReport.plan.case_concurrency[task.task_id];
+      if (!Number.isInteger(value) || value < 1 || value > 256) return false;
+      proposed[task.dataset] = value;
+    }
+    if (autoPlanAppliedRef.current) return true;
+    autoPlanAppliedRef.current = true;
+    setEnabled(ordered as string[]);
+    setParallel(dc);
+    setConcurrency(previous => ({ ...previous, ...proposed }));
+    setAutoPlanReport(autoReport);
+    setAutoPlanApplied(true);
+    setAutoPlanAdjusted(false);
+    setAutoPlanMessage("");
+    setStaleEstimate(false);
+    return true;
+  }
+
+  function markAutoPlanAdjusted() {
+    if (autoPlanAppliedRef.current) setAutoPlanAdjusted(true);
+  }
+
   useEffect(() => {
-    if (!curve || !ready || !preflight?.result?.execution_ready) return;
-    let stopped = false;
-    const timer = setTimeout(() => {
-      const revision = generation.current;
-      setEstimating(true);
-      void apiPost<Job>("/planning/plans", { ...payload, recommend: false }).then(next => {
-        if (!stopped && revision === generation.current) { setStaleEstimate(false); setJob(next); }
-      }).catch(error => { if (!stopped) setMessage(`自动估算失败：${error instanceof Error ? error.message : "请重试"}`); })
-        .finally(() => { if (!stopped) setEstimating(false); });
-    }, 500);
-    return () => { stopped = true; clearTimeout(timer); setEstimating(false); };
-  }, [fingerprint, ready, preflight?.result?.execution_ready]);
+    if (autoPlanMetaRef.current && autoPlanMetaRef.current.fingerprint !== autoPlanInputFingerprint) {
+      clearAutoPlan();
+    }
+  }, [autoPlanInputFingerprint]);
+
+  useEffect(() => {
+    if (!preflight?.result?.execution_ready || checkExpired) return;
+    if (!ready || !curve || invalidRepeat) return;
+    if (autoPlanAttemptedRef.current === autoPlanInputFingerprint) return;
+    const timer = setTimeout(() => { void startAutoPlan(); }, 350);
+    return () => clearTimeout(timer);
+  }, [autoPlanInputFingerprint, preflight?.result?.execution_ready, ready, curve, invalidRepeat, checkExpired]);
+
+  useEffect(() => {
+    if (!preflight || ["pending", "running"].includes(preflight.state)) return;
+    if (preflight.state === "completed" && preflight.result?.execution_ready) return;
+    clearAutoPlan();
+  }, [preflight?.id, preflight?.state, preflight?.result?.execution_ready]);
+
+  useEffect(() => {
+    if (!autoPlanJob) return;
+    if (autoPlanMetaRef.current?.fingerprint !== autoPlanInputFingerprint) return;
+    if (autoPlanJob.state === "completed") {
+      if (!preflight?.result?.execution_ready) return;
+      const autoReport = autoPlanJob.result?.report;
+      if (!autoReport || autoReport.conditional) {
+        setAutoPlanMessage("自动寻优未返回可用最优方案，已保留当前参数。");
+        return;
+      }
+      if (!applyAutoPlan(autoReport)) {
+        setAutoPlanMessage("自动方案参数超出当前可用范围，已保留当前参数。");
+      }
+    } else if (["failed", "cancelled"].includes(autoPlanJob.state)) {
+      setAutoPlanMessage(autoPlanJob.state === "cancelled" ? "自动寻优已取消，已保留当前参数。" : `自动寻优失败：${autoPlanJob.result?.reason || "请重试"}`);
+    }
+  }, [autoPlanJob, preflight?.result?.execution_ready, autoPlanInputFingerprint]);
+
   const currentConcurrency = (d: string) => {
     const params = options.compilations.find(c => c.id === selection[d]?.compilation)?.config.params;
     return concurrency[d] ?? Number(params?.batch_size ?? params?.n_concurrent_trials ?? 1);
   };
   const sampleCount = payload.tasks.reduce((sum, t) => sum + (t.repeat_count ?? 1) * (options.manifests.find(m => m.id === t.manifest_id)?.sample_count || 0), 0);
   useEffect(() => {
+    clearAutoPlan();
     setPreflight(null);
     setCheckExpired(false);
     setCheckError("");
     setMessage("");
     if (!ready || !requestedCheck.current || requestedCheck.current !== preflightFingerprint) return;
     let stopped = false;
-    const timer = setTimeout(() => { requestedCheck.current = ""; void apiPost<Job>("/planning/resources/preflight", JSON.parse(preflightFingerprint))
-      .then(result => { if (!stopped) setPreflight(result); })
-      .catch(error => {
-        if (!stopped) setCheckError(error instanceof ApiError
-          ? `环境检查请求失败（${error.status}）：${error.message}`
-          : "无法获取环境检查结果，请检查网络或服务连接。");
-      }); }, 350);
+    const timer = setTimeout(() => {
+      requestedCheck.current = "";
+      void apiPost<Job>("/planning/resources/preflight", JSON.parse(preflightFingerprint))
+        .then(result => {
+          if (stopped) return;
+          setPreflight(result);
+          const current = latestAutoPlan.current;
+          if (current.ready && current.curve && !current.invalidRepeat) void startAutoPlan();
+          else if (!current.curve) setAutoPlanMessage("未选择吞吐曲线，未自动生成最优 task plan；选择曲线后可重新检查或使用手动获取优化建议。");
+        })
+        .catch(error => {
+          if (!stopped) setCheckError(error instanceof ApiError
+            ? `环境检查请求失败（${error.status}）：${error.message}`
+            : "无法获取环境检查结果，请检查网络或服务连接。");
+        });
+    }, 350);
     return () => { stopped = true; clearTimeout(timer); };
   // Resource checks follow execution selection, independently of optional estimation inputs.
   }, [preflightFingerprint, ready, checkRequest]);
@@ -736,7 +873,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
         <td data-label="测评次数">
           <input type="number" aria-label={d + " 测评次数"} disabled={!active} min={1} max={10} step={1}
             value={repeats[d] ?? "1"} required
-            onChange={event => setRepeats({ ...repeats, [d]: event.target.value })} />
+            onChange={event => { markAutoPlanAdjusted(); setRepeats({ ...repeats, [d]: event.target.value }); }} />
         </td>
         <td><span className="planning-row-state" title={complete ? `执行快照 · ${row.compilation.slice(0, 8)}` : undefined} data-tone={complete ? "ready" : generating ? "busy" : active ? "pending" : "off"}>{state}</span></td>
       </tr>;
@@ -784,9 +921,9 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       <section className="strategy-card strategy-datasets" aria-label="数据集执行设置">
         <div className="strategy-card-heading"><h3>测评作业之间</h3><span>共 {invalidRepeat ? "—" : jobCount} 个作业</span></div>
         <div className="strategy-controls">
-          <div><span className="strategy-field-label">执行方式</span><StrategyChoice label="数据集执行策略" parallel={parallel > 1} disabled={invalidRepeat || jobCount < 2} onChange={value => setParallel(value ? maxParallel : 1)} /></div>
+          <div><span className="strategy-field-label">执行方式</span><StrategyChoice label="数据集执行策略" parallel={parallel > 1} disabled={invalidRepeat || jobCount < 2} onChange={value => { markAutoPlanAdjusted(); setParallel(value ? maxParallel : 1); }} /></div>
           <label>同时运行的作业上限
-            <select aria-label="数据集同时运行数" value={parallel} disabled={parallel === 1} onChange={e => setParallel(Number(e.target.value))}>
+            <select aria-label="数据集同时运行数" value={parallel} disabled={parallel === 1} onChange={e => { markAutoPlanAdjusted(); setParallel(Number(e.target.value)); }}>
               {parallel === 1 ? <option value={1}>1 个</option> : Array.from({ length: maxParallel - 1 }, (_, index) => index + 2).map(count =>
                 <option key={count} value={count}>{count} 个</option>
               )}
@@ -799,19 +936,19 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
           {allParallel ? <ul aria-label="并行数据集">{enabled.map(dataset => <li key={dataset}>{dataset}</li>)}</ul> :
             <ol>{enabled.map((dataset, index) => <li key={dataset}>
               <span><small>{index + 1}</small>{dataset}</span>
-              <button type="button" className="link" disabled={index === 0} aria-label={`${dataset} 前移`} onClick={() => setEnabled(order => {
+              <button type="button" className="link" disabled={index === 0} aria-label={`${dataset} 前移`} onClick={() => { markAutoPlanAdjusted(); setEnabled(order => {
                 const next = [...order];
                 [next[index - 1], next[index]] = [next[index], next[index - 1]];
                 return next;
-              })}>前移</button>
+              }); }}>前移</button>
             </li>)}</ol>}
         </div>}
       </section>
       {enabled.map(dataset => <section className={`strategy-card${enabled.length === 1 ? " strategy-sample-single" : ""}`} key={dataset} aria-label={`${dataset} 样本执行设置`}>
         <div className="strategy-card-heading"><h3>{dataset} 样本</h3><span>数据集内部</span></div>
         <div className="strategy-controls">
-          <div><span className="strategy-field-label">执行方式</span><StrategyChoice label={`${dataset} 样本执行策略`} parallel={currentConcurrency(dataset) > 1} onChange={value => setConcurrency(v => ({ ...v, [dataset]: value ? 2 : 1 }))} /></div>
-          <label>同时执行的样本数<input aria-label={`${dataset} case 并发`} type="number" min={1} max={256} disabled={currentConcurrency(dataset) <= 1} value={currentConcurrency(dataset)} onChange={e => setConcurrency(v => ({ ...v, [dataset]: Number(e.target.value) }))} /></label>
+          <div><span className="strategy-field-label">执行方式</span><StrategyChoice label={`${dataset} 样本执行策略`} parallel={currentConcurrency(dataset) > 1} onChange={value => { markAutoPlanAdjusted(); setConcurrency(v => ({ ...v, [dataset]: value ? 2 : 1 })); }} /></div>
+          <label>同时执行的样本数<input aria-label={`${dataset} case 并发`} type="number" min={1} max={256} disabled={currentConcurrency(dataset) <= 1} value={currentConcurrency(dataset)} onChange={e => { markAutoPlanAdjusted(); setConcurrency(v => ({ ...v, [dataset]: Number(e.target.value) })); }} /></label>
         </div><p className="strategy-help">{currentConcurrency(dataset) > 1 ? "并行处理多个样本；以此处设置覆盖配置默认并发，仍受资源能力限制。" : "每次处理一个样本，完成后再执行下一个。"}</p>
       </section>)}
       <section className="strategy-card" aria-label="在线 badcase 检测">
@@ -871,11 +1008,14 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       <span aria-live="polite">{adviceQueued ? "优化建议排队中" : adviceRunning ? "正在生成建议" : "获取优化建议"}</span>
     </button></div>
     {report && <details className="estimate-disclosure"><summary>查看当前参数耗时依据</summary><PlanEstimate report={report} /></details>}
+    {autoPlanJob && ["pending", "running"].includes(autoPlanJob.state) && <p role="status">正在自动计算最优 task plan…</p>}
+    {autoPlanMessage && <p role="status">{autoPlanMessage}</p>}
+    {autoPlanApplied && autoPlanReport && <section className="stack" aria-label="已自动应用的最优 task plan"><h3>最优 task plan 已自动应用{autoPlanAdjusted ? "（已手动调整）" : ""}</h3><PlanEstimate report={autoPlanReport} /></section>}
     {adviceNotice && <p role="status">{adviceNotice}{adviceJob?.result?.reason && ` · ${adviceJob.result.reason}`}</p>}
     {advice && <section className="stack"><h3>优化建议（尚未采纳）</h3><details className="estimate-disclosure"><summary>查看优化建议与参数差异</summary><PlanEstimate report={advice} /><p>同时运行作业 {parallel} → {advice.plan.dataset_concurrency}</p>{advice.plan.dataset_order.map(id => <p key={id}>{id}：样本并发 {currentConcurrency(datasets.find(d => d.replaceAll("-", "_") === id) || id)} → {advice.plan.case_concurrency[id]}</p>)}</details><button disabled={busy || advice.conditional} onClick={() => {
       const proposed: Record<string, number> = {};
       for (const d of datasets) { const id = d.replaceAll("-", "_"); if (advice.plan.case_concurrency[id] != null) proposed[d] = advice.plan.case_concurrency[id]; }
-      setConcurrency(proposed); setParallel(advice.plan.dataset_concurrency); setEnabled(advice.plan.dataset_order.map(id => datasets.find(d => d.replaceAll("-", "_") === id) || id));
+      markAutoPlanAdjusted(); setConcurrency(proposed); setParallel(advice.plan.dataset_concurrency); setEnabled(advice.plan.dataset_order.map(id => datasets.find(d => d.replaceAll("-", "_") === id) || id));
     }}>采纳参数建议</button></section>}
     {staleEstimate && !report && <p role="status">输入已变化，旧估算及建议已失效，请重新估算。</p>}
     {blocker && <div className="planning-blocker">
@@ -896,7 +1036,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       const saved = await apiPost<{ run_id: string }>("/evaluation-tasks", submission, pending.current.key);
       pending.current = null; location.hash = `#run/${saved.run_id}`;
     })}>提交测评</button>
-    {(jobRead?.failed || adviceRead?.failed || probeRead?.failed) && <p role="alert">规划作业状态暂不可读，正在重试。</p>}
+    {(jobRead?.failed || adviceRead?.failed || autoPlanRead?.failed || probeRead?.failed) && <p role="alert">规划作业状态暂不可读，正在重试。</p>}
     {message && <p role="alert">{message}</p>}
   </aside></div>;
 }

@@ -542,7 +542,7 @@ async def test_legacy_preflight_reports_the_selected_binding_and_mounts(monkeypa
         "dataset_checks": [{"dataset": "GPQA", "blocking_reasons": reasons}],
     }
     adapter.remove.return_value = True
-    monkeypatch.setattr(planning_worker, "execution_template", lambda *_: template)
+    monkeypatch.setattr(planning_worker, "current_template_matches", AsyncMock(return_value=True))
     monkeypatch.setattr(planning_worker, "isolated_transport", AsyncMock(return_value=adapter))
     result = await planning_worker.preflight_isolated_task(
         MagicMock(), SimpleNamespace(), uuid4(), item, {}, AsyncMock()

@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = "==3.12.*"
 
 [[package]]
@@ -71,7 +71,6 @@ source = { editable = "." }
 dependencies = [
     { name = "alembic" },
     { name = "asyncpg" },
-    { name = "autoeval-task-planner" },
     { name = "boto3" },
     { name = "fastapi" },
     { name = "harborstack" },
@@ -96,7 +95,6 @@ dev = [
 requires-dist = [
     { name = "alembic", specifier = ">=1.14,<2" },
     { name = "asyncpg", specifier = ">=0.30,<1" },
-    { name = "autoeval-task-planner", git = "https://github.com/SJTUyh/AutoEval-Task-Planner?rev=0ee9abf49a57c5accc62df8900693cdcea88ea9a" },
     { name = "boto3", specifier = ">=1.35,<2" },
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "harborstack", git = "https://github.com/llauren48/harbor-otel-stack?rev=a62c1be62888e2cb5c89f92aa2dc00731f4f5ed1" },
@@ -116,11 +114,6 @@ dev = [
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "ruff", specifier = ">=0.9,<1" },
 ]
-
-[[package]]
-name = "autoeval-task-planner"
-version = "0.1.0"
-source = { git = "https://github.com/SJTUyh/AutoEval-Task-Planner?rev=0ee9abf49a57c5accc62df8900693cdcea88ea9a#0ee9abf49a57c5accc62df8900693cdcea88ea9a" }
 
 [[package]]
 name = "bcrypt"

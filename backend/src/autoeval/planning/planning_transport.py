@@ -5,7 +5,6 @@ import asyncio
 import base64
 import errno
 import hashlib
-import importlib.metadata
 import json
 import re
 import shlex
@@ -13,6 +12,7 @@ import stat
 import uuid
 from pathlib import Path, PurePosixPath
 
+import autoeval_planner
 from autoeval.planning import container_accounts, output_mount
 from autoeval.planning.debug_storage import ROOT as ARTIFACT_ROOT
 from autoeval.planning.debug_storage import storage_preflight, verify_store
@@ -140,6 +140,17 @@ print(json.dumps({
 """
 
 
+def planner_package_files():
+    """Bundle the internal Planner source for remote calculation without host installs."""
+    root = Path(autoeval_planner.__file__).resolve().parent
+    files = {}
+    for path in sorted(root.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        files["deps/autoeval_planner/" + path.relative_to(root).as_posix()] = path.read_bytes()
+    return files
+
+
 def runtime_files():
     """Ship exact calculation and validation source without importing the API in containers."""
     source = (PACKAGE_ROOT / "catalog" / "standard_compilation.py").read_text(encoding="utf-8")
@@ -158,21 +169,21 @@ def runtime_files():
         .read_text(encoding="utf-8")
         .replace("from autoeval.catalog.standard_inputs import", "from planning_contract import")
         .replace("from autoeval.evaluation.repetitions import", "from repetitions import")
+        .replace("from autoeval.evaluation.tool_dispatch import", "from tool_dispatch import")
     )
     return {
         "planning_runtime.py": RUNTIME.read_bytes(),
         "debug_files.py": RUNTIME.with_name("debug_files.py").read_bytes(),
         "performance_model.py": RUNTIME.with_name("performance_model.py").read_bytes(),
         "performance_adapter.py": RUNTIME.with_name("performance_adapter.py").read_bytes(),
-        "planner-package.json": (
-            RUNTIME.parents[2] / "tool-locks" / "planner-package.json"
-        ).read_bytes(),
         "planning_calculation.py": engine.encode(),
         "repetitions.py": (PACKAGE_ROOT / "evaluation" / "repetitions.py").read_bytes(),
+        "tool_dispatch.py": (PACKAGE_ROOT / "evaluation" / "tool_dispatch.py").read_bytes(),
         "planning_contract.py": contract.encode(),
         "native_predictions.py": RUNTIME.with_name("native_predictions.py").read_bytes(),
         "aisbench_native.py": RUNTIME.with_name("aisbench_native.py").read_bytes(),
         "sample_dispatch.py": RUNTIME.with_name("sample_dispatch.py").read_bytes(),
+        **planner_package_files(),
     }
 
 
@@ -223,16 +234,6 @@ class PlanningRemoteContainer(ArtifactExecutor):
         super().__init__("docker", container_id, image_id)
         self.control = SSHExecutor(connection)
         self.files = {"job_runtime.py": self.runtime.read_bytes(), **runtime_files()}
-        from autoeval_runtime.planning_runtime import PLANNER_REVISION, installed_revision
-
-        if installed_revision("autoeval-task-planner") == PLANNER_REVISION:
-            distribution = importlib.metadata.distribution("autoeval-task-planner")
-            for item in distribution.files:
-                name = str(item).replace("\\", "/")
-                if ".." in Path(name).parts or "__pycache__" in name or name.endswith(".pyc"):
-                    continue
-                if name.startswith("autoeval_planner/") or ".dist-info/" in name:
-                    self.files["deps/" + name] = distribution.locate_file(item).read_bytes()
         sha = hashlib.sha256(b"".join(self.files[k] for k in sorted(self.files))).hexdigest()
         root = runtime_root or "/tmp/autoeval-planning-runtime"
         path = PurePosixPath(root)
@@ -482,20 +483,32 @@ class PlanningDocker(ArtifactExecutor):
 
     def __init__(self, executable, container_id, image_id):
         super().__init__(executable, container_id, image_id)
-        self.remote_dir = (
-            "/work/autoeval-runtime/"
-            + hashlib.sha256(self.runtime.read_bytes() + RUNTIME.read_bytes()).hexdigest()
-        )
+        files = runtime_files()
+        digest = hashlib.sha256(
+            self.runtime.read_bytes() + b"".join(files[name] for name in sorted(files))
+        ).hexdigest()
+        self.remote_dir = "/work/autoeval-runtime/" + digest
 
     def command(self, arguments, payload=None):
         import subprocess
 
-        if self.debug_storage and arguments[0] == "exec":
+        if arguments[0] == "exec":
             index = arguments.index(self.container_id) + 1
+            if self.debug_storage:
+                arguments = [
+                    *arguments[:index],
+                    "env",
+                    f"AE_JOB_ROOT={ARTIFACT_ROOT}",
+                    *arguments[index:],
+                ]
+                index += 2
             arguments = [
                 *arguments[:index],
-                "env",
-                f"AE_JOB_ROOT={ARTIFACT_ROOT}",
+                "sh",
+                "-c",
+                'export PYTHONPATH="$1${PYTHONPATH:+:$PYTHONPATH}"; shift; exec "$@"',
+                "autoeval-runtime",
+                self.remote_dir + "/deps",
                 *arguments[index:],
             ]
         # Structured results are bounded independently from the diagnostic transport.
@@ -526,7 +539,7 @@ class PlanningDocker(ArtifactExecutor):
                     self.container_id,
                     "python",
                     "-c",
-                    "import pathlib,sys;p=pathlib.Path(sys.argv[1]);p.write_bytes(sys.stdin.buffer.read());p.chmod(0o600)",
+                    "import pathlib,sys;p=pathlib.Path(sys.argv[1]);p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(sys.stdin.buffer.read());p.chmod(0o600)",
                     self.remote_dir + "/" + name,
                 ],
                 data,
