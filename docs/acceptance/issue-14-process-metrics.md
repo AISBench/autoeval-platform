@@ -1,5 +1,7 @@
 # Issue 14 精度测评过程指标验收记录
 
+AutomationBench 历史报告的最新覆盖和缺失原因见[作业事件回填复验](issue-14-automationbench.md)。
+
 复验见 [v1.2.4 的 28 项历史观测与原型对照](issue-14-audit.md) 和[第二轮本机实测与上游归档复核](issue-14-cpu-recheck.md)。下文保留分阶段验收时的版本和测试结果。
 
 本次验证覆盖平台工作区和相邻 AutoEval-Benchmark-Adaptor 工作区。前端版本为 1.2.2。新增本机 CPU 实测和存量 Harbor 事件回放，未发布工具镜像。计算规则见[指标字典](../reporting/process-metrics.md)。

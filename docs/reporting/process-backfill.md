@@ -31,6 +31,28 @@ uv run --frozen python -m autoeval.reporting.process_backfill --apply
 
 跳过的版本会打印 ID 和原因。若只有部分版本成功，索引仅包含成功版本。没有可回填版本时返回非零退出码。写入中断后，可核实环境再重试。已有索引继续生效，无需删除对象。
 
+## AutomationBench 作业事件
+
+默认扫描也会核对 AutomationBench 的 Harbor 试次。若旧版统一输出缺少用量，命令会在同一任务、报告生成时间以内的 `job-outputs` 归档中查找唯一对应的 `agent/events.jsonl`。无须提供模型地址。仅凭完整事件就能恢复原生输入、输出、推理 Token、轮次、结束原因以及有计时证据的推理耗时。判分耗时沿用 verifier 计时。
+
+若还需要拆分输出，在确认模型别名与分词器的实际对应关系后，传入 `--automation-tokenizer MODEL SHA256 FILE`。以下是本次历史环境的示例。请将路径替换为本机已有的 [DeepSeek V4.1 Flash 1017 分词器](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/08c8657f02291e11b6f6b63e0e16014f8e748518/tokenizer.json)。仅当依赖已缓存时使用 `--offline`。
+
+```powershell
+$file = 'D:\tokenizers\1017.json'
+$sha = 'c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b'
+$options = @('--automation-tokenizer', 'deepseek-flash', $sha, $file)
+uv run --frozen --offline --with tokenizers==0.23.3 python -m autoeval.reporting.process_backfill @options
+# 核对预览的版本范围、分组计数与摘要后执行
+uv run --frozen --offline --with tokenizers==0.23.3 python -m autoeval.reporting.process_backfill @options --apply
+```
+
+- 文件摘要不符或分词器启用了截断、填充时终止。仅对模型名一致、通道清晰且思考文本分词数与原生推理计数相符的轮次估算正文。全部轮次通过后，思考复用原生推理计数，其他用量取输出扣除思考与正文的余量。正文和其他标为估算，不改变总 Token。未绑定时保留原生指标。
+- 末行 `automationbench.groups` 为进入索引的分组数，`without_events` 为未补入事件的分组数。`original` 和 `redacted` 分别按采纳的原始和脱敏试次计数，含历史尝试。计数为零的字段可能省略。
+- `original` 要求事件摘要与 `completion.json` 一致。`redacted` 要求独立存储的文件通过归档长度和摘要校验，脱敏标记仅位于请求提示或工具结果，并核对 rollout 用量、轮次及两处独立记录中的逐轮正文和推理通道。两类均核对任务、试次、模型、事件序号、请求响应配对和终止事件。分组的 `automation_evidence` 保留清单与事件摘要，脱敏件不能证明原文件逐字节相同。
+- 缺少结束记录、证据冲突、重复匹配或文件损坏时不使用该事件包。失败尝试缺少用量时，重试成功版可显示本版选中用量，累计用量仍可能显示「未采集」。保留失败记录，勿以成功版替换。
+
+详见[真实回填复验](../acceptance/issue-14-automationbench.md)。在 `backend/` 运行 `uv run --frozen pytest -q tests/reporting/test_automation_backfill.py tests/reporting/test_process_backfill.py` 可验证回填及兼容性。
+
 ## 启用与回退
 
 把 **写入命令** 返回的 64 位小写十六进制 `sha256` 设为本地 API 进程的 `AE_PROCESS_BACKFILL_SHA256` 并重启 API。以下 PowerShell 示例在当前终端启动 API，端口按本地前端代理配置选择。

@@ -1,0 +1,335 @@
+"""Offline AutomationBench job-output recovery, including redacted snapshots."""
+
+import hashlib
+import io
+import json
+from copy import deepcopy
+from types import SimpleNamespace as NS
+from uuid import uuid4
+
+import pytest
+
+from autoeval.catalog.datasets import canonical_manifest, read_manifest
+from autoeval.reporting import process_backfill
+from autoeval.reporting.automation_backfill import enrich, tokenizer_for, trial_files
+from autoeval.reporting.legacy_process import legacy_harbor
+from autoeval.reporting.process_backfill import Supplements
+from autoeval.reporting.process_metrics import project, trial
+
+DATASET = "AutomationBench"
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+class Storage(dict):
+    def get_object(self, *, Bucket, Key):
+        return {"Body": io.BytesIO(self[Key])}
+
+
+def encode(text, *, add_special_tokens):
+    assert not add_special_tokens
+    return NS(ids=text.split())
+
+
+BINDING = ("model", "sha256-" + "d" * 64, NS(encode=encode))
+
+
+@pytest.fixture
+def sample():
+    model = "model"
+    agent = {
+        "role": "assistant",
+        "content": "short reply",
+        "reasoning_content": "hidden",
+        "is_truncated": False,
+        "finish_reason": "stop",
+    }
+    response = {
+        "id": "response",
+        "message": agent,
+        "model": model,
+        "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 5,
+            "reasoning_tokens": 1,
+            "total_tokens": 15,
+        },
+    }
+    events = [
+        {"kind": "model_request", "time": 1, "model": model, "prompt": "private"},
+        {"kind": "model_response", "time": 3, "response": response},
+        {"kind": "frozen"},
+    ]
+    for i, event in enumerate(events, 1):
+        event.update(sequence=i, trial_id="id")
+    native = {
+        "task_name": "automationbench/case",
+        "id": "id",
+        "trial_name": "trial",
+        "finished_at": "time",
+        "agent_info": {"name": "automationbench-official"},
+        "agent_result": {"n_input_tokens": None, "n_output_tokens": None},
+        "verifier": {"started_at": "2026-01-01T00:00:00Z", "finished_at": "2026-01-01T00:00:04Z"},
+    }
+    trace = {
+        "session_id": "id",
+        "agent": {"model_name": model},
+        "steps": [{"source": "agent", "message": "short reply", "reasoning_content": "hidden"}],
+    }
+    case = {
+        "case_id": "case",
+        "attempt": 2,
+        "status": "success",
+        "trial_name": "trial",
+        "finished_at": "time",
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "harbor_artifact": {
+            "files": {"result.json": json.dumps(native), "agent/trajectory.json": json.dumps(trace)}
+        },
+    }
+    report = NS(run_id=uuid4(), created_at=2)
+    child = str(uuid4())
+    return NS(
+        report=report,
+        child=child,
+        case=case,
+        events=events,
+        rollout={
+            "metadata": {"model": model},
+            "outputs": [
+                {
+                    "completion": [deepcopy(agent)],
+                    "num_turns": 1,
+                    "token_usage": {"input_tokens": 10, "output_tokens": 5},
+                    "is_completed": True,
+                }
+            ],
+        },
+        store=Supplements(NS(s3_bucket="bucket"), Storage(), False),
+    )
+
+
+def archive(s, *, redacted=False, inline=False, wrong_hash=False):
+    prefix = f"job-outputs/{s.report.run_id}/{s.child}"
+    folder = "output/results/automationbench/details/trial/agent/"
+
+    def file(name, raw, original_size=None):
+        size = original_size or len(raw)
+        if inline or name == "completion.json":
+            return {"path": folder + name, "size": size, "end": size, "content": raw.decode()}
+        sha = digest(raw)
+        s.store.client[f"{prefix}/files/{sha}"] = raw
+        return {
+            "path": folder + name,
+            "size": size,
+            "state": "stored",
+            "file_size": len(raw),
+            "file_binary": False,
+            "file_sha256": sha,
+        }
+
+    original = b"\n".join(canonical_manifest(e) for e in s.events)
+    stored = original.replace(b"private", b"[REDACTED]") if redacted else original
+    completion = {
+        "schema_version": "1.0",
+        "trial_id": "id",
+        "model": "model",
+        "termination": "completed",
+        "last_event_sequence": len(s.events),
+        "files": {"events.jsonl": "a" * 64 if wrong_hash else digest(original)},
+    }
+    files = [
+        file("events.jsonl", stored, len(original)),
+        file("completion.json", canonical_manifest(completion)),
+        file("rollout.json", canonical_manifest(s.rollout)),
+    ]
+    doc = canonical_manifest({"run_id": str(s.report.run_id), "child_id": s.child, "files": files})
+    key = f"{prefix}/{digest(doc)}.json"
+    s.store.client[key] = doc
+    return NS(
+        run_id=s.report.run_id,
+        created_at=1,
+        collection_key="job-outputs:" + s.child,
+        sha256=digest(doc),
+        object_key=key,
+    )
+
+
+def recover(s, artifacts, binding=BINDING):
+    case = legacy_harbor(s.case, DATASET)
+    matches = trial_files(
+        s.report, artifacts, lambda a: read_manifest(s.store.settings, a, client=s.store.client)
+    )
+    proofs = []
+    enriched = enrich(s.store, case, matches, proofs, binding)
+    return enriched, proofs
+
+
+@pytest.mark.parametrize("redacted,inline", [(False, False), (False, True), (True, False)])
+def test_recover_complete_group_without_replacing_scores(sample, redacted, inline):
+    original = deepcopy(sample.case)
+    row, proofs = recover(sample, [archive(sample, redacted=redacted, inline=inline)])
+    assert original == sample.case
+    (proof,) = proofs
+    assert proof["verification"] == ("redacted" if redacted else "original")
+    assert (proof["original_events_sha256"] != proof["events_sha256"]) == redacted
+    t = trial(row, DATASET)
+    assert t["generated"] == 1 and t["truncated"] == 0 and t["iterations"] == 1
+    assert t["judging"] == 4 and t["inference"] == 2
+    assert t["usage"]["total"] == 15
+    assert (t["usage"]["think"], t["usage"]["content"], t["usage"]["other"]) == (1, 2, 2)
+    assert t["sources"] == {"think": "native", "content": "estimated", "other": "estimated"}
+    task = {"dataset": DATASET, "samples": [{"sample_id": "case"}]}
+    prior = {"case_id": "case", "attempt": 1, "status": "failed"}
+    result = project(
+        task, {"accuracy": 100}, {"cases": [row], "subcommand": "harbor_agent"}, [prior]
+    )
+    metrics = result["process_metrics"]
+    assert metrics["metrics"]["accuracy"]["value"] == 100
+    assert (
+        metrics["selected"]["metrics"]["mean_content_tokens_per_iteration_estimated"]["value"] == 2
+    )
+    assert metrics["cumulative"]["metrics"]["mean_total_tokens_per_case"]["value"] is None
+    assert metrics["selected"]["metrics"]["mean_total_tokens_per_case"]["value"] == 15
+    for text in ("private", "hidden", "short reply", "[REDACTED]"):
+        assert text not in json.dumps([result, proofs])
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "wrong_hash",
+        "object",
+        "manifest",
+        "different_run",
+        "late",
+        "repeated",
+        "sequence",
+        "missing_request",
+        "response_id",
+        "missing_freeze",
+        "mismatched_trial",
+        "model",
+        "usage",
+        "native_case",
+        "redacted_inline",
+        "redacted_response",
+        "rollout",
+        "reply",
+        "trace",
+        "missing_file",
+    ],
+)
+def test_reject_unverified_logs_keep_independent_observations(sample, fault):
+    s = sample
+    response = s.events[1]["response"]
+    if fault == "sequence":
+        s.events[1]["sequence"] = 1
+    if fault == "missing_request":
+        s.events[0]["kind"] = "tool_result"
+    if fault == "response_id":
+        s.events[2:2] = deepcopy(s.events[:2])
+        for i, event in enumerate(s.events, 1):
+            event["sequence"] = i
+    if fault == "missing_freeze":
+        s.events.pop()
+    if fault == "mismatched_trial":
+        s.events[1]["trial_id"] = "elsewhere"
+    if fault == "model":
+        response["model"] = "other"
+    if fault == "usage":
+        response["usage"]["total_tokens"] = 999
+    if fault == "native_case":
+        s.case["case_id"] = "other"
+    if fault == "rollout":
+        s.rollout["outputs"][0]["token_usage"]["output_tokens"] = 6
+    if fault == "reply":
+        s.rollout["outputs"][0]["completion"][0]["content"] = "changed"
+    if fault == "trace":
+        s.case["harbor_artifact"]["files"]["agent/trajectory.json"] = "{}"
+    if fault == "redacted_response":
+        response["message"]["content"] = "private"
+    artifact = archive(
+        s,
+        redacted=fault in ("rollout", "reply", "trace", "redacted_response", "redacted_inline"),
+        inline=fault == "redacted_inline",
+        wrong_hash=fault == "wrong_hash",
+    )
+    if fault == "manifest":
+        s.store.client[artifact.object_key] += b" "
+    if fault == "object":
+        s.store.client[next(iter(s.store.client))] += b" "
+    if fault == "missing_file":
+        s.store.client.pop(next(iter(s.store.client)))
+    if fault == "different_run":
+        artifact.run_id = uuid4()
+    if fault == "late":
+        artifact.created_at = 3
+    row, proofs = recover(s, [artifact] * (2 if fault == "repeated" else 1))
+    assert not proofs and row == legacy_harbor(s.case, DATASET)
+    assert row.get("input_tokens") is None
+
+
+def test_partial_usage_and_unmatched_tokenizer_do_not_invent_counts(sample):
+    sample.events[1]["response"]["message"].update(finish_reason="length", is_truncated=True)
+    row, _ = recover(sample, [archive(sample)], binding=None)
+    t = trial(row, DATASET)
+    assert t["truncated"] == 1 and t["usage"]["reasoning"] == 1
+    assert t["usage"]["think"] is None and t["usage"]["content"] is None
+    assert t["usage"]["total"] == 15
+    usage = sample.events[1]["response"]["usage"]
+    usage.pop("completion_tokens")
+    usage["prompt_tokens"] = 0
+    row, _ = recover(sample, [archive(sample)])
+    t = trial(row, DATASET)
+    assert t["usage"]["input"] == 0 and t["usage"]["total"] is None
+
+
+def test_wrong_tokenizer_hash_rejected_before_reading_reports(tmp_path):
+    path = tmp_path / "tokenizer.json"
+    path.write_bytes(b"{}")
+    with pytest.raises(ValueError, match="digest"):
+        tokenizer_for("model", "0" * 64, path)
+
+
+@pytest.mark.parametrize("redacted", [True, False])
+def test_build_supplement_only_for_missing_metrics(sample, monkeypatch, redacted):
+    sample.case["attempt"] = 1
+    task = {"dataset": DATASET, "samples": [{"sample_id": "case"}]}
+    frozen = {"inputs": {"tasks": [task]}}
+    snapshot = NS(canonical_body=frozen, sha256=process_backfill.checksum(frozen))
+    raw = canonical_manifest({"cases": [sample.case], "subcommand": "harbor_agent"})
+    sample.store.client["cases"] = raw
+    dataset = {
+        "dataset_key": DATASET,
+        "summary": {"accuracy": 100},
+        "archive": {"object_key": "cases", "sha256": digest(raw)},
+    }
+    body = {"schema_version": "task-report.v2", "datasets": [dataset]}
+    monkeypatch.setattr(
+        process_backfill, "verify_report_body_sync", lambda *a, **kw: ("verified", body)
+    )
+    args = sample.store, (sample.report, None, snapshot), [], [archive(sample, redacted=redacted)]
+    reason, entries = process_backfill.build(*args, tokenizer=BINDING)
+    assert reason == "projected" and sample.store.created == 0
+    entry = entries["1:AutomationBench"]
+    assert entry["automation_evidence"][0]["verification"] == (
+        "redacted" if redacted else "original"
+    )
+    for scope in ("selected", "cumulative"):
+        metrics = entry["process_metrics"][scope]["metrics"]
+        assert metrics["mean_total_tokens_per_case"]["value"] == 15
+    assert (reason, entries) == process_backfill.build(*args, tokenizer=BINDING)
+    dataset["process_metrics"] = {"preserve": True}
+    assert process_backfill.build(*args, tokenizer=BINDING) == ("no_eligible_cases", {})
+
+
+def test_other_model_cannot_supply_split_estimates(sample):
+    binding = ("different", *BINDING[1:])
+    row, _ = recover(sample, [archive(sample)], binding=binding)
+    usage = trial(row, DATASET)["usage"]
+    assert usage["total"] == 15 and usage["reasoning"] == 1
+    assert all(usage[key] is None for key in ("think", "content", "other"))

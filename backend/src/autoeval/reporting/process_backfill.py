@@ -20,6 +20,7 @@ from autoeval.evaluation.repetitions import section_key
 from autoeval.infrastructure.config import Settings
 from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
+from autoeval.reporting.automation_backfill import enrich, tokenizer_for, trial_files
 from autoeval.reporting.legacy_process import (
     archived_attempt,
     legacy_harbor,
@@ -105,7 +106,7 @@ def sections(frozen, body, records, read):
         yield task, d["summary"], raw, history
 
 
-def build(store, row, records, artifacts=()):
+def build(store, row, records, artifacts=(), *, tokenizer=None):
     snapshot = row[2]
     frozen = snapshot.canonical_body
     if frozen.get("task_type") == "performance":
@@ -120,13 +121,24 @@ def build(store, row, records, artifacts=()):
     read = partial(read_manifest, store.settings, client=store.client)
     entries = {}
     timings = None
+    jobs = [a for a in artifacts if a.collection_key.startswith("job-outputs:")]
+    predictions = [a for a in artifacts if not a.collection_key.startswith("job-outputs:")]
+    matches = None
     for task, summary, raw, history in sections(frozen, body, records, read):
+        proofs = []
+        if task["dataset"] == "AutomationBench" and raw["subcommand"] == "harbor_agent":
+            if matches is None:
+                matches = trial_files(row[0], jobs, read)
+            raw = dict(
+                raw, cases=[enrich(store, c, matches, proofs, tokenizer) for c in raw["cases"]]
+            )
+            history = [enrich(store, c, matches, proofs, tokenizer) for c in history]
         if raw["subcommand"] == "llm_accuracy":
             if timings is None:
                 # Native timing is optional. A damaged prediction file must not
                 # invalidate the report's separately verified token observations.
                 try:
-                    timings = prediction_timings(artifacts, read)
+                    timings = prediction_timings(predictions, read)
                 except (ValueError, KeyError, TypeError, AttributeError):
                     timings = {}
             raw = llm_timings(task, raw, timings)
@@ -147,15 +159,18 @@ def build(store, row, records, artifacts=()):
             dataset_key=dataset,
             process_archives=[store.save(chunk) for chunk in process_chunks(cases)],
         )
+        if proofs:
+            entries[key]["automation_evidence"] = proofs
     return ("projected" if entries else "no_eligible_cases"), entries
 
 
-async def generate(settings, apply=False, report_ids=()):
+async def generate(settings, apply=False, report_ids=(), *, tokenizer=None):
     if settings.environment not in {"development", "test"}:
         raise ValueError("Local development or test only")
     engine, sessions = create_database(settings)
     index = {}
     counts = Counter()
+    automation = Counter()
     groups = 0
     query = (
         select(EvaluationReport, EvaluationRun, RunSnapshot)
@@ -203,14 +218,19 @@ async def generate(settings, apply=False, report_ids=()):
                                 UnifiedArtifact.run_id == report.run_id,
                                 (UnifiedArtifact.collection_key == "cli-native-v1")
                                 | (
-                                    UnifiedArtifact.collection_key.startswith("planning-native:")
+                                    (
+                                        UnifiedArtifact.collection_key.startswith(
+                                            "planning-native:"
+                                        )
+                                        | UnifiedArtifact.collection_key.startswith("job-outputs:")
+                                    )
                                     & (UnifiedArtifact.created_at <= report.created_at)
                                 ),
                             )
                         )
                     ).all()
                     try:
-                        reason, entries = build(store, row, records, artifacts)
+                        reason, entries = build(store, row, records, artifacts, tokenizer=tokenizer)
                     except ClientError as exc:
                         if exc.response["Error"]["Code"] not in ("404", "NoSuchKey"):
                             raise
@@ -224,6 +244,12 @@ async def generate(settings, apply=False, report_ids=()):
                             print(report.id, reason)
                         continue
                     groups += len(entries)
+                    for entry in entries.values():
+                        if entry["dataset_key"] == "AutomationBench":
+                            automation["groups"] += 1
+                            proofs = entry.get("automation_evidence", [])
+                            automation["without_events"] += int(not proofs)
+                            automation.update(p["verification"] for p in proofs)
                     obj = {
                         "report_id": str(report.id),
                         "report_sha256": report.sha256,
@@ -239,6 +265,7 @@ async def generate(settings, apply=False, report_ids=()):
                         "reports": len(index),
                         "datasets": groups,
                         "counts": counts,
+                        "automationbench": automation,
                         "created": store.created,
                         "sha256": digest,
                     },
@@ -253,6 +280,12 @@ async def generate(settings, apply=False, report_ids=()):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--automation-tokenizer",
+        nargs=3,
+        metavar=("MODEL", "SHA256", "FILE"),
+        help="Explicit local tokenizer binding for AutomationBench channel estimates",
+    )
+    parser.add_argument(
         "--apply", action="store_true", help="Write new S3 objects (default: preview only)"
     )
     parser.add_argument(
@@ -265,7 +298,11 @@ def main():
     settings = Settings()
     if settings.environment == "production":
         parser.error("Only development and test environments are supported")
-    if not asyncio.run(generate(settings, args.apply, args.report_id)):
+    try:
+        tokenizer = tokenizer_for(*args.automation_tokenizer) if args.automation_tokenizer else None
+    except (ImportError, OSError, ValueError) as exc:
+        parser.error(str(exc))
+    if not asyncio.run(generate(settings, args.apply, args.report_id, tokenizer=tokenizer)):
         parser.exit(1, "No eligible reports\n")
 
 
