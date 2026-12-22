@@ -241,3 +241,50 @@ def test_selection_from_template_matches_template_image_for_freeze():
     identity = freeze.build_frozen_identity(task)
     assert identity["runtime"]["image_id"] == template["deployed_runtime"]["image_reference"]
     assert identity["assets"][0]["dataset_version"] == "0b9fabb"
+
+
+def test_template_respects_manifest_asset_version_when_versions_coexist():
+    assets = [
+        {
+            "dataset_key": "gpqa",
+            "dataset_version": "v1",
+            "manifest_sha256": "1" * 64,
+            "node_path": "/data/gpqa-v1",
+            "bindings": {"root": "/data/gpqa-v1"},
+        },
+        {
+            "dataset_key": "gpqa",
+            "dataset_version": "v2",
+            "manifest_sha256": "2" * 64,
+            "node_path": "/data/gpqa-v2",
+            "bindings": {"root": "/data/gpqa-v2"},
+        },
+    ]
+    selection = {"runtime": SELECTION["runtime"], "datasets": assets}
+    first = template_from_selection(
+        selection, family="aisbench", revision="c" * 40, dataset="GPQA", dataset_version="v1"
+    )
+    assert first["deployed_runtime"]["dataset_version"] == "v1"
+    assert first["readonly_mounts"][0]["source"] == "/data/gpqa-v1"
+    # 目录版本与部署版本不同（如 v1.1-0b9fabb... ↔ 0b9fabb）时使用显式映射
+    mapped = template_from_selection(
+        selection,
+        family="aisbench",
+        revision="c" * 40,
+        dataset="GPQA",
+        dataset_version="catalog-v1",
+        dataset_version_metadata={"deployment_dataset_versions": ["v1"]},
+    )
+    assert mapped["deployed_runtime"]["dataset_version"] == "v1"
+    assert mapped["readonly_mounts"][0]["source"] == "/data/gpqa-v1"
+    # 节点只有不同版本时不得回退到最新版本
+    assert (
+        template_from_selection(
+            selection,
+            family="aisbench",
+            revision="c" * 40,
+            dataset="GPQA",
+            dataset_version="v9",
+        )
+        is None
+    )

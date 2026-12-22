@@ -1176,13 +1176,13 @@ def execute_dataset_component(
                 node.run(["mv", staging, target], timeout=60)
                 committed.append(binding)
         except Exception:
-            for binding in reversed(committed):
+            for binding in reversed(list(backups)):
                 target = str(spec.bindings[binding]).rstrip("/")
-                backup = backups.get(binding)
+                backup = backups[binding]
                 try:
+                    # 备份成功后立即登记恢复：即使 mv staging → target 失败也要还原旧目录
                     node.run(["rm", "-rf", target], timeout=60)
-                    if backup:
-                        node.run(["mv", backup, target], timeout=60)
+                    node.run(["mv", backup, target], timeout=60)
                 except Exception:
                     log.debug("回滚数据集目录失败 target=%s", target, exc_info=True)
             for binding, staging in staging_by_binding.items():

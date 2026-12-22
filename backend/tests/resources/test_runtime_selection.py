@@ -161,3 +161,59 @@ def test_multiple_asset_versions_select_deterministically():
     two = select_runtime(runtime, [second, first], tool="ais_bench", scenario="harbor_agent", dataset_keys=["gpqa"])
     assert one["datasets"] == two["datasets"]
     assert one["datasets"][0]["dataset_version"] == "v2"
+
+
+def test_exact_frozen_versions_ignore_default_switch_and_newer_asset():
+    from autoeval.resources.runtime_selection import dataset_version_matches
+
+    base = {
+        "dataset_key": "gpqa",
+        "state": "ready",
+        "node_path": "/data/gpqa-v1",
+        "bindings": {"root": "/data/gpqa-v1"},
+    }
+    frozen_asset = {**base, "dataset_version": "v1", "manifest_sha256": "a" * 64}
+    newer_asset = {
+        **base,
+        "dataset_version": "v2",
+        "manifest_sha256": "b" * 64,
+        "node_path": "/data/gpqa-v2",
+        "bindings": {"root": "/data/gpqa-v2"},
+    }
+    frozen_runtime = dict(HARBOR_OLD, is_default=False)
+    switched_default = dict(HARBOR, is_default=True)
+    parsed = select_runtime(
+        [frozen_runtime, switched_default],
+        [frozen_asset, newer_asset],
+        tool="ais_bench",
+        scenario="harbor_agent",
+        dataset_keys=["gpqa"],
+        runtime_version=frozen_runtime["runtime_version"],
+        runtime_manifest_sha256=frozen_runtime["manifest_sha256"],
+        asset_versions={"gpqa": "v1"},
+        asset_manifest_sha256s={"gpqa": "a" * 64},
+    )
+    assert parsed["ready"] is True
+    assert parsed["runtime"]["runtime_version"] == frozen_runtime["runtime_version"]
+    assert parsed["runtime"]["manifest_sha256"] == frozen_runtime["manifest_sha256"]
+    assert parsed["datasets"][0]["dataset_version"] == "v1"
+    assert parsed["datasets"][0]["node_path"] == "/data/gpqa-v1"
+
+    missing = select_runtime(
+        [switched_default],
+        [newer_asset],
+        tool="ais_bench",
+        scenario="harbor_agent",
+        dataset_keys=["gpqa"],
+        runtime_version=frozen_runtime["runtime_version"],
+        runtime_manifest_sha256=frozen_runtime["manifest_sha256"],
+        asset_versions={"gpqa": "v1"},
+        asset_manifest_sha256s={"gpqa": "a" * 64},
+    )
+    assert missing["ready"] is False
+    assert {item["code"] for item in missing["blockers"]} == {
+        "runtime_not_installed",
+        "dataset_asset_not_prepared",
+    }
+    assert dataset_version_matches("v1.1-0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea", {}, "0b9fabb")
+    assert not dataset_version_matches("v1.1-0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea", {}, "v2")

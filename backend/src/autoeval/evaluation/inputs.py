@@ -57,6 +57,8 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
         asset_row = await session.get(Asset, version.asset_id)
         if not manifest_dataset_matches(spec.dataset, asset_row.asset_key):
             raise HTTPException(422, "Manifest dataset identity mismatch")
+        expected_dataset_version = str(getattr(version, "version", "") or "").strip() or None
+        expected_dataset_version_metadata = getattr(version, "metadata_json", None)
         profile = await resolve_profile(session, spec.dataset, manifest.id, spec.compilation_id)
         if not profile:
             raise HTTPException(
@@ -181,6 +183,8 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                     ),
                     revision=(profile.contract or {}).get("revision"),
                     mount_target=mount_target,
+                    dataset_version=expected_dataset_version,
+                    dataset_version_metadata=expected_dataset_version_metadata,
                 )
                 if deployed_template is not None:
                     assignment = str(candidate), deployed_template
@@ -216,7 +220,12 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
         # 预检接入场景库存：解析该节点已装 Runtime 与数据集准备状态（库存不可用时为 None）
         runtime_selection = (
             await preflight_selection(
-                session, assigned_resource, scenario=config["subcommand"], dataset=spec.dataset
+                session,
+                assigned_resource,
+                scenario=config["subcommand"],
+                dataset=spec.dataset,
+                dataset_version=expected_dataset_version,
+                dataset_version_metadata=expected_dataset_version_metadata,
             )
             if assigned_resource is not None
             else None

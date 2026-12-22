@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 
+import pytest
+
 from autoeval.evaluation.freeze import (
     SNAPSHOT_VERSION,
     build_frozen_identity,
@@ -113,3 +115,82 @@ def test_standard_warnings_only_warn_on_deviation():
     warnings = standard_warnings(identity, changed)
     assert any("标准输入 revision" in item for item in warnings)
     assert any("评分基线文件" in item for item in warnings)
+
+
+def _frozen_rows(identity):
+    from types import SimpleNamespace
+
+    runtime = identity["runtime"]
+    asset = identity["assets"][0]
+    runtime_rows = [
+        SimpleNamespace(
+            runtime_version=runtime["runtime_version"],
+            arch=runtime["arch"],
+            manifest_sha256=runtime["manifest_sha256"],
+            image_id=runtime["image_id"],
+            is_default=False,
+            state="installed",
+        ),
+        SimpleNamespace(
+            runtime_version="v4.0-new",
+            arch="x86_64",
+            manifest_sha256="9" * 64,
+            image_id="autoeval/ais_bench-llm_accuracy@sha256:" + "9" * 64,
+            is_default=True,
+            state="installed",
+        ),
+    ]
+    asset_rows = [
+        SimpleNamespace(
+            dataset_key=asset["dataset_key"],
+            dataset_version=asset["dataset_version"],
+            manifest_sha256=asset["manifest_sha256"],
+            node_path=asset["node_path"],
+            bindings=asset["bindings"],
+            state="ready",
+        ),
+        SimpleNamespace(
+            dataset_key=asset["dataset_key"],
+            dataset_version="smoke-v2",
+            manifest_sha256="8" * 64,
+            node_path="/opt/autoeval/assets/gpqa-v2",
+            bindings={"root": "/opt/autoeval/assets/gpqa-v2"},
+            state="ready",
+        ),
+    ]
+    return runtime_rows, asset_rows
+
+
+@pytest.mark.asyncio
+async def test_frozen_drift_uses_frozen_identity_after_default_switch_and_new_asset():
+    import uuid
+
+    from autoeval.evaluation.freeze import frozen_drift
+
+    identity = build_frozen_identity(copy.deepcopy(TASK))
+    runtime_rows, asset_rows = _frozen_rows(identity)
+
+    class Result:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def all(self):
+            return self.rows
+
+    state = {"call": 0}
+
+    class Session:
+        async def scalars(self, _query):
+            state["call"] += 1
+            return Result(runtime_rows if state["call"] == 1 else asset_rows)
+
+    task = {"frozen_identity": identity}
+    assert await frozen_drift(Session(), task, str(uuid.uuid4())) == []
+
+    runtime_rows[:] = runtime_rows[1:]
+    asset_rows[:] = asset_rows[1:]
+    state["call"] = 0
+    drift = await frozen_drift(Session(), task, str(uuid.uuid4()))
+    fields = {item["field"] for item in drift}
+    assert "runtime" in fields or "runtime.runtime_version" in fields
+    assert any(field.startswith("asset.gpqa") for field in fields)

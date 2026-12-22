@@ -26,6 +26,36 @@ def asset_key_for(dataset: str) -> str | None:
     return DATASET_ASSET_KEYS.get(str(dataset or "").strip())
 
 
+def dataset_version_matches(
+    catalog_version: str | None,
+    metadata: dict | None,
+    candidate: str | None,
+) -> bool:
+    """判断库存 ``dataset_version`` 是否对应用户选定清单的目录版本。
+
+    优先使用部署登记时写入的显式映射；兼容历史目录版本中携带部署版本前缀/子串
+    （如 ``v1.1-0b9fabbb...`` 与 ``0b9fabb``）的情况。
+    """
+    candidate_text = str(candidate or "")
+    if not candidate_text:
+        return False
+    mapped: list[str] = []
+    if isinstance(metadata, dict):
+        mapped = [str(item) for item in (metadata.get("deployment_dataset_versions") or []) if item]
+        if metadata.get("deployment_dataset_version"):
+            mapped.append(str(metadata["deployment_dataset_version"]))
+    if mapped:
+        return candidate_text in mapped
+    version = str(catalog_version or "")
+    if not version:
+        return True
+    if candidate_text == version:
+        return True
+    if len(candidate_text) >= 6 and candidate_text in version:
+        return True
+    return len(version) >= 6 and version in candidate_text
+
+
 @dataclass
 class SelectionBlocker:
     code: str
@@ -82,11 +112,16 @@ def select_runtime(
     scenario: str,
     dataset_keys: list[str] | None = None,
     runtime_version: str | None = None,
+    runtime_manifest_sha256: str | None = None,
     arch: str | None = None,
+    asset_versions: dict[str, str] | None = None,
+    asset_version_metadata: dict[str, dict] | None = None,
+    asset_manifest_sha256s: dict[str, str] | None = None,
 ) -> dict:
     """纯逻辑解析：默认版本优先，其次显式版本；数据集逐个核对准备状态。
 
     失败不抛异常，统一放进 ``blockers``；``ready`` 为 ``blockers`` 为空的便捷标记。
+    显式传入冻结/清单绑定的版本或摘要时按精确身份选择，不回退到最新版本。
     """
     installed = [row for row in runtime_rows if str(row.get("state")) == COMPONENT_READY]
     available_versions = sorted(
@@ -98,16 +133,23 @@ def select_runtime(
 
     if runtime_version:
         matched = [
-            row for row in installed if str(row.get("runtime_version")) == runtime_version
+            row
+            for row in installed
+            if str(row.get("runtime_version")) == runtime_version
+            and (
+                not runtime_manifest_sha256
+                or str(row.get("manifest_sha256")) == runtime_manifest_sha256
+            )
         ]
         if matched:
-            runtime = _runtime_view(matched[-1], resolved_from="explicit")
+            runtime = _runtime_view(max(matched, key=_runtime_version_key), resolved_from="explicit")
         else:
             blockers.append(
                 _blocker(
                     "runtime_not_installed",
                     f"{tool}/{scenario} 在目标节点没有安装 {runtime_version}",
                     requested=runtime_version,
+                    requested_manifest_sha256=runtime_manifest_sha256,
                     available=available_versions,
                 )
             )
@@ -137,35 +179,90 @@ def select_runtime(
             )
         )
 
-    ready_assets: dict[str, dict] = {}
+    ready_rows: dict[str, list[dict]] = {}
     for row in asset_rows:
         if str(row.get("state")) != ASSET_READY:
             continue
-        key = str(row.get("dataset_key"))
-        rank = (
-            _version_key(row.get("dataset_version")),
-            str(row.get("manifest_sha256") or ""),
-        )
-        current = ready_assets.get(key)
-        if current is None or rank > current[0]:
-            ready_assets[key] = (rank, row)
-    ready_assets = {key: value[1] for key, value in ready_assets.items()}
+        ready_rows.setdefault(str(row.get("dataset_key")), []).append(row)
     known_assets = sorted(
         {str(row.get("dataset_key")) for row in asset_rows if row.get("dataset_key")}
     )
     datasets: list[dict] = []
-    for key in dataset_keys or []:
-        row = ready_assets.get(str(key))
-        if row is None:
-            blockers.append(
-                _blocker(
-                    "dataset_asset_not_prepared",
-                    f"节点尚未准备数据集 {key}，请先在部署页完成准备",
-                    dataset_key=key,
-                    available=known_assets,
+    requested_versions = {str(key): str(value) for key, value in (asset_versions or {}).items()}
+    requested_metadata = {
+        str(key): value for key, value in (asset_version_metadata or {}).items()
+    }
+    requested_hashes = {
+        str(key): str(value) for key, value in (asset_manifest_sha256s or {}).items()
+    }
+    requested_keys = list(dataset_keys or [])
+    for key in requested_versions:
+        if key not in requested_keys:
+            requested_keys.append(key)
+    for raw_key in requested_keys:
+        key = str(raw_key)
+        rows = ready_rows.get(key, [])
+        expected_version = requested_versions.get(key)
+        expected_sha = requested_hashes.get(key)
+        if expected_version is not None or expected_sha is not None:
+            matched = [
+                row
+                for row in rows
+                if (
+                    expected_version is None
+                    or dataset_version_matches(
+                        expected_version,
+                        requested_metadata.get(key),
+                        row.get("dataset_version"),
+                    )
                 )
+                and (
+                    expected_sha is None
+                    or str(row.get("manifest_sha256")) == expected_sha
+                )
+            ]
+            if not matched:
+                blockers.append(
+                    _blocker(
+                        "dataset_asset_not_prepared",
+                        f"节点尚未准备数据集 {key}"
+                        + (
+                            f" 的指定版本 {expected_version}"
+                            if expected_version is not None
+                            else ""
+                        ),
+                        dataset_key=key,
+                        requested_version=expected_version,
+                        requested_manifest_sha256=expected_sha,
+                        available=known_assets,
+                    )
+                )
+                continue
+            row = max(
+                matched,
+                key=lambda item: (
+                    _version_key(item.get("dataset_version")),
+                    str(item.get("manifest_sha256") or ""),
+                ),
             )
-            continue
+        else:
+            if not rows:
+                blockers.append(
+                    _blocker(
+                        "dataset_asset_not_prepared",
+                        f"节点尚未准备数据集 {key}，请先在部署页完成准备",
+                        dataset_key=key,
+                        available=known_assets,
+                    )
+                )
+                continue
+            row = max(
+                rows,
+                key=lambda item: (
+                    _version_key(item.get("dataset_version")),
+                    str(item.get("manifest_sha256") or ""),
+                ),
+            )
         datasets.append(_asset_view(row))
 
     return {
@@ -188,7 +285,11 @@ async def load_runtime_selection(
     scenario: str,
     dataset_keys: list[str] | None = None,
     runtime_version: str | None = None,
+    runtime_manifest_sha256: str | None = None,
     arch: str | None = None,
+    asset_versions: dict[str, str] | None = None,
+    asset_version_metadata: dict[str, dict] | None = None,
+    asset_manifest_sha256s: dict[str, str] | None = None,
 ) -> dict:
     """从数据库读取该节点的 Runtime 与数据集库存后解析。"""
     from sqlalchemy import select
@@ -240,12 +341,22 @@ async def load_runtime_selection(
         scenario=scenario,
         dataset_keys=dataset_keys,
         runtime_version=runtime_version,
+        runtime_manifest_sha256=runtime_manifest_sha256,
         arch=arch,
+        asset_versions=asset_versions,
+        asset_version_metadata=asset_version_metadata,
+        asset_manifest_sha256s=asset_manifest_sha256s,
     )
 
 
 async def preflight_selection(
-    session, resource_id, *, scenario: str, dataset: str
+    session,
+    resource_id,
+    *,
+    scenario: str,
+    dataset: str,
+    dataset_version: str | None = None,
+    dataset_version_metadata: dict | None = None,
 ) -> dict | None:
     """提交/预检用的最佳努力解析：库存不可用时返回 ``None``，保持旧模板路径可用。"""
     import uuid
@@ -266,6 +377,12 @@ async def preflight_selection(
             tool="ais_bench",
             scenario=scenario,
             dataset_keys=[dataset_key],
+            asset_versions=({dataset_key: dataset_version} if dataset_version else None),
+            asset_version_metadata=(
+                {dataset_key: dataset_version_metadata}
+                if dataset_version_metadata
+                else None
+            ),
         )
     except SQLAlchemyError:
         return None

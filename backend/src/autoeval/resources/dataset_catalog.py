@@ -142,22 +142,36 @@ async def _catalog_version(session, asset: Asset, entry: dict) -> AssetVersion:
             .order_by(AssetVersion.created_at.desc(), AssetVersion.id)
         )
     )
+    matched = None
     for row in rows:
         if version_name and row.version == version_name:
-            return row
-    for row in rows:
-        if version_name and len(version_name) >= 6 and version_name in row.version:
-            return row
-        if commit and commit in row.version:
-            return row
-    row = AssetVersion(
-        asset_id=asset.id,
-        version=version_name or "deployed",
-        metadata_json={},
-    )
-    session.add(row)
-    await session.flush()
-    return row
+            matched = row
+            break
+    if matched is None:
+        for row in rows:
+            if version_name and len(version_name) >= 6 and version_name in row.version:
+                matched = row
+                break
+            if commit and commit in row.version:
+                matched = row
+                break
+    if matched is None:
+        matched = AssetVersion(
+            asset_id=asset.id,
+            version=version_name or "deployed",
+            metadata_json={},
+        )
+        session.add(matched)
+        await session.flush()
+    if version_name:
+        metadata = dict(matched.metadata_json or {})
+        mapped = list(metadata.get("deployment_dataset_versions") or [])
+        if version_name not in mapped:
+            mapped.append(version_name)
+            metadata["deployment_dataset_versions"] = sorted(mapped)
+            matched.metadata_json = metadata
+            await session.flush()
+    return matched
 
 
 async def _ensure_manifest(

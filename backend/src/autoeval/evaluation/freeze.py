@@ -160,14 +160,29 @@ async def frozen_drift(session, task: dict, resource_id) -> list[dict]:
     if not scenario:
         return []
     try:
+        frozen_runtime = frozen.get("runtime") or {}
+        frozen_assets = frozen.get("assets") or []
+        dataset_keys = [str(item.get("dataset_key")) for item in frozen_assets]
+        asset_versions = {
+            str(item.get("dataset_key")): str(item.get("dataset_version"))
+            for item in frozen_assets
+            if item.get("dataset_key") is not None and item.get("dataset_version")
+        }
+        asset_hashes = {
+            str(item.get("dataset_key")): str(item.get("manifest_sha256"))
+            for item in frozen_assets
+            if item.get("dataset_key") is not None and item.get("manifest_sha256")
+        }
         current = await load_runtime_selection(
             session,
             parsed,
             tool="ais_bench",
             scenario=scenario,
-            dataset_keys=[
-                str(item.get("dataset_key")) for item in frozen.get("assets") or []
-            ],
+            dataset_keys=dataset_keys,
+            runtime_version=frozen_runtime.get("runtime_version"),
+            runtime_manifest_sha256=frozen_runtime.get("manifest_sha256"),
+            asset_versions=asset_versions or None,
+            asset_manifest_sha256s=asset_hashes or None,
         )
     except SQLAlchemyError:
         return []

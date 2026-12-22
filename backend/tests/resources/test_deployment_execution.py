@@ -669,6 +669,74 @@ def test_dataset_component_installs_archives_before_verifying():
     assert {"downloading", "transferring", "installing", "verifying"} <= set(stages)
 
 
+def test_dataset_component_restores_backup_when_staging_switch_fails():
+    """mv target→backup 成功后 mv staging→target 失败，旧目录必须还原到原路径。"""
+    import re
+
+    spec = dataset_spec(
+        archives=(
+            {
+                "binding": "tasks",
+                "object": "data.tar.zst",
+                "size": 32,
+                "sha256": FILE_SHA,
+            },
+        ),
+        asset_prefix="images/root/assets/x",
+        force=True,
+    )
+    source = FakeSource(b"archive-bytes-0123456789abcdef")
+
+    class SwitchFailNode(FakeNode):
+        def __init__(self):
+            super().__init__(
+                shas={f"{PRIMARY}/task.toml": FILE_SHA},
+                counts={PRIMARY: 113},
+                images={"registry/case:1": CASE_DIGEST},
+            )
+            self.sha = FILE_SHA
+            self.entries = {PRIMARY: "old-asset-content"}
+
+        def _norm(self, path):
+            return re.sub(r"\.autoeval-staging-[0-9a-f]+$", "", str(path))
+
+        def remote_sha256(self, path):
+            return super().remote_sha256(self._norm(path))
+
+        def count_entries(self, path):
+            return super().count_entries(self._norm(path))
+
+        def run(self, argv, *, timeout=300):
+            self.commands.append(list(argv))
+            if argv[:2] == ["test", "-e"]:
+                return 0 if argv[2] in self.entries else 1
+            if argv[:2] == ["rm", "-rf"]:
+                prefix = argv[2]
+                for path in list(self.entries):
+                    if path == prefix or path.startswith(prefix + "/"):
+                        self.entries.pop(path)
+                return ""
+            if argv[:1] == ["mv"]:
+                src, dst = argv[1], argv[2]
+                if src in self.entries:
+                    self.entries[dst] = self.entries.pop(src)
+                    return ""
+                if ".autoeval-staging-" in src:
+                    raise DeploymentStepError(
+                        "remote_command_failed", "模拟切换失败", {"argv": list(argv)}
+                    )
+            return ""
+
+    node = SwitchFailNode()
+    with pytest.raises(DeploymentStepError):
+        execute_dataset_component(spec, node=node, log=lambda *_: None, source=source)
+    # 旧目录回到原绑定路径且可读，备份与临时目录均已清理
+    assert node.entries == {PRIMARY: "old-asset-content"}
+    assert not any(".autoeval-backup-" in path for path in node.entries)
+    assert not any(".autoeval-staging-" in path for path in node.entries)
+    assert f"{PRIMARY}/{DATASET_MARKER}" not in node.writes
+
+
 def test_dataset_component_batches_case_image_checks():
     class BatchNode(FakeNode):
         def __init__(self, digests):
