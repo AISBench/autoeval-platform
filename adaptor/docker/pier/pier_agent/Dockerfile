@@ -20,7 +20,9 @@ ENV PYTHONUNBUFFERED=1 \
 COPY docker/pier/pier_agent/dsh-minimal.patch /tmp/dsh-minimal.patch
 COPY docker/pier/pier_agent/apply_patch.py /tmp/apply_patch.py
 COPY docker/pier/pier_agent/controller /opt/pier-controller
-# 构建期离线载荷：wheelhouse（Pier 依赖）与 harbor agent-deps 中已解析的 mini-swe 环境
+# 构建期离线载荷：wheelhouse（Pier 依赖）与 harbor agent-deps 中已解析的 mini-swe 环境。
+# 载荷目录不入库，仅保留 .gitkeep；由 prepare_payload.sh 准备并生成 SHA256SUMS。
+# 干净检出时目录为空，构建阶段回退为固定版本在线安装（需代理或 PIP_INDEX_URL）。
 COPY docker/pier/pier_agent/wheels /tmp/wheels
 COPY docker/pier/pier_agent/miniswe /opt/miniswe
 COPY pyproject.toml /opt/autoeval-adaptor/pyproject.toml
@@ -35,9 +37,13 @@ RUN set -eux; \
     docker --version; \
     docker compose version; \
     python3 -V; \
-    if [ -n "$(ls -A /tmp/wheels 2>/dev/null || true)" ]; then \
+    if find /tmp/wheels -mindepth 1 ! -name .gitkeep | grep -q .; then \
+        test -f /tmp/wheels/SHA256SUMS; \
+        (cd /tmp/wheels && sha256sum --quiet -c SHA256SUMS); \
+        ls /tmp/wheels/datacurve_pier-0.3.1-*.whl >/dev/null; \
         export PIP_ARGS="--no-index --find-links=/tmp/wheels"; \
     else \
+        echo "未提供 wheelhouse，回退在线安装 datacurve-pier==0.3.1"; \
         export PIP_ARGS="--retries 10 --timeout 180"; \
     fi; \
     python3 -m venv /opt/venvs/pier; \
@@ -62,25 +68,44 @@ RUN set -eux; \
             /tmp/dsh-minimal.patch "$site_packages" 2; \
     fi
 
-# mini-swe-agent 2.4.6：直接复用 harbor agent-deps 归档里已解析的 venv 与 Debian 12 的
-# CPython 3.11 运行时，运行期不需要 pip/uv，也不访问外网。
+# mini-swe-agent 2.4.6：优先直接复用 harbor agent-deps 归档里已解析的 venv 与 Debian 12 的
+# CPython 3.11 运行时；未提供离线载荷时按同一固定版本在线安装。
 # venv 必须放在 /opt 下并全局可读：平台按节点用户（非 root）启动作业容器。
 RUN set -eux; \
-    test -x /opt/miniswe/venv/bin/python3.11; \
-    install -d /usr/lib/x86_64-linux-gnu /opt/venvs; \
-    cp -a /opt/miniswe/python3.11 /usr/bin/python3.11; \
-    cp -a /opt/miniswe/python3.11-lib /usr/lib/python3.11; \
-    cp -a /opt/miniswe/libpython3.11.so.1.0 /usr/lib/x86_64-linux-gnu/; \
-    cp -a /opt/miniswe/venv "${MINI_VENV}"; \
-    ln -sf /usr/bin/python3.11 "${MINI_VENV}/bin/python"; \
-    ln -sf python "${MINI_VENV}/bin/python3"; \
-    ln -sf python "${MINI_VENV}/bin/python3.11"; \
-    sed -i "s#^home = .*#home = /usr/bin#" "${MINI_VENV}/pyvenv.cfg"; \
-    find "${MINI_VENV}/bin" -maxdepth 1 -type f \
-        -exec sed -i "1s#^\#![^[:space:]]*#\#!${MINI_VENV}/bin/python#" {} + ; \
-    "${MINI_VENV}/bin/python" -c \
-        "import importlib.metadata as m, minisweagent; print('mini-swe-agent', m.version('mini-swe-agent'))"; \
-    chmod -R a+rX "${MINI_VENV}" /usr/lib/python3.11 /usr/bin/python3.11 /usr/lib/x86_64-linux-gnu/libpython3.11.so.1.0; \
+    export http_proxy="${HTTP_PROXY:-}" https_proxy="${HTTPS_PROXY:-}" \
+           HTTP_PROXY="${HTTP_PROXY:-}" HTTPS_PROXY="${HTTPS_PROXY:-}" \
+           no_proxy="${NO_PROXY}" NO_PROXY="${NO_PROXY}"; \
+    if [ -f /opt/miniswe/venv/bin/python3.11 ]; then \
+        test -f /opt/miniswe/SHA256SUMS; \
+        (cd /opt/miniswe && sha256sum --quiet -c SHA256SUMS); \
+        test -x /opt/miniswe/venv/bin/python3.11; \
+        install -d /usr/lib/x86_64-linux-gnu /opt/venvs; \
+        cp -a /opt/miniswe/python3.11 /usr/bin/python3.11; \
+        cp -a /opt/miniswe/python3.11-lib /usr/lib/python3.11; \
+        cp -a /opt/miniswe/libpython3.11.so.1.0 /usr/lib/x86_64-linux-gnu/; \
+        cp -a /opt/miniswe/venv "${MINI_VENV}"; \
+        ln -sf /usr/bin/python3.11 "${MINI_VENV}/bin/python"; \
+        ln -sf python "${MINI_VENV}/bin/python3"; \
+        ln -sf python "${MINI_VENV}/bin/python3.11"; \
+        sed -i "s#^home = .*#home = /usr/bin#" "${MINI_VENV}/pyvenv.cfg"; \
+        find "${MINI_VENV}/bin" -maxdepth 1 -type f \
+            -exec sed -i "1s#^\#![^[:space:]]*#\#!${MINI_VENV}/bin/python#" {} + ; \
+        "${MINI_VENV}/bin/python" -c \
+            "import importlib.metadata as m, minisweagent; print('mini-swe-agent', m.version('mini-swe-agent'))"; \
+        chmod -R a+rX "${MINI_VENV}" /usr/lib/python3.11 /usr/bin/python3.11 /usr/lib/x86_64-linux-gnu/libpython3.11.so.1.0; \
+    else \
+        if find /opt/miniswe -mindepth 1 ! -name .gitkeep | grep -q .; then \
+            echo "miniswe 载荷不完整：缺少 venv/bin/python3.11，请重新运行 prepare_payload.sh" >&2; \
+            exit 1; \
+        fi; \
+        echo "未提供 miniswe 载荷，回退在线安装 mini-swe-agent==2.4.6"; \
+        install -d /opt/venvs; \
+        python3 -m venv "${MINI_VENV}"; \
+        "${MINI_VENV}/bin/pip" install --no-cache-dir --retries 10 --timeout 180 \
+            ${PIP_INDEX_URL:+-i "${PIP_INDEX_URL}"} \
+            'mini-swe-agent==2.4.6' 'litellm==1.96.2'; \
+        chmod -R a+rX "${MINI_VENV}"; \
+    fi; \
     rm -rf /opt/miniswe /tmp/wheels
 
 # 源码以 PYTHONPATH 挂载时也需要分发元数据：规划预检据此判定适配器可用
@@ -96,16 +121,7 @@ RUN set -eux; \
 
 # 自检与离线断言：依赖齐全、patch 生效、镜像内不留代理与私有源
 RUN set -eux; \
-    /opt/venvs/pier/bin/python -c \
-        "import importlib.metadata as m; print('datacurve-pier', m.version('datacurve-pier'))"; \
-    /opt/venvs/pier/bin/python -c \
-        "from pier.environments.docker.parallelism import parallelism_env; print('parallelism clamp ok')"; \
-    /opt/venvs/pier/bin/python -c \
-        "from pier.agents.installed.dsh_minimal import DshMinimal; print('dsh-minimal ok')"; \
-    "${MINI_VENV}/bin/python" -c \
-        "import importlib.metadata as m, minisweagent; print('mini-swe-agent', m.version('mini-swe-agent'))"; \
-    python3 -c \
-        "import os, sys; paths = ['${MINI_VENV}', '${MINI_VENV}/bin', '${MINI_VENV}/bin/python', '${MINI_VENV}/pyvenv.cfg', '/usr/bin/python3.11', '/usr/lib/python3.11']; bad = [p for p in paths if not (os.stat(p).st_mode & 0o004) or (os.path.isdir(p) and not (os.stat(p).st_mode & 0o001))]; sys.exit('non-world-readable: ' + ', '.join(bad) if bad else 0)"; \
+    python3 /opt/pier-controller/pier_smoke.py; \
     python3 -m autoeval_adaptor --help >/dev/null; \
     rm -f /tmp/dsh-minimal.patch /tmp/apply_patch.py; \
     test -z "$(env | grep -iE '^(http|https|all)_proxy=' || true)"

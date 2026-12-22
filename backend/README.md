@@ -17,6 +17,7 @@ FastAPI 提供接口，Temporal 执行工作流与活动，PostgreSQL 保存业�
 | `AE_S3_ENDPOINT` / `AE_S3_BUCKET` | 持久化证据端点与桶 |
 | `AE_S3_ACCESS_KEY` / `AE_S3_SECRET_KEY` | 对象存储凭据 |
 | `AE_PLANNING_CONTAINER_CONFIG` | 客户 SSH 执行资源到固定容器、镜像及可选共享 runtime_root 的保护映射 |
+| `AE_PLANNING_DNS_SERVERS` / `AE_PLANNING_ADD_HOSTS` | 可选，显式覆盖作业容器 DNS 与静态 hosts（逗号分隔；默认沿用节点 Docker DNS） |
 | `AE_LANGFUSE_*` | 内部导入地址、浏览器地址、项目与后端项目密钥 |
 
 配置示例中的 S3 9000 端口不代表持久化保证。真实证据使用[恢复指南](../docs/operations/development-recovery.md)中的持久化配置；Moto 仅用于协议测试，不保存正式历史产物。

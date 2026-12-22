@@ -6,6 +6,7 @@ import base64
 import errno
 import hashlib
 import importlib.metadata
+import ipaddress
 import json
 import re
 import shlex
@@ -689,6 +690,56 @@ class RecordedContainerMissing(ValueError):
     """Docker confirmed the recorded execution container no longer exists."""
 
 
+def _validated_dns_servers(values) -> list[str]:
+    servers: list[str] = []
+    for value in values or []:
+        text = str(value).strip()
+        try:
+            ipaddress.ip_address(text)
+        except ValueError as exc:
+            raise ValueError(f"Invalid DNS server: {text!r}") from exc
+        servers.append(text)
+    return servers
+
+
+def _validated_add_hosts(values) -> list[str]:
+    mappings: list[str] = []
+    for value in values or []:
+        text = str(value).strip()
+        host, separator, address = text.partition(":")
+        if (
+            not separator
+            or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?", host)
+        ):
+            raise ValueError(f"Invalid add-host mapping: {text!r}")
+        try:
+            ipaddress.ip_address(address)
+        except ValueError as exc:
+            raise ValueError(f"Invalid add-host address: {text!r}") from exc
+        mappings.append(f"{host}:{address}")
+    return mappings
+
+
+def container_network_args(template: dict) -> list[str]:
+    """仅当模板或显式配置声明时注入 DNS 与 hosts；默认沿用节点 Docker DNS。"""
+    args: list[str] = []
+    for server in _validated_dns_servers(template.get("dns_servers")):
+        args += ["--dns", server]
+    for mapping in _validated_add_hosts(template.get("add_hosts")):
+        args += ["--add-host", mapping]
+    return args
+
+
+def template_with_network_defaults(template: dict, settings) -> dict:
+    """模板显式字段优先；未声明时才使用 AE_PLANNING_DNS_SERVERS/ADD_HOSTS。"""
+    merged = dict(template)
+    if "dns_servers" not in merged and getattr(settings, "planning_dns_servers", None):
+        merged["dns_servers"] = list(settings.planning_dns_servers)
+    if "add_hosts" not in merged and getattr(settings, "planning_add_hosts", None):
+        merged["add_hosts"] = list(settings.planning_add_hosts)
+    return merged
+
+
 class IsolatedPlanningContainer(PlanningRemoteContainer):
     """An execution container whose Docker identity is scoped to one subtask."""
 
@@ -795,9 +846,7 @@ else:
                     "docker", "create", "--name", self.name,
                     "--label", "autoeval.dataset_execution=" + self.owner,
                     "--workdir", "/tmp",
-                    # 节点默认 DNS 可能不可达，使用稳定公共 DNS 与模型 API 静态解析
-                    "--dns", "223.5.5.5", "--dns", "114.114.114.114",
-                    "--add-host", "api.deepseek.com:36.150.72.122",
+                    *container_network_args(self.template),
                 ]
                 readonly_mounts = [
                     readonly_mount_paths(mount) for mount in self.template.get("readonly_mounts", [])
@@ -1309,6 +1358,13 @@ def execution_template(settings, resource_id, task):
             if key in {"AE_VALIDATED_DATASETS", "AE_HARBOR_NETWORK_CAPACITY"}
         },
     }
+    for key in ("dns_servers", "add_hosts"):
+        values = entry.get(key)
+        if values is None:
+            continue
+        if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
+            raise ValueError(f"Invalid execution template {key}")
+        template[key] = list(values)
     if host_socket:
         template.update(host_docker_helper=entry["host_docker_helper"], shared_trial_workdir=True)
         template["environment"].update(USER="autoeval", LOGNAME="autoeval", BFCL_PROJECT_ROOT="/tmp/autoeval-bfcl")
@@ -1427,6 +1483,8 @@ async def isolated_transport(session, settings, resource_id, owner, template, *,
     row = await session.get(SSHResourceBinding, resource_id)
     if row is None:
         raise ValueError("SSH binding missing")
-    adapter = IsolatedPlanningContainer(connection_for(row, settings), owner, template)
+    adapter = IsolatedPlanningContainer(
+        connection_for(row, settings), owner, template_with_network_defaults(template, settings)
+    )
     adapter.expected_container_id = container_id
     return adapter

@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     aiclusterhub_token: SecretStr = SecretStr("")
     # 逗号分隔的纯文本列表（NoDecode 跳过 pydantic-settings 的 JSON 解码）
     oauth_enabled_providers: Annotated[list[str], NoDecode] = ["github", "gitcode"]
+    # 显式覆盖作业容器 DNS 与静态解析；默认留空沿用节点 Docker DNS
+    planning_dns_servers: Annotated[list[str], NoDecode] = []
+    planning_add_hosts: Annotated[list[str], NoDecode] = []
     # 首管理员引导白名单：provider:provider_uid（稳定标识，而非可变登录名）
     admin_accounts: Annotated[list[str], NoDecode] = []
     # 首超级管理员引导白名单：provider:provider_uid；仅账号创建时生效
@@ -77,7 +80,12 @@ class Settings(BaseSettings):
     docker_executable: str = "docker"
 
     @field_validator(
-        "oauth_enabled_providers", "admin_accounts", "superadmin_accounts", mode="before"
+        "oauth_enabled_providers",
+        "admin_accounts",
+        "superadmin_accounts",
+        "planning_dns_servers",
+        "planning_add_hosts",
+        mode="before",
     )
     @classmethod
     def split_csv_list(cls, value):

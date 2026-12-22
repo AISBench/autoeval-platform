@@ -123,6 +123,8 @@ AutomationBench 官方 Agent 使用带请求限制的 DeepSeek 验收镜像时�
 }
 ```
 
+作业容器默认沿用节点 Docker DNS，不再无条件注入公共 DNS 或 `api.deepseek.com` 静态解析。节点确实需要显式 DNS 或 hosts 时，在执行模板条目中增加 `dns_servers`（IP 列表）与 `add_hosts`（`host:ip` 列表），或在 API/Worker 上显式设置 `AE_PLANNING_DNS_SERVERS` 与 `AE_PLANNING_ADD_HOSTS`（逗号分隔）；模板字段优先于环境变量，非法地址在创建容器前拒绝。
+
 1. 在 `backend/` 运行 `uv run python scripts/review_ssh_nodes.py` 生成只读核对清单。逐项核对地址、端口、账号、指纹、认证方式、工作目录、执行模板和已绑定快照。确认登录权限与数据访问等价后，将旧 UUID 填入主节点的 `legacy_ids`。同址不同账号分开登记。旧记录保留在数据库中，`display_name` 可以独立修改。
 2. 运维按数据集填写挂载。一个数据集可以登记多个只读目录；容器目标路径须与编译配置对应。用户在资源池展开节点可以查看路径及最近一次对应镜像和挂载的成功预检时间。源目录调整后，在控制台重新预检。当前执行资格仍按任务、配置、清单和有效期核验。
 3. 新版页面请求 `GET /api/autoeval/v1/ssh-resources?nodes=true` 获取节点视图。旧列表和旧快照仍使用原始资源 ID。节点登记使用 `POST /api/autoeval/v1/ssh-resources?node=true`，同一登录环境重复登记返回 409。业务提交仍携带 `resource_ids`，预检、派发与恢复沿用已冻结的节点 UUID。

@@ -21,6 +21,8 @@ sdist/
 var/
 wheels/
 share/python-wheels/
+# Pier 镜像的 wheelhouse 只保留占位文件，具体忽略规则见仓库根 .gitignore
+!docker/pier/pier_agent/wheels/
 *.egg-info/
 .installed.cfg
 *.egg

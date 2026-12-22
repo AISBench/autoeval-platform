@@ -242,8 +242,9 @@ def _build_command(
         "docker",
         "--agent-import-path",
         AGENT_IMPORT_PATH,
+        # worker 要求 openai/ 前缀；含斜杠的网关模型名（如 Qwen/Qwen3-32B）也要补前缀
         "--model",
-        model if "/" in model else f"openai/{model}",
+        model if model.startswith("openai/") else f"openai/{model}",
         "--jobs-dir",
         str(jobs_dir),
         "--job-name",

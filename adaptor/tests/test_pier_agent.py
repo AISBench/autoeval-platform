@@ -59,6 +59,19 @@ def test_prepare_builds_pier_run_command(tmp_path):
     assert prepared.cwd == "/opt/pier-controller"
 
 
+def test_model_with_slash_keeps_openai_prefix(tmp_path):
+    _tasks(tmp_path)
+    prepared = get_adapter("pier", "pier_agent").prepare(
+        _params(tmp_path, model_names=["Qwen/Qwen3-32B"])
+    )
+    assert _value(prepared.command, "--model") == "openai/Qwen/Qwen3-32B"
+
+    prefixed = get_adapter("pier", "pier_agent").prepare(
+        _params(tmp_path, model_names=["openai/Qwen/Qwen3-32B"])
+    )
+    assert _value(prefixed.command, "--model") == "openai/Qwen/Qwen3-32B"
+
+
 def test_single_task_name_narrows_task_path(tmp_path):
     _tasks(tmp_path)
     prepared = get_adapter("pier", "pier_agent").prepare(
