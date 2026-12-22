@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 import re
@@ -39,14 +40,6 @@ _ARCH_ALIASES = {
     "aarch64": "aarch64",
     "arm64": "aarch64",
 }
-
-_GITHUB_TREE_RE = re.compile(
-    r"^https?://github\.com/(?P<owner>[^/]+)/(?P<repo>[^/]+?)(?:\.git)?"
-    r"/tree/(?P<ref>[^/]+)(?:/.*)?$"
-)
-_GITHUB_REPO_RE = re.compile(
-    r"^https?://github\.com/(?P<owner>[^/]+)/(?P<repo>[^/]+?)(?:\.git)?/?$"
-)
 
 _ENVIRONMENT_META = {
     ("ais_bench", "llm_accuracy"): {
@@ -85,9 +78,6 @@ class EnvSpec:
     isolation: str
     python: str
     benchmark_version: str
-    benchmark_repo: str | None = None
-    benchmark_ref: str | None = None
-    source_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -227,73 +217,28 @@ def verify_isolation(spec: EnvSpec) -> None:
         )
 
 
-def _slug(value: str, limit: int = 40) -> str:
-    text = re.sub(r"[^0-9A-Za-z_.-]+", "-", value or "").strip("-._")
-    return (text or "ref")[:limit]
-
-
-def _repo_owner(repo: str) -> str:
-    match = re.search(r"github\.com[/:]([^/]+)/", repo)
-    return match.group(1) if match else "fork"
-
-
-def normalize_benchmark_source(
-    repo: str | None, ref: str | None
-) -> tuple[str | None, str | None]:
-    """把 GitHub tree URL 或仓库 URL + 分支名统一成 (repo_url, ref)。"""
-    if not repo:
-        if ref:
-            raise ConfigError("params.benchmark_ref 需要与 benchmark_repo 一起使用")
-        return None, None
-
-    repo = repo.strip()
-    ref = (ref or "").strip() or None
-
-    tree_match = _GITHUB_TREE_RE.match(repo)
-    if tree_match:
-        owner = tree_match.group("owner")
-        name = tree_match.group("repo")
-        repo = f"https://github.com/{owner}/{name}.git"
-        ref = ref or tree_match.group("ref")
-    else:
-        repo_match = _GITHUB_REPO_RE.match(repo)
-        if repo_match:
-            repo = (
-                f"https://github.com/{repo_match.group('owner')}"
-                f"/{repo_match.group('repo')}.git"
-            )
-
-    if not ref:
-        raise ConfigError(
-            "自定义 benchmark 仓库需要指定分支或 tag："
-            "使用 https://github.com/<owner>/<repo>/tree/<ref> 形式，"
-            "或同时传 benchmark_ref"
-        )
-    return repo, ref
-
-
 def resolve_spec(tool: str, subcommand: str, docker: DockerOptions) -> EnvSpec:
     meta = _ENVIRONMENT_META.get((tool, subcommand))
     if meta is None:
         raise ConfigError(f"{tool}/{subcommand} 未定义内置 Docker 环境")
 
+    if docker.benchmark_repo or docker.benchmark_ref:
+        raise ConfigError(
+            "自定义 benchmark 源码（benchmark_repo/benchmark_ref）尚未支持："
+            "Adaptor 镜像只叠加在官方 benchmark 发布底座上，无法安装并核验所选源码分支；"
+            "请改用 benchmark_version 选择已发布版本，或通过 docker_image/base_image 使用自建镜像"
+        )
+
     version = docker.benchmark_version or meta["default_version"]
     if not re.fullmatch(r"[0-9A-Za-z._-]+", version):
         raise ConfigError(f"params.benchmark_version 含非法字符: {version!r}")
 
-    repo, ref = normalize_benchmark_source(docker.benchmark_repo, docker.benchmark_ref)
-    source_label = None
-    if repo:
-        source_label = f"{_slug(_repo_owner(repo), 15)}-{_slug(ref, 30)}"
-
     arch = normalize_arch()
     base_tag = f"{version}-{meta['os_tag']}-{arch}"
-    image_tag = f"{base_tag}-{source_label}" if source_label else base_tag
     base_image = docker.base_image or f"{meta['base_repo']}:{base_tag}"
-    image = docker.image or f"autoeval/ais_bench-{subcommand}:{image_tag}"
+    image = docker.image or f"autoeval/ais_bench-{subcommand}:{base_tag}"
     container_name = docker.container_name or (
         f"autoeval-{tool}-{subcommand}".replace("_", "-")
-        + (f"-{source_label.lower()}" if source_label else "")
     )
     isolation = docker.env_isolation or meta["isolation"]
     if isolation not in ISOLATION_KINDS:
@@ -311,9 +256,6 @@ def resolve_spec(tool: str, subcommand: str, docker: DockerOptions) -> EnvSpec:
         isolation=isolation,
         python=meta["python"],
         benchmark_version=version,
-        benchmark_repo=repo,
-        benchmark_ref=ref,
-        source_label=source_label,
     )
 
 
@@ -441,28 +383,6 @@ def image_exists(image: str) -> bool:
     return completed.returncode == 0
 
 
-def _resolve_benchmark_rev(repo: str, ref: str) -> str:
-    """取分支/tag 最新 commit 作为构建缓存键，保证每次都安装最新代码。"""
-    git = shutil.which("git")
-    if git:
-        try:
-            completed = subprocess.run(
-                [git, "ls-remote", repo, ref],
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-        except (OSError, subprocess.SubprocessError):
-            completed = None
-        if completed is not None and completed.returncode == 0:
-            for line in (completed.stdout or "").splitlines():
-                parts = line.split()
-                if parts:
-                    return parts[0]
-    # 无法解析远端时用时间戳，强制刷新该层缓存
-    return str(time.time_ns())
-
-
 def build_image(spec: EnvSpec, *, force: bool = False) -> None:
     if not spec.dockerfile.is_file():
         raise ExecutionError(f"缺少 Dockerfile: {spec.dockerfile}")
@@ -474,18 +394,6 @@ def build_image(spec: EnvSpec, *, force: bool = False) -> None:
         f"BASE_IMAGE={spec.base_image}",
         "--build-arg",
         f"BENCHMARK_VERSION={spec.benchmark_version}",
-    ]
-    if spec.benchmark_repo:
-        rev = _resolve_benchmark_rev(spec.benchmark_repo, spec.benchmark_ref)
-        command += [
-            "--build-arg",
-            f"BENCHMARK_REPO={spec.benchmark_repo}",
-            "--build-arg",
-            f"BENCHMARK_REF={spec.benchmark_ref}",
-            "--build-arg",
-            f"BENCHMARK_REV={rev}",
-        ]
-    command += [
         "-f",
         str(spec.dockerfile),
         "-t",
@@ -494,13 +402,7 @@ def build_image(spec: EnvSpec, *, force: bool = False) -> None:
     ]
     print(f"[env] 构建镜像: {spec.image}", file=sys.stdout)
     print(f"[env] 基镜像: {spec.base_image}", file=sys.stdout)
-    if spec.benchmark_repo:
-        print(
-            f"[env] benchmark 源码: {spec.benchmark_repo}@{spec.benchmark_ref}",
-            file=sys.stdout,
-        )
-    else:
-        print(f"[env] benchmark 版本: {spec.benchmark_version}", file=sys.stdout)
+    print(f"[env] benchmark 版本: {spec.benchmark_version}", file=sys.stdout)
     print(f"[env] 命令: {' '.join(command)}", file=sys.stdout)
     completed = subprocess.run(command)
     if completed.returncode != 0:
@@ -529,6 +431,82 @@ def container_isolation(name: str) -> str | None:
         return None
     value = (completed.stdout or "").strip()
     return value or None
+
+
+def image_id(reference: str) -> str | None:
+    completed = _run(
+        ["docker", "image", "inspect", "--format", "{{.Id}}", reference],
+        check=False,
+    )
+    if completed.returncode != 0:
+        return None
+    value = (completed.stdout or "").strip()
+    return value or None
+
+
+def container_inspect(name: str) -> dict | None:
+    completed = _run(
+        ["docker", "inspect", "--format", "{{json .}}", name], check=False
+    )
+    if completed.returncode != 0:
+        return None
+    try:
+        data = json.loads((completed.stdout or "").strip())
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _expected_bind_mounts(
+    spec: EnvSpec, params: dict, docker: DockerOptions
+) -> list[Mount]:
+    mounts = list(_collect_mounts(spec, params, docker))
+    if spec.isolation == "socket":
+        mounts.append(Mount(DOCKER_SOCK, DOCKER_SOCK))
+    elif spec.isolation == "dind":
+        mounts.append(Mount("/sys/fs/cgroup", "/sys/fs/cgroup"))
+    return mounts
+
+
+def _verify_reusable_container(
+    spec: EnvSpec, params: dict, docker: DockerOptions, name: str
+) -> None:
+    """复用前核对容器实际镜像与挂载，避免版本或路径切换后静默读旧数据。"""
+    info = container_inspect(name)
+    if info is None:
+        raise ExecutionError(
+            f"无法读取运行中容器 {name} 的镜像与挂载，拒绝复用；请先执行 --stop-env"
+        )
+    expected_image = image_id(spec.image)
+    actual_image = str(info.get("Image") or "")
+    if expected_image is None or actual_image != expected_image:
+        raise ExecutionError(
+            f"容器 {name} 实际镜像 {actual_image or 'unknown'} 与请求镜像 {spec.image}"
+            f"（{expected_image or '本地缺失'}）不一致，拒绝复用；请先执行 --stop-env"
+        )
+    actual_mounts = {
+        str(item.get("Destination")): item
+        for item in info.get("Mounts") or []
+        if isinstance(item, dict)
+    }
+    for expected in _expected_bind_mounts(spec, params, docker):
+        actual = actual_mounts.get(expected.container)
+        if actual is None:
+            raise ExecutionError(
+                f"容器 {name} 缺少挂载 {expected.container}，拒绝复用；请先执行 --stop-env"
+            )
+        actual_source = os.path.normcase(
+            os.path.realpath(str(actual.get("Source") or ""))
+        )
+        expected_source = os.path.normcase(os.path.realpath(expected.host))
+        actual_readonly = not bool(actual.get("RW", True))
+        if actual_source != expected_source or actual_readonly != expected.readonly:
+            raise ExecutionError(
+                f"容器 {name} 挂载 {expected.container} 为 {actual_source}"
+                f"（{'ro' if actual_readonly else 'rw'}），与请求 {expected_source}"
+                f"（{'ro' if expected.readonly else 'rw'}）不一致，拒绝复用；"
+                "请先执行 --stop-env"
+            )
 
 
 def _run_container(spec: EnvSpec, params: dict, docker: DockerOptions) -> None:
@@ -642,6 +620,7 @@ def ensure_container(spec: EnvSpec, params: dict, docker: DockerOptions) -> None
                 f"容器 {spec.container_name} 当前隔离模式为 {actual or 'unknown'}，"
                 f"与请求的 {spec.isolation} 不一致；请先执行 --stop-env"
             )
+        _verify_reusable_container(spec, params, docker, spec.container_name)
         print(f"[env] 复用运行中的容器: {spec.container_name}", file=sys.stdout)
         if spec.isolation == "socket":
             _after_start(spec, docker)

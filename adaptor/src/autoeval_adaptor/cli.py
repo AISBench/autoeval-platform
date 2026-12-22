@@ -97,13 +97,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--benchmark-source",
         help=(
-            "使用个人仓/分支的 benchmark 源码构建镜像，"
-            "支持 https://github.com/<owner>/<repo>/tree/<ref> 或仓库 URL"
+            "已停用：自定义 benchmark 源码尚未支持，传入会被明确拒绝；"
+            "请改用 benchmark_version 或 docker_image/base_image"
         ),
     )
     parser.add_argument(
         "--benchmark-ref",
-        help="benchmark 仓库分支或 tag；使用完整 tree URL 时可省略",
+        help="已停用：自定义 benchmark 源码尚未支持，传入会被明确拒绝",
     )
     parser.add_argument("--work-dir", help="覆盖 params.work_dir")
     parser.add_argument("--ais-bench-root", help="覆盖 params.ais_bench_root")

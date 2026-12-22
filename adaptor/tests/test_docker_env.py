@@ -7,7 +7,6 @@ from autoeval_adaptor.docker_env import (
     Mount,
     container_run,
     normalize_arch,
-    normalize_benchmark_source,
     parse_mounts,
     resolve_spec,
     verify_isolation,
@@ -69,47 +68,21 @@ def test_resolve_spec_rejects_unknown_environment():
         resolve_spec("other", "x", DockerOptions())
 
 
-def test_normalize_benchmark_source_from_tree_url():
-    repo, ref = normalize_benchmark_source(
-        "https://github.com/SJTUyh/benchmark/tree/autoeval", None
-    )
-    assert repo == "https://github.com/SJTUyh/benchmark.git"
-    assert ref == "autoeval"
-
-
-def test_normalize_benchmark_source_repo_plus_ref():
-    repo, ref = normalize_benchmark_source(
-        "https://github.com/SJTUyh/benchmark", "feature/foo"
-    )
-    assert repo == "https://github.com/SJTUyh/benchmark.git"
-    assert ref == "feature/foo"
-
-
-def test_normalize_benchmark_source_requires_ref():
-    with pytest.raises(ConfigError, match="分支或 tag"):
-        normalize_benchmark_source("https://github.com/SJTUyh/benchmark.git", None)
-    with pytest.raises(ConfigError, match="benchmark_repo"):
-        normalize_benchmark_source(None, "autoeval")
-    assert normalize_benchmark_source(None, None) == (None, None)
-
-
-def test_resolve_spec_with_personal_branch():
-    spec = resolve_spec(
-        "ais_bench",
-        "llm_accuracy",
-        DockerOptions(
-            benchmark_repo="https://github.com/SJTUyh/benchmark/tree/autoeval"
-        ),
-    )
-    assert spec.benchmark_repo == "https://github.com/SJTUyh/benchmark.git"
-    assert spec.benchmark_ref == "autoeval"
-    assert spec.source_label == "SJTUyh-autoeval"
-    assert spec.image.endswith("-SJTUyh-autoeval")
-    assert spec.container_name == "autoeval-ais-bench-llm-accuracy-sjtuyh-autoeval"
-    # 基镜像仍使用官方 release tag，不追加个人分支后缀
-    assert spec.base_image.endswith(
-        "v3.1-20261207-master-openeuler24.03-py311-x86_64"
-    )
+def test_resolve_spec_rejects_unsupported_benchmark_source():
+    with pytest.raises(ConfigError, match="尚未支持"):
+        resolve_spec(
+            "ais_bench",
+            "llm_accuracy",
+            DockerOptions(
+                benchmark_repo="https://github.com/SJTUyh/benchmark/tree/autoeval"
+            ),
+        )
+    with pytest.raises(ConfigError, match="尚未支持"):
+        resolve_spec(
+            "ais_bench",
+            "harbor_agent",
+            DockerOptions(benchmark_ref="autoeval"),
+        )
 
 
 def test_parse_mounts_rejects_bad_format():
@@ -218,6 +191,21 @@ def test_container_run_collects_subcommand_mounts(tmp_path, monkeypatch):
     }
 
 
+def _running_container_info(spec, params, docker, *, image="sha256:expected"):
+    mounts = docker_env._expected_bind_mounts(spec, params, docker)
+    return {
+        "Image": image,
+        "Mounts": [
+            {
+                "Destination": mount.container,
+                "Source": mount.host,
+                "RW": not mount.readonly,
+            }
+            for mount in mounts
+        ],
+    }
+
+
 def test_ensure_container_reuses_running_container(tmp_path, monkeypatch):
     work_dir = tmp_path / "run"
     spec = resolve_spec("ais_bench", "llm_accuracy", DockerOptions())
@@ -227,6 +215,13 @@ def test_ensure_container_reuses_running_container(tmp_path, monkeypatch):
     monkeypatch.setattr(docker_env, "docker_available", lambda: True)
     monkeypatch.setattr(docker_env, "container_state", lambda name: "running")
     monkeypatch.setattr(docker_env, "container_isolation", lambda name: "none")
+    monkeypatch.setattr(docker_env, "_require_linux_host", lambda: None)
+    monkeypatch.setattr(docker_env, "image_id", lambda ref: "sha256:expected")
+    monkeypatch.setattr(
+        docker_env,
+        "container_inspect",
+        lambda name: _running_container_info(spec, params, docker),
+    )
     monkeypatch.setattr(docker_env, "_after_start", lambda spec, docker: None)
     monkeypatch.setattr(
         docker_env, "build_image", lambda *args, **kwargs: pytest.fail("不应构建镜像")
@@ -237,6 +232,81 @@ def test_ensure_container_reuses_running_container(tmp_path, monkeypatch):
 
     docker_env.ensure_container(spec, params, docker)
     assert work_dir.is_dir()
+
+
+def test_ensure_container_rejects_running_container_with_other_image(
+    tmp_path, monkeypatch
+):
+    work_dir = tmp_path / "run"
+    old_spec = resolve_spec(
+        "ais_bench", "llm_accuracy", DockerOptions(benchmark_version="v3.1-old")
+    )
+    new_spec = resolve_spec(
+        "ais_bench", "llm_accuracy", DockerOptions(benchmark_version="v3.1-new")
+    )
+    params = {"work_dir": str(work_dir)}
+    old_docker = DockerOptions(benchmark_version="v3.1-old")
+    monkeypatch.setattr(docker_env, "docker_available", lambda: True)
+    monkeypatch.setattr(docker_env, "container_state", lambda name: "running")
+    monkeypatch.setattr(docker_env, "container_isolation", lambda name: "none")
+    monkeypatch.setattr(docker_env, "_require_linux_host", lambda: None)
+    monkeypatch.setattr(
+        docker_env,
+        "image_id",
+        lambda ref: "sha256:old" if ref == old_spec.image else "sha256:new",
+    )
+    monkeypatch.setattr(
+        docker_env,
+        "container_inspect",
+        lambda name: _running_container_info(
+            old_spec, params, old_docker, image="sha256:old"
+        ),
+    )
+    monkeypatch.setattr(
+        docker_env, "build_image", lambda *args, **kwargs: pytest.fail("不应构建镜像")
+    )
+    monkeypatch.setattr(
+        docker_env, "_run_container", lambda *args, **kwargs: pytest.fail("不应启动容器")
+    )
+
+    with pytest.raises(ExecutionError, match="实际镜像"):
+        docker_env.ensure_container(
+            new_spec, params, DockerOptions(benchmark_version="v3.1-new")
+        )
+
+
+def test_ensure_container_rejects_running_container_with_other_datasets_dir(
+    tmp_path, monkeypatch
+):
+    work_dir = tmp_path / "run"
+    old_dir = tmp_path / "datasets-old"
+    new_dir = tmp_path / "datasets-new"
+    old_dir.mkdir()
+    new_dir.mkdir()
+    spec = resolve_spec("ais_bench", "llm_accuracy", DockerOptions())
+    params = {"work_dir": str(work_dir)}
+    old_docker = DockerOptions(datasets_dir=str(old_dir))
+    monkeypatch.setattr(docker_env, "docker_available", lambda: True)
+    monkeypatch.setattr(docker_env, "container_state", lambda name: "running")
+    monkeypatch.setattr(docker_env, "container_isolation", lambda name: "none")
+    monkeypatch.setattr(docker_env, "_require_linux_host", lambda: None)
+    monkeypatch.setattr(docker_env, "image_id", lambda ref: "sha256:expected")
+    monkeypatch.setattr(
+        docker_env,
+        "container_inspect",
+        lambda name: _running_container_info(spec, params, old_docker),
+    )
+    monkeypatch.setattr(
+        docker_env, "build_image", lambda *args, **kwargs: pytest.fail("不应构建镜像")
+    )
+    monkeypatch.setattr(
+        docker_env, "_run_container", lambda *args, **kwargs: pytest.fail("不应启动容器")
+    )
+
+    with pytest.raises(ExecutionError, match="挂载"):
+        docker_env.ensure_container(
+            spec, params, DockerOptions(datasets_dir=str(new_dir))
+        )
 
 
 def test_ensure_container_rejects_isolation_mismatch(tmp_path, monkeypatch):

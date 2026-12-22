@@ -346,7 +346,7 @@ def test_build_env_invokes_build(tmp_path, monkeypatch):
     assert calls[0][0].startswith("autoeval/ais_bench-llm_accuracy:")
 
 
-def test_build_env_with_personal_branch(tmp_path, monkeypatch):
+def test_build_env_rejects_personal_branch(tmp_path, monkeypatch, capsys):
     import autoeval_adaptor.cli as cli
 
     benchmark = make_fake_benchmark(tmp_path)
@@ -364,12 +364,10 @@ def test_build_env_with_personal_branch(tmp_path, monkeypatch):
                 "https://github.com/SJTUyh/benchmark/tree/autoeval",
             ]
         )
-        == 0
+        != 0
     )
-    spec = calls[0]
-    assert spec.benchmark_ref == "autoeval"
-    assert spec.benchmark_repo == "https://github.com/SJTUyh/benchmark.git"
-    assert spec.image.endswith("-SJTUyh-autoeval")
+    assert calls == []
+    assert "尚未支持" in capsys.readouterr().err
 
 
 def test_start_and_stop_env_dispatch(tmp_path, monkeypatch):
