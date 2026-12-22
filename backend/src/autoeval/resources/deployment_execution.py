@@ -1337,8 +1337,9 @@ def verify_release_entry_artifacts(
     if not str(public_key or "").strip():
         raise DeploymentStepError(
             "release_signature_unverified",
-            "未配置受信发布公钥，拒绝部署未验证发布",
-            {"manifest_sha256": expected_digest},
+            "未配置受信发布公钥（AE_RELEASE_PUBLIC_KEY），拒绝部署未验证发布；"
+            "请在 API 服务环境变量配置与发布签名对应的 Ed25519 公钥（64 位 hex 或 base64）",
+            {"manifest_sha256": expected_digest, "env": "AE_RELEASE_PUBLIC_KEY"},
         )
     ok, reason = verify_manifest_signature(manifest, signature, public_key)
     if not ok:

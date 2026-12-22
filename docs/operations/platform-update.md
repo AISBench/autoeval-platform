@@ -34,6 +34,7 @@ check 校验包、架构和提交，导入本地镜像，在新目录解包网�
 在执行 check 前完成以下准备。离线升级包必须携带本次源码的升级脚本。
 
 - 在受保护的 API 环境文件明确设置 `AE_AUTH_MODE`，检查旧 Compose 的 `environment` 是否覆盖了 `env_file`。生产环境使用 HTTPS，按[后端身份配置](../../backend/README.md#生产-oauth-与诊断接口)配置前端和回调地址。OAuth 站点选择 `oauth`，升级前验证提供方可访问且已完成管理员登录。AiClusterHub 子应用选择 `aiclusterhub` 并核对透传令牌与管理员原生登录。
+- 部署 Runtime 镜像的站点须在 API 环境文件设置 `AE_RELEASE_PUBLIC_KEY`，填写与发布签名密钥对应的受信 Ed25519 公钥（64 位 hex 或 base64，与 `autoeval-environment release publish --public-key` 一致）。缺少该变量时，页面发起镜像部署会在验签阶段失败并提示 `release_signature_unverified`；使用独立发布 OBS 时同时核对 `AE_RELEASE_S3_*`。
 - 隔离内网选择 `password`。已有超管时，先在原系统创建、提升并验证密码超管。仅在尚无任何超管的首次部署或旧系统升级时，在 check 和 apply 前设置 `export BOOTSTRAP_ADMIN=site-admin`，按现场需要替换用户名。apply 在数据库升级后、服务启动前通过交互终端收取密码，完成后执行 `unset BOOTSTRAP_ADMIN`。不得把密码写入脚本或环境变量。未指定初始化用户名时，密码模式会在停机前检查现有密码超管。详见[离线建号](../../backend/README.md#隔离内网的首位超级管理员)。
 - check 和 apply 都要求当前网关运行。脚本复制容器的 `/etc/nginx/conf.d/default.conf`，只迁移旧试用版 Basic 认证。自定义 Basic 规则会中止升级，先逐域名和路由核对。新网关只读挂载本次发布目录下的配置，修改原部署目录的 nginx.conf 不再生效。保留原配置、挂载目录和外层网关设置用于回滚，平台登录验证后再解除外层 Basic。
 
