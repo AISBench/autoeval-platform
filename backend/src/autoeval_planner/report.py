@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from .capabilities import suggested_override_field
 from .config import TaskSet
 from .optimize import Candidate, OptimizationResult
 from .resources import INFINITE, ResourceProvider, resource_caps
@@ -242,12 +243,9 @@ def _suggested_overrides(tasks: list[TaskModel], case_concurrency: dict[str, int
         value = case_concurrency.get(task.task_id)
         if value is None:
             continue
-        if task.task_type.endswith("harbor_agent"):
-            overrides[task.task_id] = {"n_concurrent_trials": value}
-        elif task.task_type.endswith("pier_agent"):
-            overrides[task.task_id] = {"n_concurrent": value}
-        else:
-            overrides[task.task_id] = {"batch_size": value}
+        overrides[task.task_id] = {
+            suggested_override_field(task.task_type): value
+        }
     return overrides
 
 

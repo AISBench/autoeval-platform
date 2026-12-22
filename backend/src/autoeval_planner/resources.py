@@ -15,6 +15,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
+from .capabilities import supported_capabilities
 from .config import ResourceSpec
 from .errors import ConfigError
 from .library.db import Library, ResourceProfile, ServerSnapshot
@@ -23,30 +24,15 @@ INFINITE = 1_000_000.0
 INFINITE_INT = 1_000_000
 
 TOOL_DEFAULTS: dict[tuple[str, str], ResourceProfile] = {
-    ("ais_bench", "llm_accuracy"): ResourceProfile(
-        cpu_base=1.0,
-        mem_mb_base=1024,
-        cpu_per_case=0.02,
-        mem_mb_per_case=16,
-        networks_per_case=0,
-        source="default",
-    ),
-    ("ais_bench", "harbor_agent"): ResourceProfile(
-        cpu_base=0.5,
-        mem_mb_base=256,
-        cpu_per_case=2.0,
-        mem_mb_per_case=8192,
-        networks_per_case=1,
-        source="default",
-    ),
-    ("pier", "pier_agent"): ResourceProfile(
-        cpu_base=0.5,
-        mem_mb_base=256,
-        cpu_per_case=2.0,
-        mem_mb_per_case=8192,
-        networks_per_case=1,
-        source="default",
-    ),
+    (capability.tool, capability.subcommand): ResourceProfile(
+        cpu_base=capability.resources.cpu_base,
+        mem_mb_base=capability.resources.mem_mb_base,
+        cpu_per_case=capability.resources.cpu_per_case,
+        mem_mb_per_case=capability.resources.mem_mb_per_case,
+        networks_per_case=capability.resources.networks_per_case,
+        source=capability.resources.source,
+    )
+    for capability in supported_capabilities()
 }
 
 

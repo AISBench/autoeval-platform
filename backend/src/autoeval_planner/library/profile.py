@@ -6,6 +6,7 @@ import math
 import random
 from dataclasses import dataclass, field
 
+from ..capabilities import is_agent_task_type
 from ..config import Estimate
 
 QUALITY_HISTORY = "history"
@@ -156,7 +157,7 @@ def profile_from_estimate(
 
 
 def heuristic_profile(dataset_key: str, task_type: str, seed: int) -> DatasetProfile:
-    if task_type.endswith(("harbor_agent", "pier_agent")):
+    if is_agent_task_type(task_type):
         estimate = Estimate(
             case_count=500,
             input_tokens_median=40000,

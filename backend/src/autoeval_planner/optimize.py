@@ -7,6 +7,7 @@ import random
 from dataclasses import dataclass, field
 from itertools import permutations, product
 
+from .capabilities import is_agent_task_type
 from .errors import ConfigError
 from .library.profile import DatasetProfile
 from .resources import ResourceProvider, dataset_cap, resource_caps
@@ -60,7 +61,7 @@ def optimize(
         1, min(capacity.max_case_concurrency, throughput.max_concurrency)
     )
     def is_agent(task) -> bool:
-        return task.task_type.endswith(("harbor_agent", "pier_agent"))
+        return is_agent_task_type(task.task_type)
 
     # accuracy：每个 case 就是一次在线请求，case 并发不能超过服务并发上限；
     # harbor / pier：case 并发是 trial 并发，允许高于服务并发（大量时间花在工具执行上）。

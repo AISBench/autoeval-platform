@@ -30,6 +30,9 @@ def test_runtime_files_include_planner_source_and_repetitions():
     assert "deps/autoeval_planner/__init__.py" in files
     assert "deps/autoeval_planner/probe.py" in files
     assert "deps/autoeval_planner/library/db.py" in files
+    assert "deps/autoeval_planner/capabilities.py" in files
+    assert "deps/autoeval_planner/adapters.py" in files
+    assert "deps/autoeval_planner/planning_input.py" in files
     assert "repetitions.py" in files
     assert "planner-package.json" not in files
     assert all(isinstance(value, bytes) for value in files.values())
@@ -38,6 +41,9 @@ def test_runtime_files_include_planner_source_and_repetitions():
     assert "from planning_contract import" in calculation
     assert "from repetitions import" in calculation
     assert "from autoeval.evaluation.repetitions import" not in calculation
+    contract = files["planning_contract.py"].decode()
+    assert "def validate_config(value):" in contract
+    assert "def digest(" in contract
     assert planner_package_files() == {
         key: value for key, value in files.items() if key.startswith("deps/autoeval_planner/")
     }

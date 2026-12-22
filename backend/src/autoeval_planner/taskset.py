@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import random
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .adapters import describe_task
+from .capabilities import capability_for, supported_capabilities, supported_task_pairs
 from .config import Estimate, TaskSet, TaskSpec
 from .errors import ConfigError, InsufficientDataError
 from .library.db import Library
@@ -22,12 +23,10 @@ from .library.profile import (
     reference_profile,
 )
 
-TEST_RANGE = re.compile(r"^\[\s*(\d+)\s*:\s*(\d+)\s*\]$")
 CONFIG_KEYS = ("tool", "subcommand", "params")
 SUPPORTED = {
-    ("ais_bench", "llm_accuracy"): "ais_bench/llm_accuracy",
-    ("ais_bench", "harbor_agent"): "ais_bench/harbor_agent",
-    ("pier", "pier_agent"): "pier/pier_agent",
+    (capability.tool, capability.subcommand): capability.task_type
+    for capability in supported_capabilities()
 }
 
 
@@ -73,19 +72,33 @@ def plan_tasks(taskset: TaskSet, library: Library) -> list[PlannedTask]:
         tool = config["tool"]
         subcommand = config["subcommand"]
         params = config["params"]
-        task_type = SUPPORTED.get((tool, subcommand))
-        if task_type is None:
+        capability = capability_for(tool, subcommand)
+        if capability is None:
             raise ConfigError(
                 f"task {spec.task_id}: 暂不支持 tool={tool!r} subcommand={subcommand!r}，"
-                f"当前支持: {', '.join(sorted(f'{t}/{s}' for t, s in SUPPORTED))}"
+                f"当前支持: {', '.join(sorted(f'{t}/{s}' for t, s in supported_task_pairs()))}"
             )
-
-        if subcommand == "llm_accuracy":
-            planned.extend(_plan_accuracy(spec, task_type, params, library))
-        elif subcommand == "pier_agent":
-            planned.append(_plan_pier(spec, task_type, params, library))
-        else:
-            planned.append(_plan_harbor(spec, task_type, params, library))
+        for intent in describe_task(
+            capability, spec.task_id, params, spec_case_count=spec.case_count
+        ):
+            planned.append(
+                PlannedTask(
+                    task_id=intent.task_id,
+                    group_id=intent.group_id,
+                    config_path=spec.config_path,
+                    task_type=capability.task_type,
+                    dataset_alias=intent.dataset_alias,
+                    dataset_key=library.lookup_alias(
+                        intent.dataset_alias, capability.task_type
+                    ),
+                    case_limit=intent.case_limit,
+                    attempts=intent.attempts,
+                    declared_case_concurrency=intent.declared_case_concurrency,
+                    estimate=spec.estimate,
+                    display_name=intent.display_name,
+                    case_count_override=intent.case_count_override,
+                )
+            )
     return planned
 
 
@@ -207,155 +220,3 @@ def _load_task_config(spec: TaskSpec, base_dir: Path) -> dict[str, Any]:
     if not isinstance(raw["tool"], str) or not isinstance(raw["subcommand"], str):
         raise ConfigError(f"{source} 的 tool / subcommand 必须是字符串")
     return raw
-
-
-# -- accuracy --------------------------------------------------------------
-
-
-def _plan_accuracy(
-    spec: TaskSpec,
-    task_type: str,
-    params: dict[str, Any],
-    library: Library,
-) -> list[PlannedTask]:
-    datasets = params.get("datasets")
-    if not isinstance(datasets, list) or not datasets or not all(
-        isinstance(item, str) and item for item in datasets
-    ):
-        raise ConfigError(f"task {spec.task_id}: params.datasets 必须是非空字符串数组")
-
-    case_limit = _case_limit(params, spec.task_id)
-    declared = _positive_int(params.get("batch_size"), f"task {spec.task_id} 的 params.batch_size")
-
-    tasks: list[PlannedTask] = []
-    multiple = len(datasets) > 1
-    for alias in datasets:
-        tasks.append(
-            PlannedTask(
-                task_id=f"{spec.task_id}:{alias}" if multiple else spec.task_id,
-                group_id=spec.task_id,
-                config_path=spec.config_path,
-                task_type=task_type,
-                dataset_alias=alias,
-                dataset_key=library.lookup_alias(alias, task_type),
-                case_limit=case_limit,
-                attempts=1,
-                declared_case_concurrency=declared,
-                estimate=spec.estimate,
-                display_name=alias,
-                case_count_override=spec.case_count,
-            )
-        )
-    return tasks
-
-
-def _case_limit(params: dict[str, Any], task_id: str) -> int | None:
-    num_prompts = _positive_int(params.get("num_prompts"), f"task {task_id} 的 params.num_prompts")
-    if num_prompts is not None:
-        return num_prompts
-
-    test_range = params.get("dataset_test_range")
-    if test_range is None:
-        return None
-    if not isinstance(test_range, str):
-        raise ConfigError(f"task {task_id}: params.dataset_test_range 必须是字符串")
-    match = TEST_RANGE.match(test_range.strip())
-    if match is None:
-        raise ConfigError(
-            f"task {task_id}: 无法解析 dataset_test_range={test_range!r}，期望形如 \"[0:100]\""
-        )
-    start, end = int(match.group(1)), int(match.group(2))
-    if end <= start:
-        raise ConfigError(f"task {task_id}: dataset_test_range 的结束位置必须大于起始位置")
-    return end - start
-
-
-# -- harbor ----------------------------------------------------------------
-
-
-def _plan_harbor(
-    spec: TaskSpec,
-    task_type: str,
-    params: dict[str, Any],
-    library: Library,
-) -> PlannedTask:
-    alias = params.get("dataset_abbr")
-    if not isinstance(alias, str) or not alias.strip():
-        path = params.get("path")
-        if isinstance(path, str) and path.strip():
-            alias = Path(path.rstrip("/\\")).name
-        else:
-            raise ConfigError(
-                f"task {spec.task_id}: harbor_agent 需要 params.dataset_abbr 或 params.path"
-            )
-    alias = alias.strip()
-
-    attempts = _positive_int(params.get("n_attempts"), f"task {spec.task_id} 的 params.n_attempts") or 1
-    case_limit = _positive_int(params.get("n_tasks"), f"task {spec.task_id} 的 params.n_tasks")
-    declared = _positive_int(
-        params.get("n_concurrent_trials"),
-        f"task {spec.task_id} 的 params.n_concurrent_trials",
-    )
-
-    return PlannedTask(
-        task_id=spec.task_id,
-        group_id=spec.task_id,
-        config_path=spec.config_path,
-        task_type=task_type,
-        dataset_alias=alias,
-        dataset_key=library.lookup_alias(alias, task_type),
-        case_limit=case_limit,
-        attempts=attempts,
-        declared_case_concurrency=declared,
-        estimate=spec.estimate,
-        display_name=alias,
-        case_count_override=spec.case_count,
-    )
-
-
-# -- pier ------------------------------------------------------------------
-
-
-def _plan_pier(
-    spec: TaskSpec,
-    task_type: str,
-    params: dict[str, Any],
-    library: Library,
-) -> PlannedTask:
-    alias = params.get("dataset_abbr")
-    if not isinstance(alias, str) or not alias.strip():
-        # Platform pier configs use an environment abbr/path and pass the dataset as task_id.
-        alias = spec.task_id
-    alias = alias.strip()
-
-    attempts = _positive_int(params.get("n_attempts"), f"task {spec.task_id} 的 params.n_attempts") or 1
-    case_limit = _positive_int(params.get("n_tasks"), f"task {spec.task_id} 的 params.n_tasks")
-    declared = _positive_int(
-        params.get("n_concurrent"),
-        f"task {spec.task_id} 的 params.n_concurrent",
-    )
-
-    return PlannedTask(
-        task_id=spec.task_id,
-        group_id=spec.task_id,
-        config_path=spec.config_path,
-        task_type=task_type,
-        dataset_alias=alias,
-        dataset_key=library.lookup_alias(alias, task_type),
-        case_limit=case_limit,
-        attempts=attempts,
-        declared_case_concurrency=declared,
-        estimate=spec.estimate,
-        display_name=alias,
-        case_count_override=spec.case_count,
-    )
-
-
-def _positive_int(value: Any, where: str) -> int | None:
-    if value is None:
-        return None
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise ConfigError(f"{where} 必须是整数")
-    if value <= 0:
-        raise ConfigError(f"{where} 必须大于 0")
-    return value
