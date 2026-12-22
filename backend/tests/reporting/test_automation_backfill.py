@@ -11,10 +11,11 @@ import pytest
 
 from autoeval.catalog.datasets import canonical_manifest, read_manifest
 from autoeval.reporting import process_backfill
-from autoeval.reporting.automation_backfill import enrich, tokenizer_for, trial_files
+from autoeval.reporting.automation_backfill import enrich, trial_files
 from autoeval.reporting.legacy_process import legacy_harbor
 from autoeval.reporting.process_backfill import Supplements
 from autoeval.reporting.process_metrics import project, trial
+from autoeval_runtime.automation_events import tokenizer_for
 
 DATASET = "AutomationBench"
 
@@ -333,3 +334,187 @@ def test_other_model_cannot_supply_split_estimates(sample):
     usage = trial(row, DATASET)["usage"]
     assert usage["total"] == 15 and usage["reasoning"] == 1
     assert all(usage[key] is None for key in ("think", "content", "other"))
+
+
+def on_disk(sample, root):
+    folder = root / "trial"
+    agent = folder / "agent"
+    agent.mkdir(parents=True)
+    native = sample.case["harbor_artifact"]["files"]["result.json"]
+    (folder / "result.json").write_text(native)
+    artifact = archive(sample, inline=True)
+    for entry in json.loads(sample.store.client[artifact.object_key])["files"]:
+        (agent / entry["path"].rsplit("/", 1)[-1]).write_bytes(entry["content"].encode())
+    return agent
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["none", "hash", "trial", "unsealed", "native", "partial", "flag", "model", "duplicate"],
+)
+def test_executor_enriches_before_preview_redaction(sample, tmp_path, monkeypatch, fault):
+    from autoeval_runtime import automation_events, planning_runtime
+
+    monkeypatch.setattr(automation_events, "configured_tokenizer", lambda: BINDING)
+    response = sample.events[1]["response"]
+    if fault == "partial":
+        response["usage"].pop("completion_tokens")
+        response["usage"]["prompt_tokens"] = 0
+    if fault == "unsealed":
+        sample.events.pop()
+    if fault == "model":
+        response["model"] = "other"
+    if fault == "flag":
+        response["message"]["is_truncated"] = True
+    folder = on_disk(sample, tmp_path)
+    case = dict(sample.case, trial_dir="trial", score=1)
+    if fault == "hash":
+        (folder / "events.jsonl").write_bytes(b"bad")
+    if fault == "duplicate":
+        (folder.parent / "completion.json").write_bytes(b"{}")
+    if fault == "trial":
+        case["trial_name"] = "wrong"
+    if fault == "native":
+        case["input_tokens"] = 777
+    result = {"subcommand": "harbor_agent", "cases": [case]}
+    planning_runtime.attach_harbor_evidence(tmp_path, result, 100000, include_trajectories=False)
+    assert case["score"] == 1
+    if fault == "trial":
+        assert not case.get("process")
+        return
+    t = trial(case, DATASET)
+    assert t["judging"] == 4
+    assert not any(s in json.dumps(case["process"]) for s in ("private", "hidden", "short reply"))
+    if fault in ("none", "flag"):
+        assert case["input_tokens"] == 10 and case["output_tokens"] == 5
+        assert t["usage"]["content"] == 2 and t["iterations"] == 1 and t["inference"] == 2
+        assert t["generated"] == (None if fault == "flag" else 1)
+        if fault == "none":
+            prior = deepcopy(case)
+            planning_runtime.attach_harbor_evidence(tmp_path, result, 100000)
+            assert case == prior
+            (artifact,) = planning_runtime.collect_terminal_harbor_trials(tmp_path, None)
+            assert artifact["process"] == case["process"]
+    elif fault == "partial":
+        assert (
+            case["input_tokens"] == 0
+            and case["output_tokens"] is None
+            and t["usage"]["total"] is None
+        )
+    else:
+        assert "events_sha256" not in case["process"]
+        assert case["input_tokens"] == (777 if fault == "native" else None)
+        assert case["output_tokens"] is None
+
+
+@pytest.mark.parametrize("redacted", [False, True])
+@pytest.mark.parametrize("prior", ["none", "verified", "conflict"])
+async def test_automatic_publication_without_backfill(sample, redacted, prior, monkeypatch):
+    from datetime import UTC, datetime
+    from unittest.mock import AsyncMock
+
+    from autoeval.reporting import automation_projection as ap
+
+    item = archive(sample, redacted=redacted)
+    item.created_at = datetime.now(UTC)
+    store = sample.store.client
+    store.close = lambda: None
+    monkeypatch.setattr(ap, "storage", lambda settings: store)
+    monkeypatch.setattr(ap, "configured_tokenizer", lambda: BINDING)
+    case = sample.case
+    if prior != "none":
+        case, _ = recover(sample, [archive(sample)], binding=None)
+        case["process"]["inference_seconds"] = 10
+        if prior == "conflict":
+            case["process"]["events_sha256"] = "0" * 64
+    session = NS(scalars=AsyncMock(return_value=[item]))
+    body = {"cases": [case], "subcommand": "harbor_agent"}
+    original = deepcopy(body)
+    task = {"dataset": DATASET, "samples": [{"sample_id": "case"}]}
+    group = await ap.project_for_report(
+        session,
+        sample.store.settings,
+        sample.report.run_id,
+        task,
+        {"accuracy": 100},
+        body,
+        [{"case_id": "case", "attempt": 1, "status": "failed"}],
+    )
+    assert body == original
+    row = group["process_cases"][0]
+    assert row["selected"]["total"] == 15 and row["cumulative"]["total"] is None
+    assert row["selected"]["content"] == (None if prior == "conflict" else 2)
+    attempt = row["selected"]["attempts"][0]
+    assert attempt["inference"] == (2 if prior == "none" else 10)
+    assert row["iterations"] == 1 and row["truncated"] is False
+    assert all(s not in json.dumps(group) for s in ("hidden", "short reply", "private"))
+
+
+def test_worker_bundle_includes_standalone_reader(tmp_path):
+    import subprocess
+    import sys
+
+    from autoeval.planning.planning_transport import runtime_files
+
+    files = runtime_files()
+    for name in ("automation_events.py", "process_counts.py"):
+        (tmp_path / name).write_bytes(files[name])
+    subprocess.run(
+        [sys.executable, "-c", "from automation_events import live_fields"],
+        cwd=tmp_path,
+        check=True,
+    )
+
+
+def test_official_observer_does_not_require_candidate_image():
+    from autoeval_runtime import planning_runtime as rt
+
+    config = {
+        "subcommand": "harbor_agent",
+        "params": {
+            "agent_import_path": "automationbench_adapter.agent:AutomationBenchOfficialAgent"
+        },
+    }
+    assert rt.observe_process(rt.ADAPTOR_REVISION, config)
+    assert not rt.observe_process(rt.ADAPTOR_REVISION, dict(config, params={}))
+    assert not rt.observe_process(rt.PIER_ADAPTOR, dict(config, subcommand="pier_agent"))
+    assert all(rt.observe_process(r, dict(config, params={})) for r in rt.PROCESS_ADAPTORS)
+
+
+async def test_no_job_archive_and_no_tokenizer_keep_real_zero(sample, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from autoeval.reporting import automation_projection as ap
+
+    monkeypatch.setattr(ap, "configured_tokenizer", lambda: None)
+    files = sample.case["harbor_artifact"]["files"]
+    native = json.loads(files["result.json"])
+    native["agent_result"]["n_output_tokens"] = 0
+    files["result.json"] = json.dumps(native)
+    result = await ap.project_for_report(
+        NS(scalars=AsyncMock(return_value=[])),
+        None,
+        sample.report.run_id,
+        {"dataset": DATASET, "samples": [{"sample_id": "case"}]},
+        {"accuracy": 100},
+        {"cases": [sample.case], "subcommand": "harbor_agent"},
+    )
+    usage = result["process_cases"][0]["selected"]
+    assert usage["input"] is None and usage["output"] == 0 and usage["total"] is None
+
+
+def test_runtime_without_tokenizer_still_observes_counts(sample, tmp_path, monkeypatch):
+    from autoeval_runtime import automation_events as ae
+    from autoeval_runtime.planning_runtime import attach_harbor_evidence
+
+    monkeypatch.setenv("AE_PROCESS_TOKENIZER_JSON", str(tmp_path / "missing.json"))
+    monkeypatch.setenv("AE_PROCESS_TOKENIZER_MODEL", "model")
+    monkeypatch.setenv("AE_PROCESS_TOKENIZER_VERSION", "sha256-" + "a" * 64)
+    assert ae.configured_tokenizer() is None
+    on_disk(sample, tmp_path)
+    case = dict(sample.case, trial_dir="trial")
+    attach_harbor_evidence(tmp_path, {"cases": [case]}, 100000)
+    t = trial(case, DATASET)
+    assert t["usage"]["total"] == 15 and t["usage"]["reasoning"] == 1
+    assert t["usage"]["content"] is None and t["generated"] == 1
+    assert t["inference"] == 2 and t["judging"] == 4

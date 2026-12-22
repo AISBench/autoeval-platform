@@ -25,6 +25,7 @@ from autoeval.evaluation.models import (
 from autoeval.evaluation.repetitions import record_key, repetition_fields, section_key
 from autoeval.evaluation.sample_progress import report_summary, with_terminal_progress
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
+from autoeval.reporting.automation_projection import project_for_report
 from autoeval.reporting.models import UnifiedCollection
 from autoeval.reporting.process_metrics import project
 from autoeval.reporting.result_identity import normalize_result_identities
@@ -553,6 +554,15 @@ async def publish_task_report(
                 "sha256": row.sha256,
                 "kind": "recovery" if recovered else "original",
             }
+        projection = {}
+        if ref and (not old or recovered):
+            projection = await project_for_report(session, settings, run_id, task, summary, body)
+        elif ref and old:
+            # Idempotent publication must not re-read late events or changed tokenizer assets.
+            prior_section = prior_sections[section_key(task)]
+            projection = {
+                k: prior_section[k] for k in ("process_metrics", "process_archives") if k in prior_section
+            }
         datasets.append(
             {
                 "dataset_key": task["dataset"],
@@ -561,7 +571,7 @@ async def publish_task_report(
                 "validity": summary["validity"],
                 "context": dataset_context(frozen, task),
                 "archive": ref,
-                **(project(task, summary, body) if ref and (not old or recovered or "process_metrics" in prior_sections.get(section_key(task),{})) else {}),
+                **projection,
                 "provenance": row.provenance if recovered else None,
             }
         )

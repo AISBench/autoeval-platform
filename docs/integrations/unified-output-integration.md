@@ -62,9 +62,29 @@ AISBench LLM 预测行的 `data_abbr`、`uuid`、布尔 `success` 与 `predictio
 
 ### 候选版本的原生观测
 
-候选适配器和运行时按[版本锁](../../backend/tool-locks/process-adaptor.json)配套，其余适配器沿用原流程。过程字段均为可选。已核验和未覆盖的场景见[验收记录](../acceptance/issue-14-process-metrics.md)。
+候选适配器和运行时按[版本锁](../../backend/tool-locks/process-adaptor.json)配套。AutomationBench 旧镜像使用下文的执行器兼容路径。过程字段均为可选。已核验和未覆盖的场景见[验收记录](../acceptance/issue-14-process-metrics.md)。
 
 - AISBench 的单选 API 响应按请求合并流式结束原因与 reasoning_tokens，遇到多选、不同响应或冲突时不拼接。推理时间围绕 generate 采集。一次判分只有在单个样本、完整预测和匹配判分详情一致时才使用该次耗时。归档补评分单独记录实际判分耗时。
 - 判分器进入 evaluate 并确认单副本、完整批次且预测全部匹配后，才采用该次应判清单。多样本判分失败只有阶段状态，不能据此将每例标为失败。Harbor 记录单步任务 Agent 和 verifier 的独立阶段状态。全部计划试次终止才累计一个完成 Case，无法确认应判清单时保留空分母。
 - AutomationBench 对同一试次内 completion.json 和 events.jsonl 验证身份、冻结点、摘要与请求配对。单次模型调用采用 duration_ms 或成对的请求响应时间差。可选正文估算需要在采集进程配置 AE_PROCESS_TOKENIZER_MODEL、AE_PROCESS_TOKENIZER_JSON 和 AE_PROCESS_TOKENIZER_VERSION。版本值为 `sha256-` 加本地只读文件的完整小写摘要，模型版本需与执行记录一致。原生 reasoning 与对应通道分词数量对齐后，正文及剩余输出按 estimated_fields 标明估算来源。仅传递计数和来源。
 - 选择器 `transformers-4.57.6-beam-search-lp1` 要求零起始候选编号、sequence_scores 和排名首位的 selected。只接受首位分数最高的结果。其他原生选择器沿用已声明的候选契约。平台不会自动生成候选。
+
+### AutomationBench 新任务自动采集
+
+新任务使用更新后的 [Planning execution Worker](../../backend/README.md#后台进程) 和运行时包。更新 API 和负责该队列的执行 Worker 后再提交任务，保留资源已登记的镜像、数据集及其工具身份。**无需设置历史补充索引，也无需对每份新报告运行回填命令。**
+
+1. [候选适配器](https://github.com/SJTUyh/AutoEval-Benchmark-Adaptor/pull/3) 的 `3b9d0b0` 将核验通过的逐轮用量按输入、输出两个维度独立求和，写入统一结果和过程字段。选择候选镜像时，编译版本与安装版本必须完全匹配。工具锁仍接受已冻结的 `dab837b`，已发布的镜像不自动替换。
+2. 使用原适配器 `955089a` 的任务由平台下发的运行时在归档脱敏前读取本试次原生文件。仅对官方 Agent 采纳匹配的事件。优先保留评分证据，再采集计数，最后附加可选轨迹。已有事件摘要时不重复计数。官方 Agent 的推理和判分阶段观测也对旧版适配器开启，要求有冻结派发清单和兼容的 Harbor 阶段方法。
+3. 生成首版、恢复版及续跑版报告时，若缺少事件或分项，可使用本任务截止当时唯一匹配的作业归档。脱敏件额外要求存储摘要、脱敏位置、rollout 和 ATIF 核对通过。仅补分项时还须匹配事件摘要及各轮原生计数，保留原计时与结束原因。报告写入独立过程明细并冻结，后续查询不重新解析轨迹。此时只补充报告指标，原始统一输出保持原样。
+4. 如需思考、正文、其他分项，在执行器或发布报告的 Worker 安装 `tokenizers==0.23.3`，配置下列**进程环境变量**。执行器可直接校验脱敏前的原件。仅配置 Worker 时，必须保留可复核的完整作业归档。没有分词器时仍采集原生推理用量、轮次、时延和截断等有证据的指标。不要将分词器路径或别名放在用户任务参数中。
+
+以下 PowerShell 示例适用于已经核实该模型别名与[分词器](../reporting/process-backfill.md#automationbench-作业事件)对应的环境。使用已有本地文件并从 `backend/` 启动负责该任务的 Worker，路径按部署修改。
+
+```powershell
+$env:AE_PROCESS_TOKENIZER_MODEL = 'deepseek-flash'
+$env:AE_PROCESS_TOKENIZER_JSON = 'D:\tokenizers\1017.json'
+$env:AE_PROCESS_TOKENIZER_VERSION = 'sha256-c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b'
+uv run --frozen --with tokenizers==0.23.3 python -m autoeval.entrypoints.worker planning-execution
+```
+
+验收时打开新报告「过程指标 → 查看详情」，检查试次、首轮输入、输出分项、事件摘要和截断分母。查看重试版时切换本版与累计范围。缺少响应、存在冲突或首轮消耗未知时，相关维度保留缺失。参见[自动采集复验](../acceptance/issue-14-automation-live.md)。

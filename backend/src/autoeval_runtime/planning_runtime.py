@@ -19,8 +19,9 @@ PLANNER_REVISION = "0ee9abf49a57c5accc62df8900693cdcea88ea9a"
 ADAPTOR_REVISION = "955089ab32ef696c231d628f5ad0d9da28f430c4"
 DEEPSWE_ADAPTOR = "db6bf10c61d28d37da32b1b122ba2c216bc8c3b7"
 PIER_ADAPTOR = "e5fc4f8f8f08bc06c933b2d0b95c34db02f26e32"
-PROCESS_ADAPTOR = "dab837b8d14c4c71944478563616dbdcb7f15a72"
-LOCAL_CLI_ADAPTORS = (DEEPSWE_ADAPTOR, PROCESS_ADAPTOR, PIER_ADAPTOR)
+PROCESS_ADAPTOR = "3b9d0b0686a47e3e8292d4a97757525271b20876"
+PROCESS_ADAPTORS = ("dab837b8d14c4c71944478563616dbdcb7f15a72", PROCESS_ADAPTOR)
+LOCAL_CLI_ADAPTORS = (DEEPSWE_ADAPTOR, *PROCESS_ADAPTORS, PIER_ADAPTOR)
 EXECUTION_ADAPTORS = (ADAPTOR_REVISION, *LOCAL_CLI_ADAPTORS)
 PACKAGE_MODULES = {
     "autoeval-task-planner": "autoeval_planner",
@@ -214,8 +215,8 @@ def tool_available(spec):
     tool = spec.get("tool", {})
     reasons, warnings = [], []
     if (
-        spec["compilation"].get("adaptor_revision") == PROCESS_ADAPTOR
-        and installed_revision("autoeval-benchmark-adaptor") != PROCESS_ADAPTOR
+        spec["compilation"].get("adaptor_revision") in PROCESS_ADAPTORS
+        and installed_revision("autoeval-benchmark-adaptor") != spec["compilation"]["adaptor_revision"]
     ):
         return None, ["process_adaptor_mismatch"], warnings
     expected = tool.get("revision")
@@ -723,7 +724,7 @@ def blocking_detail(code, context):
         return {
             "code": code,
             "title": "过程指标适配器版本不匹配",
-            "detail": f"当前镜像未安装编译时指定的适配器 {PROCESS_ADAPTOR}。",
+            "detail": "当前镜像未安装编译时指定的过程指标适配器版本。",
             "action": "请选择包含该 Git 版本的执行镜像，或用默认适配器重新编译。",
         }
     if code == "adaptor_unavailable":
@@ -1311,6 +1312,14 @@ def job_outputs(folder, credential):
     return entries
 
 
+def observe_process(revision, config):
+    return revision in PROCESS_ADAPTORS or (
+        config.get("subcommand") == "harbor_agent"
+        and config["params"].get("agent_import_path")
+        == "automationbench_adapter.agent:AutomationBenchOfficialAgent"
+    )
+
+
 def attach_harbor_evidence(output, result, budget, credential=None, *, include_trajectories=True):
     """Keep scoring for every case before spending the remainder on trajectories."""
     root = output.resolve()
@@ -1319,6 +1328,7 @@ def attach_harbor_evidence(output, result, budget, credential=None, *, include_t
         if path.is_dir() and not path.is_symlink():
             directories.setdefault(path.name, []).append(path)
     trails = []
+    trials = []
 
     def content(path):
         if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(root):
@@ -1355,8 +1365,29 @@ def attach_harbor_evidence(output, result, budget, credential=None, *, include_t
             raise ValueError("Scoring evidence exceeds collection budget; preserve remote output")
         budget -= size
         case["harbor_artifact"] = artifact
+        if len(paths) == 1 and "result.json" in files and result.get("subcommand") != "pier_agent":
+            trials.append((case, paths[0], files["result.json"]))
         if len(paths) == 1 and include_trajectories:
             trails.append((case, paths[0] / "agent/trajectory.json"))
+    # Reserve space for every score first, then counts, then optional trajectories.
+    if trials:
+        if __package__:
+            from .automation_events import live_fields
+        else:
+            from automation_events import live_fields
+        for case, directory, text in trials:
+            fields = live_fields(directory, case, text)
+            if not fields:
+                continue
+            target = case if "case_id" in case else case["harbor_artifact"]
+            extra = len(json.dumps(fields).encode()) + 32
+            if extra <= budget:
+                target.update(fields)
+                budget -= extra
+            elif "case_id" in case:
+                for key in ("input_tokens", "output_tokens"):
+                    if key in fields and case.get(key) == 0 and fields[key] != 0:
+                        case[key] = None
     for case, path in trails:
         value = content(path)
         if value is None:
@@ -1806,7 +1837,7 @@ def execute(folder, spec):
             pier_tmp.mkdir(exist_ok=True)
             environment["TMPDIR"] = str(pier_tmp)
         contract = spec.get("case_contract")
-        observe = spec["compilation"].get("adaptor_revision") == PROCESS_ADAPTOR
+        observe = observe_process(spec["compilation"].get("adaptor_revision"), config)
         harbor_contract = None
         tool_root = config["params"].get("ais_bench_root")
         if config.get("subcommand") == "llm_accuracy" and contract:

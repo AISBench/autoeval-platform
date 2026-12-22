@@ -2,9 +2,10 @@
 
 import re
 from collections import defaultdict
-from math import ceil, floor, isfinite, log10
+from math import ceil, floor, log10
 
 from autoeval.reporting.result_identity import deepswe_apply_failed
+from autoeval_runtime.process_counts import complete, number
 
 DIMENSIONS = ("total", "input", "output", "reasoning", "think", "content", "other")
 SPLITS = ("think", "content", "other")
@@ -13,19 +14,6 @@ SPLITS = ("think", "content", "other")
 def split_source(entry, key):
     """V1 archives used a single source. New records can mix native and estimated channels."""
     return entry.get("sources", {}).get(key, entry["source"])
-
-
-def number(value, integer=True):
-    if type(value) is int and 0 <= value < 2**63:
-        return value
-    if not integer and type(value) is float and isfinite(value) and value >= 0:
-        return value
-    return None
-
-
-def complete(values):
-    values = list(values)
-    return sum(values) if values and None not in values else None
 
 
 def observe(values, expected, unit, source="native", operation="mean"):

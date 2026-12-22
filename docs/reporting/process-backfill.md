@@ -1,5 +1,7 @@
 # 历史精度报告的过程指标回填
 
+新提交的 AutomationBench 任务见[自动采集配置](../integrations/unified-output-integration.md#automationbench-新任务自动采集)。本命令仅用于历史报告。
+
 适用于本地开发和测试环境。命令读取既有 PostgreSQL 记录和持久化 S3 归档，生成独立的过程指标索引。无需启动执行 Worker、连接推理服务、重跑样本或重新判分。原报告的 ID、版本、摘要、有效性、审核状态和基线逻辑保持不变。
 
 ## 准备

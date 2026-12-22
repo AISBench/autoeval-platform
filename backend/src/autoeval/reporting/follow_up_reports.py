@@ -9,7 +9,8 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
 from autoeval.evaluation.repetitions import repetition_fields, section_key
-from autoeval.reporting.process_metrics import native_mean, project, selected_policy
+from autoeval.reporting.automation_projection import project_for_report
+from autoeval.reporting.process_metrics import native_mean, selected_policy
 from autoeval.reporting.task_reports import checksum, dataset_context, scored_summary
 
 
@@ -41,7 +42,7 @@ def _selected_mean(settings, run_id, task, origins, choices):
 
 
 async def build_follow_up_report(
-    settings, run_id, frozen, case_evidence, historical_state, records=()
+    settings, run_id, frozen, case_evidence, historical_state, records=(), *, session=None
 ):
     """Each identity maps to the evidence selected from a single execution group."""
     datasets = []
@@ -107,7 +108,9 @@ async def build_follow_up_report(
             if metadata.get("process_trial"):
                 metadata = {"archived_trial": metadata["process_trial"]}
             history.append({**metadata, "case_id": prior.sample_id, "attempt": prior.attempt_no})
-        projection = project(task, summary, combined, history)
+        projection = await project_for_report(
+            session, settings, run_id, task, summary, combined, history, records
+        )
         if projection and len(origins) == 1 and None not in origins:
             mean = await asyncio.to_thread(_selected_mean, settings, run_id, task, origins, choices)
             if mean:

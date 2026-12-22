@@ -183,6 +183,8 @@ def runtime_files():
         "planning_contract.py": contract.encode(),
         "native_predictions.py": RUNTIME.with_name("native_predictions.py").read_bytes(),
         "aisbench_native.py": RUNTIME.with_name("aisbench_native.py").read_bytes(),
+        "automation_events.py": RUNTIME.with_name("automation_events.py").read_bytes(),
+        "process_counts.py": RUNTIME.with_name("process_counts.py").read_bytes(),
         "process_observer.py": RUNTIME.with_name("process_observer.py").read_bytes(),
         "sample_dispatch.py": RUNTIME.with_name("sample_dispatch.py").read_bytes(),
     }

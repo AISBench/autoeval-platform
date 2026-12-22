@@ -176,6 +176,7 @@ async def test_one_report_multiple_datasets_idempotent_and_integrity(monkeypatch
     session = SimpleNamespace(
         get=AsyncMock(return_value=run),
         scalar=AsyncMock(side_effect=[snap, None, a, g]),
+        scalars=AsyncMock(return_value=[]),
         add=added.append,
         flush=AsyncMock(),
     )
@@ -186,6 +187,7 @@ async def test_one_report_multiple_datasets_idempotent_and_integrity(monkeypatch
     assert run.state == "failed"
     session.scalar = AsyncMock(side_effect=[snap, report, a, g])
     assert await tr.publish_task_report(session, None, run.id) is report
+    session.scalars.assert_awaited_once()
     monkeypatch.setattr("autoeval.reporting.report_integrity.read_manifest", reader)
     assert await report_evidence_status(None, report, run, snap) == "verified"
     objects["a"]["cases"][0]["score"] = 0

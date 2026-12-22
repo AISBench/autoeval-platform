@@ -9,7 +9,7 @@ from autoeval.catalog.adaptor_versions import (
     DEEPSWE_ADAPTOR,
     LOCAL_CLI_ADAPTORS,
     PIER_ADAPTOR,
-    PROCESS_ADAPTOR,
+    PROCESS_ADAPTORS,
     separate_runtime,
 )
 
@@ -575,7 +575,7 @@ def compile_config(entry, body, target=None):
     validate_config(base)
     apply(standard, "standard-lock")
     validate_config(base)
-    if "best_of_n" in base["params"] and body.adaptor_revision != PROCESS_ADAPTOR:
+    if "best_of_n" in base["params"] and body.adaptor_revision not in PROCESS_ADAPTORS:
         raise ValueError("Native best_of_n requires the process metrics adaptor")
     blockers = []
     if body.input_policy == "legacy" and "benchmark_config.json" not in entry["files"] and not body.template.get("params"):

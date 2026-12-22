@@ -20,7 +20,7 @@ from autoeval.evaluation.repetitions import section_key
 from autoeval.infrastructure.config import Settings
 from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
-from autoeval.reporting.automation_backfill import enrich, tokenizer_for, trial_files
+from autoeval.reporting.automation_backfill import enrich, trial_files
 from autoeval.reporting.legacy_process import (
     archived_attempt,
     legacy_harbor,
@@ -33,6 +33,7 @@ from autoeval.reporting.process_metrics import project
 from autoeval.reporting.process_supplements import LEGACY, reference
 from autoeval.reporting.report_integrity import verify_report_body_sync
 from autoeval.reporting.task_reports import checksum, process_chunks
+from autoeval_runtime.automation_events import tokenizer_for
 
 
 class Supplements:

@@ -435,6 +435,12 @@ def test_process_adaptor_pin_and_preflight(monkeypatch, tmp_path):
     monkeypatch.setattr(planning_runtime, "_module_importable", lambda *_: True)
     assert planning_runtime.adaptor_options() == ["--local"]
     assert "process_adaptor_mismatch" not in planning_runtime.tool_available(task)[1]
+    previous = planning_runtime.PROCESS_ADAPTORS[0]
+    task["compilation"]["adaptor_revision"] = previous
+    assert planning_runtime.tool_available(task)[1] == ["process_adaptor_mismatch"]
+    monkeypatch.setattr(planning_runtime, "installed_revision", lambda _: previous)
+    assert "process_adaptor_mismatch" not in planning_runtime.tool_available(task)[1]
+    assert planning_runtime.adaptor_options() == ["--local"]
 
 
 def test_offline_image_requires_registered_archive_and_pinned_identity(tmp_path):

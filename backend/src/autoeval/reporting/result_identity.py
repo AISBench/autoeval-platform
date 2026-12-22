@@ -211,6 +211,11 @@ def recover_cancelled_harbor_cases(task, trials, dispatch=None):
         scored = []
         for attempt, case in enumerate(sorted(group, key=lambda value: value["trial_name"]), 1):
             native = case.pop("native")
+            if task["dataset"] == "AutomationBench":
+                artifact = case["harbor_artifact"]
+                for field in ("input_tokens", "output_tokens", "process"):
+                    if field in artifact:
+                        case[field] = artifact[field]
             case["attempt"] = attempt
             if native.get("exception_info"):
                 case["status"] = "failed"
