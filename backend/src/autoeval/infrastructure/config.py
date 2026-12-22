@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     poll_seconds: float = 5.0
     # 部署下载端的对象缓存目录：以对象摘要为键，命中的重试报告零下载
     deployment_cache_dir: Path = Path("/tmp/autoeval-deploy-cache")
+    release_public_key: str = ""
     preflight_host_concurrency: int = Field(default=2, ge=1, le=2)
     secret_store_path: Path = Path(".secrets")
     unified_fixture_config: Path | None = None

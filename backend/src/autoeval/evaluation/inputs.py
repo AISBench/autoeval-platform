@@ -75,6 +75,10 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
             )
             if not (preflight or preview):
                 allocate_resource(candidates, resource_ids)
+            allowed = {str(item) for item in resource_ids}
+            eligible = [str(item) for item in candidates if str(item) in allowed]
+        else:
+            eligible = [str(item) for item in candidates]
         if not compiled.get("input_ready"):
             raise HTTPException(422, "Compilation is blocked or incomplete")
         if compiled.get("adaptor_revision") not in EXECUTION_ADAPTORS:
@@ -136,19 +140,16 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
 
         assignment = select_execution_template(
             settings,
-            candidates,
+            eligible,
             resource_ids,
             {"dataset": spec.dataset, "compilation": compiled, "tool": profile.contract},
         )
         resolution_error = None
         if assignment is None and (preflight or preview):
-            eligible = [
-                str(i) for i in candidates if resource_ids is None or str(i) in resource_ids
-            ]
             unified = [i for i in eligible if "datasets" in inventory.get(i, {})]
             if not eligible:
                 resolution_error = "dataset_resource_mismatch"
-                assignment = str(candidates[0]), None
+                assignment = (None, None)
             elif unified:
                 assigned = next(
                     (i for i in unified if spec.dataset in inventory[i]["datasets"]), unified[0]
@@ -168,7 +169,7 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                 if config["subcommand"] == "llm_accuracy"
                 else params.get("path")
             )
-            for candidate in body.resource_ids or [body.resource_id]:
+            for candidate in eligible:
                 deployed_template = await deployment_template(
                     session,
                     candidate,
@@ -207,11 +208,18 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
             if deps:
                 # 部署模型下 Harbor 从节点已部署的离线包目录安装 Agent 依赖
                 params["deps_path"] = deps["target"]
-        from autoeval.resources.runtime_selection import preflight_selection
+        from autoeval.resources.runtime_selection import (
+            preflight_selection,
+            selection_from_template,
+        )
 
         # 预检接入场景库存：解析该节点已装 Runtime 与数据集准备状态（库存不可用时为 None）
-        runtime_selection = await preflight_selection(
-            session, assigned_resource, scenario=config["subcommand"], dataset=spec.dataset
+        runtime_selection = (
+            await preflight_selection(
+                session, assigned_resource, scenario=config["subcommand"], dataset=spec.dataset
+            )
+            if assigned_resource is not None
+            else None
         )
         if runtime_selection is not None and runtime_selection.get("runtime"):
             missing_asset = any(
@@ -220,6 +228,13 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
             )
             if missing_asset and resolution_error is None:
                 resolution_error = "dataset_asset_not_prepared"
+        if template is not None:
+            if template.get("deployed_runtime"):
+                # 模板与冻结身份共用同一次部署解析结果，避免手工模板/默认镜像错配
+                runtime_selection = selection_from_template(template, runtime_selection)
+            else:
+                # 历史手工模板沿用原快照路径，不冻结库存中的默认 Runtime
+                runtime_selection = None
         if preview:
             tasks.append(
                 {

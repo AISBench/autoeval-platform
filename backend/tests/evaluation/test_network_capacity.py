@@ -39,3 +39,35 @@ def test_docker_network_capacity_reads_docker_info(monkeypatch):
 def test_docker_network_capacity_env_override(monkeypatch):
     monkeypatch.setenv("AE_HARBOR_NETWORK_CAPACITY", "512")
     assert planning_runtime.docker_network_capacity() == 512
+
+
+def test_docker_network_capacity_falls_back_when_unknown(monkeypatch):
+    monkeypatch.delenv("AE_HARBOR_NETWORK_CAPACITY", raising=False)
+    monkeypatch.setattr(
+        planning_runtime.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args[0], 0, json.dumps({"DefaultAddressPools": []}).encode(), b""
+        ),
+    )
+    assert planning_runtime.docker_network_capacity() == planning_runtime.DEFAULT_NETWORK_CAPACITY
+
+    monkeypatch.setattr(
+        planning_runtime.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 1, b"", b"error"),
+    )
+    assert planning_runtime.docker_network_capacity() == planning_runtime.DEFAULT_NETWORK_CAPACITY
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], 10)
+
+    monkeypatch.setattr(planning_runtime.subprocess, "run", timeout)
+    assert planning_runtime.docker_network_capacity() == planning_runtime.DEFAULT_NETWORK_CAPACITY
+
+
+def test_external_network_count_excludes_predefined_networks():
+    assert planning_runtime.external_network_count(
+        ["bridge", "host", "none", "pier-net", "pier-net", ""]
+    ) == 1
+    assert planning_runtime.external_network_count(["bridge", "host", "none"]) == 0

@@ -865,12 +865,21 @@ raise SystemExit(1)
         return container_id
 
     async def preflight(self, tasks=None):
-        if tasks and (runtime := self.template.get("shared_image")):
-            targets = [readonly_mount_paths(m)[1] for m in self.template["readonly_mounts"]]
-            extra = {"accuracy_mounts": targets}
+        if tasks:
+            targets = [
+                readonly_mount_paths(mount)[1]
+                for mount in self.template.get("readonly_mounts") or []
+            ]
+            extra: dict = {}
             if self.template["family"] == "harbor":
-                extra = {"harbor_revision": runtime["harbor_revision"], "harbor_mounts": targets}
-            tasks = [{**task, **extra} for task in tasks]
+                extra["harbor_mounts"] = targets
+                shared = self.template.get("shared_image")
+                if isinstance(shared, dict) and shared.get("harbor_revision"):
+                    extra["harbor_revision"] = shared["harbor_revision"]
+            elif self.template["family"] == "aisbench":
+                extra["accuracy_mounts"] = targets
+            if extra:
+                tasks = [{**task, **extra} for task in tasks]
         result = await super().preflight(tasks, retained_storage=False)
         if self.template["family"] != "harbor" or not result["execution_ready"]:
             return result

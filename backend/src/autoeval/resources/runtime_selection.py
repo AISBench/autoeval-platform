@@ -137,11 +137,19 @@ def select_runtime(
             )
         )
 
-    ready_assets = {
-        str(row.get("dataset_key")): row
-        for row in asset_rows
-        if str(row.get("state")) == ASSET_READY
-    }
+    ready_assets: dict[str, dict] = {}
+    for row in asset_rows:
+        if str(row.get("state")) != ASSET_READY:
+            continue
+        key = str(row.get("dataset_key"))
+        rank = (
+            _version_key(row.get("dataset_version")),
+            str(row.get("manifest_sha256") or ""),
+        )
+        current = ready_assets.get(key)
+        if current is None or rank > current[0]:
+            ready_assets[key] = (rank, row)
+    ready_assets = {key: value[1] for key, value in ready_assets.items()}
     known_assets = sorted(
         {str(row.get("dataset_key")) for row in asset_rows if row.get("dataset_key")}
     )
@@ -261,3 +269,58 @@ async def preflight_selection(
         )
     except SQLAlchemyError:
         return None
+
+
+SCENARIO_BY_FAMILY = {"aisbench": "llm_accuracy", "harbor": "harbor_agent"}
+
+
+def selection_from_template(template: dict, base: dict | None = None) -> dict:
+    """用实际选中的部署模板构造库存解析结果，确保模板与冻结身份同源。"""
+    deployed = template.get("deployed_runtime") or {}
+    base = base or {}
+    runtime = dict(base.get("runtime") or {})
+    runtime.update(
+        {
+            "runtime_version": deployed.get("runtime_version")
+            or runtime.get("runtime_version"),
+            "arch": deployed.get("arch") or runtime.get("arch"),
+            "manifest_sha256": deployed.get("manifest_sha256")
+            or runtime.get("manifest_sha256"),
+            "image_id": deployed.get("image_reference") or runtime.get("image_id"),
+            "is_default": bool(runtime.get("is_default")),
+            "resolved_from": deployed.get("resolved_from")
+            or runtime.get("resolved_from")
+            or "default",
+        }
+    )
+    dataset_key = deployed.get("dataset_key")
+    base_asset = next(
+        (
+            item
+            for item in base.get("datasets") or []
+            if item.get("dataset_key") == dataset_key
+        ),
+        {},
+    )
+    asset = {
+        **base_asset,
+        "dataset_key": dataset_key,
+        "dataset_version": deployed.get("dataset_version")
+        or base_asset.get("dataset_version"),
+        "manifest_sha256": deployed.get("asset_manifest_sha256")
+        or base_asset.get("manifest_sha256"),
+        "node_path": deployed.get("node_path") or base_asset.get("node_path"),
+    }
+    scenario = base.get("scenario") or SCENARIO_BY_FAMILY.get(
+        str(template.get("family"))
+    )
+    return {
+        "tool": base.get("tool") or "ais_bench",
+        "scenario": scenario,
+        "runtime": runtime,
+        "datasets": [asset],
+        "resolved_from": runtime.get("resolved_from"),
+        "blockers": list(base.get("blockers") or []),
+        "warnings": list(base.get("warnings") or []),
+        "ready": not (base.get("blockers") or []),
+    }

@@ -169,3 +169,75 @@ def test_template_mounts_deployed_host_assets():
     (host,) = template["host_assets"]
     assert host["asset_key"] == "mini-swe-agent"
     assert host["target"] == "/opt/autoeval/agent-deps"
+
+
+def test_template_selects_dataset_version_and_host_assets_deterministically():
+    assets = [
+        {
+            "dataset_key": "gpqa",
+            "dataset_version": "v1",
+            "manifest_sha256": "1" * 64,
+            "node_path": "/data/gpqa-v1",
+            "bindings": {"root": "/data/gpqa-v1"},
+        },
+        {
+            "dataset_key": "gpqa",
+            "dataset_version": "v2",
+            "manifest_sha256": "2" * 64,
+            "node_path": "/data/gpqa-v2",
+            "bindings": {"root": "/data/gpqa-v2"},
+        },
+    ]
+    host_assets = [
+        {
+            "asset_key": "mini-swe-agent",
+            "asset_version": "v1",
+            "sha256": "a" * 64,
+            "node_path": "/opt/deps/v1",
+        },
+        {
+            "asset_key": "mini-swe-agent",
+            "asset_version": "v2",
+            "sha256": "b" * 64,
+            "node_path": "/opt/deps/v2",
+        },
+    ]
+    first = template_from_selection(
+        {"runtime": SELECTION["runtime"], "datasets": assets, "host_assets": host_assets},
+        family="harbor",
+        revision="c" * 40,
+        dataset="GPQA",
+    )
+    second = template_from_selection(
+        {"runtime": SELECTION["runtime"], "datasets": list(reversed(assets)), "host_assets": list(reversed(host_assets))},
+        family="harbor",
+        revision="c" * 40,
+        dataset="GPQA",
+    )
+    assert first == second
+    assert first["deployed_runtime"]["dataset_version"] == "v2"
+    assert [mount["source"] for mount in first["readonly_mounts"]] == [
+        "/data/gpqa-v2",
+        "/opt/deps/v2",
+    ]
+    assert len(first["host_assets"]) == 1
+    assert first["host_assets"][0]["asset_version"] == "v2"
+
+
+def test_selection_from_template_matches_template_image_for_freeze():
+    from autoeval.resources.runtime_selection import selection_from_template
+
+    template = template_from_selection(
+        SELECTION, family="harbor", revision="c" * 40, dataset="DeepSWE"
+    )
+    selection = selection_from_template(template)
+    task = {
+        "execution_mode": "harbor_agent",
+        "tool": {"family": "harbor", "revision": "c" * 40},
+        "execution_template": template,
+        "runtime_selection": selection,
+        "samples": [{"sample_id": "s1", "sha256": "d" * 64}],
+    }
+    identity = freeze.build_frozen_identity(task)
+    assert identity["runtime"]["image_id"] == template["deployed_runtime"]["image_reference"]
+    assert identity["assets"][0]["dataset_version"] == "0b9fabb"

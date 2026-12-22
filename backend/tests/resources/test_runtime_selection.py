@@ -145,3 +145,19 @@ def test_version_ordering_prefers_newer_without_default():
     )
     assert parsed["runtime"]["runtime_version"] == newer["runtime_version"]
     assert parsed["resolved_from"] == "latest"
+
+
+def test_multiple_asset_versions_select_deterministically():
+    base = {
+        "dataset_key": "gpqa",
+        "state": "ready",
+        "node_path": "/data/gpqa",
+        "bindings": {"data": "/data/gpqa"},
+    }
+    first = {**base, "dataset_version": "v1", "manifest_sha256": "a" * 64}
+    second = {**base, "dataset_version": "v2", "manifest_sha256": "b" * 64}
+    runtime = [HARBOR_OLD]
+    one = select_runtime(runtime, [first, second], tool="ais_bench", scenario="harbor_agent", dataset_keys=["gpqa"])
+    two = select_runtime(runtime, [second, first], tool="ais_bench", scenario="harbor_agent", dataset_keys=["gpqa"])
+    assert one["datasets"] == two["datasets"]
+    assert one["datasets"][0]["dataset_version"] == "v2"

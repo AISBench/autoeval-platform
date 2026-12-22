@@ -64,13 +64,21 @@ def template_from_selection(
     assets = selection.get("datasets") or []
     if not runtime or not assets:
         return None
-    asset = next(
-        (
-            item
-            for item in assets
-            if dataset is None or item.get("dataset_key") == dataset_asset_key(dataset)
-        ),
-        None,
+    candidates = [
+        item
+        for item in assets
+        if dataset is None or item.get("dataset_key") == dataset_asset_key(dataset)
+    ]
+    asset = (
+        max(
+            candidates,
+            key=lambda item: (
+                _version_key(item.get("dataset_version")),
+                str(item.get("manifest_sha256") or ""),
+            ),
+        )
+        if candidates
+        else None
     )
     if asset is None or not asset.get("node_path"):
         return None
@@ -81,14 +89,29 @@ def template_from_selection(
         or source
     )
     host_assets = []
+    seen_host: set[str] = set()
+    selected_host: dict[str, dict] = {}
     for item in selection.get("host_assets") or []:
-        node_path = str(item.get("node_path") or "")
-        in_container = HOST_ASSET_TARGETS.get(str(item.get("asset_key") or ""))
-        if not node_path or in_container is None:
+        asset_key = str(item.get("asset_key") or "")
+        if not asset_key or not item.get("node_path"):
             continue
+        current = selected_host.get(asset_key)
+        rank = (
+            _version_key(item.get("asset_version")),
+            str(item.get("sha256") or ""),
+        )
+        if current is None or rank > current[0]:
+            selected_host[asset_key] = (rank, item)
+    for asset_key in sorted(selected_host):
+        item = selected_host[asset_key][1]
+        node_path = str(item.get("node_path") or "")
+        in_container = HOST_ASSET_TARGETS.get(asset_key)
+        if not node_path or in_container is None or asset_key in seen_host:
+            continue
+        seen_host.add(asset_key)
         host_assets.append(
             {
-                "asset_key": item.get("asset_key"),
+                "asset_key": asset_key,
                 "asset_version": item.get("asset_version"),
                 "sha256": item.get("sha256"),
                 "node_path": node_path,
@@ -96,9 +119,12 @@ def template_from_selection(
             }
         )
     mounts = [{"source": source, "target": target}]
-    mounts += [
-        {"source": item["node_path"], "target": item["target"]} for item in host_assets
-    ]
+    seen_targets = {target}
+    for item in host_assets:
+        if item["target"] in seen_targets:
+            continue
+        seen_targets.add(item["target"])
+        mounts.append({"source": item["node_path"], "target": item["target"]})
     return {
         "family": family,
         "revision": revision,
@@ -118,6 +144,7 @@ def template_from_selection(
         **({"python_executable": HARBOR_PYTHON} if family == "harbor" else {}),
         "deployed_runtime": {
             "runtime_version": runtime.get("runtime_version"),
+            "arch": runtime.get("arch"),
             "manifest_sha256": runtime.get("manifest_sha256"),
             "resolved_from": runtime.get("resolved_from"),
             "image_reference": runtime.get("image_id"),
@@ -185,7 +212,11 @@ async def deployment_environment(
             )
         )
     ).all()
-    assets_by_node = {str(row.ssh_resource_id): row for row in asset_rows}
+    assets_by_node: dict[str, list] = {}
+    for row in asset_rows:
+        if not row.node_path:
+            continue
+        assets_by_node.setdefault(str(row.ssh_resource_id), []).append(row)
     host_rows = (
         await session.scalars(
             select(HostAssetInventory).where(
@@ -196,24 +227,38 @@ async def deployment_environment(
             )
         )
     ).all()
-    host_assets_by_node: dict[str, list] = {}
+    host_assets_by_node: dict[str, dict[str, tuple[tuple, dict]]] = {}
     for row in host_rows:
         if not row.node_path:
             continue
-        host_assets_by_node.setdefault(str(row.ssh_resource_id), []).append(
-            {
-                "asset_key": row.asset_key,
-                "asset_version": row.asset_version,
-                "sha256": row.sha256,
-                "node_path": row.node_path,
-            }
-        )
+        node = str(row.ssh_resource_id)
+        rank = (_version_key(row.asset_version), str(row.sha256 or ""))
+        current = host_assets_by_node.setdefault(node, {}).get(row.asset_key)
+        if current is None or rank > current[0]:
+            host_assets_by_node[node][row.asset_key] = (
+                rank,
+                {
+                    "asset_key": row.asset_key,
+                    "asset_version": row.asset_version,
+                    "sha256": row.sha256,
+                    "node_path": row.node_path,
+                },
+            )
     runtimes: dict[str, list] = {}
     for row in runtime_rows:
         runtimes.setdefault(str(row.ssh_resource_id), []).append(row)
     for node, rows in runtimes.items():
-        asset = assets_by_node.get(node)
-        if asset is None or not asset.node_path:
+        assets = assets_by_node.get(node) or []
+        if not assets:
+            continue
+        asset = max(
+            assets,
+            key=lambda row: (
+                _version_key(row.dataset_version),
+                str(row.manifest_sha256 or ""),
+            ),
+        )
+        if not asset.node_path:
             continue
         default = [row for row in rows if row.is_default]
         chosen = max(
@@ -240,7 +285,12 @@ async def deployment_environment(
             "mounts": [
                 str(mount_target or default_mount_target(scenario) or source)
             ],
-            "host_assets": host_assets_by_node.get(node, []),
+            "host_assets": [
+                item[1]
+                for _, item in sorted(
+                    host_assets_by_node.get(node, {}).items()
+                )
+            ],
         }
     return result
 

@@ -430,6 +430,23 @@ def test_apply_default_keeps_single_default():
     assert excinfo.value.code == "inventory_not_found"
 
 
+def test_apply_default_rejects_uninstalled_target_and_keeps_existing_default():
+    values = [
+        {"manifest_sha256": HEX_A, "is_default": True, "state": "installed"},
+        {"manifest_sha256": HEX_B, "is_default": False, "state": "pending"},
+        {"manifest_sha256": "c" * 64, "is_default": False, "state": "failed"},
+    ]
+    for bad in (HEX_B, "c" * 64):
+        with pytest.raises(DeploymentError) as excinfo:
+            apply_default(values, bad)
+        assert excinfo.value.code == "runtime_not_installed"
+        assert [(item["manifest_sha256"], item["is_default"]) for item in values] == [
+            (HEX_A, True),
+            (HEX_B, False),
+            ("c" * 64, False),
+        ]
+
+
 def test_release_view_marks_arch_block_and_inventory_flags():
     installed = {HEX_A: {"state": "installed", "is_default": True}}
     view = release_view(INDEX["releases"][0], installed, arch="x86_64")

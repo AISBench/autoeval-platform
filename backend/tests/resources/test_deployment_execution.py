@@ -263,12 +263,70 @@ def test_runtime_component_accepts_cross_backend_loaded_identity():
             return ""
 
     node = CrossBackendNode()
+    document = {
+        "Architecture": "amd64",
+        "Os": "linux",
+        "Created": "2026-01-01T00:00:00Z",
+        "Config": {"Cmd": ["/bin/sh"]},
+        "RootFS": {"Layers": ["sha256:" + "e" * 64]},
+    }
+    payload = {
+        "architecture": document["Architecture"],
+        "os": document["Os"],
+        "created": document["Created"],
+        "config": document["Config"],
+        "layers": document["RootFS"]["Layers"],
+    }
+    content_digest = "sha256:" + hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
     result = execute_runtime_component(
-        runtime_spec(), source=FakeSource(), node=node, key_prefix="p", log=lambda *_: None
+        runtime_spec(image_id=f"{node.tag}@{content_digest}"),
+        source=FakeSource(),
+        node=node,
+        key_prefix="p",
+        log=lambda *_: None,
     )
     assert result["state"] == "succeeded"
     assert result["image_digest"] == node.actual
     assert result["receipt"]["image_digest"] == node.actual
+
+
+def test_runtime_component_rejects_loaded_reference_identity_mismatch():
+    class MismatchNode(FakeNode):
+        def __init__(self):
+            super().__init__(image=None)
+            self.loaded = False
+            self.tag = "autoeval/pier-pier_agent:test"
+
+        def image_identity(self, reference):
+            if self.loaded and reference == self.tag:
+                return {
+                    "Id": "sha256:" + "d" * 64,
+                    "Architecture": "amd64",
+                    "Os": "linux",
+                    "Created": "2026-01-01T00:00:00Z",
+                    "Config": {"Cmd": ["/bin/sh"]},
+                    "RootFS": {"Layers": ["sha256:" + "f" * 64]},
+                }
+            return None
+
+        def run(self, argv, *, timeout=300):
+            super().run(argv, timeout=timeout)
+            if list(argv[:2]) == ["docker", "load"]:
+                self.loaded = True
+                return f"Loaded image: {self.tag}\n"
+            return ""
+
+    with pytest.raises(DeploymentStepError) as excinfo:
+        execute_runtime_component(
+            runtime_spec(),
+            source=FakeSource(),
+            node=MismatchNode(),
+            key_prefix="p",
+            log=lambda *_: None,
+        )
+    assert excinfo.value.code == "image_identity_mismatch"
 
 
 def test_runtime_component_skips_by_descriptor_identity():
@@ -509,7 +567,7 @@ def test_dataset_component_skips_on_matching_marker():
     assert result["receipt"]["files_verified"] == 1
     assert result["receipt"]["cases_verified"] == 1
     assert node.writes == {}
-    assert node.counted == []
+    assert node.counted == [PRIMARY]
 
 
 def test_dataset_component_verifies_files_directories_and_cases():
@@ -577,7 +635,23 @@ def test_dataset_component_installs_archives_before_verifying():
         asset_prefix="images/root/assets/x",
     )
     source = FakeSource(b"archive-bytes-0123456789abcdef")
-    node = dataset_node(shas={f"{PRIMARY}/task.toml": FILE_SHA})
+    import re
+
+    class StagingNode(FakeNode):
+        def _norm(self, path):
+            return re.sub(r"\.autoeval-staging-[0-9a-f]+$", "", str(path))
+
+        def remote_sha256(self, path):
+            return super().remote_sha256(self._norm(path))
+
+        def count_entries(self, path):
+            return super().count_entries(self._norm(path))
+
+    node = StagingNode(
+        shas={f"{PRIMARY}/task.toml": FILE_SHA},
+        counts={PRIMARY: 113},
+        images={"registry/case:1": CASE_DIGEST},
+    )
     node.sha = FILE_SHA
     stages: list[str] = []
     result = execute_dataset_component(
@@ -629,6 +703,31 @@ def test_dataset_component_force_rechecks_present_marker():
     )
     assert result["state"] == "succeeded"
     assert f"{PRIMARY}/{DATASET_MARKER}" in node.writes
+
+
+def test_dataset_component_marker_match_still_verifies_content():
+    node = dataset_node(marker=DATASET_MARKER_TEXT, shas={f"{PRIMARY}/task.toml": None})
+    with pytest.raises(DeploymentStepError) as excinfo:
+        execute_dataset_component(dataset_spec(), node=node, log=lambda *_: None)
+    assert excinfo.value.code == "asset_missing"
+    assert excinfo.value.details["problems"][0]["kind"] == "file_missing"
+
+
+def test_component_spec_rejects_dataset_manifest_digest_drift():
+    class Row:
+        component_kind = "dataset"
+        component_key = "deepswe"
+        dataset_version = "0b9fabb"
+        manifest_sha256 = "d" * 64
+        object_name = None
+        target_dir = PRIMARY
+        bindings = None
+        force = False
+
+    stale = {**DATASET_ENTRY, "manifest_sha256": "9" * 64}
+    with pytest.raises(DeploymentStepError) as excinfo:
+        ComponentSpec.from_row(Row(), ENTRY, stale)
+    assert excinfo.value.code == "dataset_manifest_mismatch"
 
 
 def test_component_spec_requires_dataset_catalog_entry():

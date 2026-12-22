@@ -22,8 +22,8 @@ from functools import partial
 from pathlib import Path
 from typing import Protocol
 
-from sqlalchemy import select, update
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import select, text, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from autoeval.resources.models import SSHResourceBinding
 from autoeval.resources.runtime_deployments import (
@@ -408,6 +408,19 @@ class ComponentSpec:
         dataset_entry: dict | None = None,
     ) -> ComponentSpec:
         objects = {item.get("name"): item for item in entry.get("objects") or []}
+        entry_manifest = str(entry.get("manifest_sha256") or "").strip()
+        if (
+            row.component_kind != DATASET_COMPONENT
+            and entry_manifest != str(row.manifest_sha256)
+        ):
+            raise DeploymentStepError(
+                "release_manifest_mismatch",
+                "发布索引清单摘要与部署任务冻结摘要不一致，请重新提交部署",
+                {
+                    "expected": str(row.manifest_sha256),
+                    "actual": entry_manifest or None,
+                },
+            )
         object_name = row.object_name or RUNTIME_OBJECT
         declared = objects.get(object_name) or {}
         host = entry.get("host_assets") or {}
@@ -426,6 +439,18 @@ class ComponentSpec:
                     {
                         "dataset_key": row.component_key,
                         "dataset_version": row.dataset_version,
+                    },
+                )
+            dataset_manifest = str(dataset_entry.get("manifest_sha256") or "").strip()
+            if dataset_manifest != str(row.manifest_sha256):
+                raise DeploymentStepError(
+                    "dataset_manifest_mismatch",
+                    "发布索引数据集清单摘要与部署任务冻结摘要不一致，请重新提交部署",
+                    {
+                        "dataset_key": row.component_key,
+                        "dataset_version": row.dataset_version,
+                        "expected": str(row.manifest_sha256),
+                        "actual": dataset_manifest or None,
                     },
                 )
             bindings = dict(
@@ -704,12 +729,14 @@ def execute_runtime_component(
     if hasattr(node, "image_identity") and loaded_reference:
         loaded_identity = node.image_identity(loaded_reference)
         actual = _image_identity_actual(loaded_identity)
-        if not actual:
+        matched = _image_identity_matches(loaded_identity, expected)
+        if not actual or not matched:
             raise DeploymentStepError(
                 "image_identity_mismatch",
-                "导入后无法核对已加载镜像身份",
+                "导入后镜像身份与清单不一致",
                 {
                     "expected": expected,
+                    "actual": actual,
                     "loaded_reference": loaded_reference,
                 },
             )
@@ -851,137 +878,16 @@ def execute_host_asset_component(
 DATASET_MARKER = ".autoeval-asset.json"
 
 
-def execute_dataset_component(
+def _verify_dataset_content(
     spec: ComponentSpec,
-    *,
     node,
     log: Callable[[str, str], None],
-    report: Callable[[str, int], None] | None = None,
-    force: bool = False,
-    source: ReleaseSource | None = None,
-) -> dict:
-    """按资产目录核对节点文件、目录与 case 镜像，通过后写标记并登记路径。
-
-    数据集资产不走对象下载：核对失败按缺失或摘要漂移定位到具体项；成功回执记录绑定
-    路径、核对文件数与 case 数，``transferred_bytes`` 固定为零。
-    """
-    if not spec.bindings:
-        raise DeploymentStepError(
-            "dataset_binding_missing",
-            "数据集组件缺少节点绑定",
-            {"component_key": spec.component_key},
-        )
-    version = str(spec.asset_version or "")
-    primary = str(spec.target_dir or next(iter(spec.bindings.values()))).rstrip("/")
-    marker_path = f"{primary}/{DATASET_MARKER}"
-    if report is not None:
-        report("checking", 0)
-    log("checking", f"核对数据集资产 {spec.component_key}@{version} 于 {primary}")
-
-    if not (force or spec.force):
-        current = node.read_text(marker_path)
-        payload: dict = {}
-        if current:
-            try:
-                payload = json.loads(current)
-            except json.JSONDecodeError:
-                payload = {}
-        if (
-            payload.get("manifest_sha256") == spec.sha256
-            and payload.get("bindings") == spec.bindings
-        ):
-            if report is not None:
-                report("verifying", 0)
-            log("verifying", "节点资产标记与资产清单一致，跳过准备（零下载）")
-            return {
-                "state": "skipped",
-                "stage": "skipped",
-                "transferred_bytes": 0,
-                "path": primary,
-                "sha256": spec.sha256,
-                "cache_hit": True,
-                "receipt": {
-                    "kind": "dataset",
-                    "dataset_key": spec.component_key,
-                    "dataset_version": version,
-                    "manifest_sha256": spec.sha256,
-                    "bindings": spec.bindings,
-                    "path": primary,
-                    "marker": marker_path,
-                    # 标记一致即视为这些项已核验，回执保留计数便于页面展示
-                    "files_verified": len(spec.files),
-                    "directories_verified": len(spec.directories),
-                    "cases_verified": len(spec.cases),
-                    "cache_hit": True,
-                },
-            }
-
-    transferred = 0
-    if spec.archives:
-        # 部署即安装：按资产包下载、传输并解包到绑定目录，不依赖节点预置数据
-        if source is None:
-            raise DeploymentStepError(
-                "dataset_archive_unavailable",
-                "缺少对象存储访问，无法下载数据集资产包",
-                {"component_key": spec.component_key},
-            )
-        for archive in spec.archives:
-            binding = str(archive["binding"])
-            target = str(spec.bindings[binding]).rstrip("/")
-            if report is not None:
-                report("downloading", transferred)
-            fetched = source.fetch(
-                key_prefix=spec.asset_prefix,
-                object_name=str(archive["object"]),
-                sha256=str(archive["sha256"]),
-                size=archive.get("size"),
-                progress=(
-                    lambda done, _base=transferred: report("downloading", _base + done)
-                )
-                if report
-                else None,
-            )
-            log(
-                "downloading",
-                f"{archive['object']}: "
-                + (
-                    "缓存命中，零下载"
-                    if fetched.cache_hit
-                    else f"已下载 {fetched.transferred_bytes} 字节"
-                ),
-            )
-            remote = (
-                f"{node.staging_dir}/{str(archive['sha256'])[:16]}-{archive['object']}"
-            )
-            if report is not None:
-                report("transferring", transferred)
-            node.upload(
-                fetched.path,
-                remote,
-                progress=(
-                    lambda done, _base=transferred: report("transferring", _base + done)
-                )
-                if report
-                else None,
-            )
-            log("transferring", f"已传输 {archive['object']} 到 {remote}")
-            if node.remote_sha256(remote) != str(archive["sha256"]):
-                raise DeploymentStepError(
-                    "transfer_checksum_mismatch",
-                    "数据集资产包摘要与清单不一致",
-                    {"object": archive["object"], "remote": remote},
-                )
-            node.run(["mkdir", "-p", target], timeout=60)
-            if report is not None:
-                report("installing", transferred + fetched.size)
-            node.run(["tar", "--zstd", "-xf", remote, "-C", target], timeout=3600)
-            node.remove(remote)
-            transferred += fetched.transferred_bytes
-            log("installing", f"解包 {archive['object']} → {target}")
-
+    bindings: dict[str, str] | None = None,
+) -> tuple[list[dict], list[dict]]:
+    active = bindings or spec.bindings or {}
     problems: list[dict] = []
     for item in spec.files:
-        target = f"{str(spec.bindings[str(item['binding'])]).rstrip('/')}/{item['path']}"
+        target = f"{str(active[str(item['binding'])]).rstrip('/')}/{item['path']}"
         actual = node.remote_sha256(target)
         if actual == item["sha256"]:
             continue
@@ -995,7 +901,7 @@ def execute_dataset_component(
         )
         log("verifying", f"资产文件不符: {target}")
     for item in spec.directories:
-        base = str(spec.bindings[str(item["binding"])]).rstrip("/")
+        base = str(active[str(item["binding"])]).rstrip("/")
         relative = str(item.get("path") or "").strip()
         target = base if relative in {"", "."} else f"{base}/{relative}"
         entries = node.count_entries(target)
@@ -1051,31 +957,40 @@ def execute_dataset_component(
             f"{len(missing_cases)}/{len(spec.cases)} 个 case 镜像未就绪，首个："
             f"{missing_cases[0]['case_id']}",
         )
-    if problems or missing_cases:
-        missing = any(
-            item["kind"] in {"file_missing", "directory_missing", "directory_too_small"}
-            for item in problems
-        ) or any(item["actual"] is None for item in missing_cases)
-        # 错误信息直接带上首个缺失项，页面无需展开日志即可定位到具体路径或 case
-        if problems:
-            detail = f"：{problems[0]['kind']} {problems[0].get('path')}"
-        else:
-            detail = (
-                f"：case {missing_cases[0]['case_id']} 镜像未就绪"
-                f"（{missing_cases[0]['reference']}）"
-            )
-        raise DeploymentStepError(
-            "asset_missing" if missing else "asset_digest_mismatch",
-            f"数据集 {spec.component_key}@{version} 在目标节点未就绪{detail}",
-            {
-                "problems": problems[:20],
-                "missing_cases": missing_cases[:20],
-                "problem_count": len(problems) + len(missing_cases),
-            },
-        )
+    return problems, missing_cases
 
-    if report is not None:
-        report("installing", 0)
+
+def _raise_dataset_problems(
+    spec: ComponentSpec,
+    version: str,
+    problems: list[dict],
+    missing_cases: list[dict],
+) -> None:
+    if not problems and not missing_cases:
+        return
+    missing = any(
+        item["kind"] in {"file_missing", "directory_missing", "directory_too_small"}
+        for item in problems
+    ) or any(item["actual"] is None for item in missing_cases)
+    if problems:
+        detail = f"：{problems[0]['kind']} {problems[0].get('path')}"
+    else:
+        detail = (
+            f"：case {missing_cases[0]['case_id']} 镜像未就绪"
+            f"（{missing_cases[0]['reference']}）"
+        )
+    raise DeploymentStepError(
+        "asset_missing" if missing else "asset_digest_mismatch",
+        f"数据集 {spec.component_key}@{version} 在目标节点未就绪{detail}",
+        {
+            "problems": problems[:20],
+            "missing_cases": missing_cases[:20],
+            "problem_count": len(problems) + len(missing_cases),
+        },
+    )
+
+
+def _write_dataset_marker(spec: ComponentSpec, version: str, marker_path: str, node) -> None:
     node.write_text(
         marker_path,
         json.dumps(
@@ -1085,12 +1000,214 @@ def execute_dataset_component(
                 "manifest_sha256": spec.sha256,
                 "bindings": spec.bindings,
                 "files": [{"path": item["path"], "sha256": item["sha256"]} for item in spec.files],
+                "directories": [
+                    {
+                        "binding": item["binding"],
+                        "path": item.get("path") or "",
+                        "min_entries": item.get("min_entries"),
+                    }
+                    for item in spec.directories
+                ],
                 "cases": {"total": len(spec.cases)},
             },
             sort_keys=True,
         )
         + "\n",
     )
+
+
+def execute_dataset_component(
+    spec: ComponentSpec,
+    *,
+    node,
+    log: Callable[[str, str], None],
+    report: Callable[[str, int], None] | None = None,
+    force: bool = False,
+    source: ReleaseSource | None = None,
+) -> dict:
+    """按资产目录核对节点文件、目录与 case 镜像，通过后写标记并登记路径。
+
+    零下载跳过路径同样核对实际文件/目录/case 镜像；强制准备先解包到临时目录，
+    复验通过后原子切换，失败不覆盖现有资产。
+    """
+    if not spec.bindings:
+        raise DeploymentStepError(
+            "dataset_binding_missing",
+            "数据集组件缺少节点绑定",
+            {"component_key": spec.component_key},
+        )
+    version = str(spec.asset_version or "")
+    primary = str(spec.target_dir or next(iter(spec.bindings.values()))).rstrip("/")
+    marker_path = f"{primary}/{DATASET_MARKER}"
+    if report is not None:
+        report("checking", 0)
+    log("checking", f"核对数据集资产 {spec.component_key}@{version} 于 {primary}")
+
+    if not (force or spec.force):
+        current = node.read_text(marker_path)
+        payload: dict = {}
+        if current:
+            try:
+                payload = json.loads(current)
+            except json.JSONDecodeError:
+                payload = {}
+        if (
+            payload.get("manifest_sha256") == spec.sha256
+            and payload.get("bindings") == spec.bindings
+        ):
+            problems, missing_cases = _verify_dataset_content(spec, node, log)
+            if not problems and not missing_cases:
+                if report is not None:
+                    report("verifying", 0)
+                log("verifying", "节点资产标记与内容一致，跳过准备（零下载）")
+                return {
+                    "state": "skipped",
+                    "stage": "skipped",
+                    "transferred_bytes": 0,
+                    "path": primary,
+                    "sha256": spec.sha256,
+                    "cache_hit": True,
+                    "receipt": {
+                        "kind": "dataset",
+                        "dataset_key": spec.component_key,
+                        "dataset_version": version,
+                        "manifest_sha256": spec.sha256,
+                        "bindings": spec.bindings,
+                        "path": primary,
+                        "marker": marker_path,
+                        "files_verified": len(spec.files),
+                        "directories_verified": len(spec.directories),
+                        "cases_verified": len(spec.cases),
+                        "cache_hit": True,
+                    },
+                }
+            log("verifying", "标记一致但节点内容缺失或漂移，重新执行准备")
+
+    transferred = 0
+    staging_by_binding: dict[str, str] = {}
+    try:
+        if spec.archives:
+            if source is None:
+                raise DeploymentStepError(
+                    "dataset_archive_unavailable",
+                    "缺少对象存储访问，无法下载数据集资产包",
+                    {"component_key": spec.component_key},
+                )
+            for archive in spec.archives:
+                binding = str(archive["binding"])
+                target = str(spec.bindings[binding]).rstrip("/")
+                staging = f"{target}.autoeval-staging-{uuid.uuid4().hex[:12]}"
+                if report is not None:
+                    report("downloading", transferred)
+                fetched = source.fetch(
+                    key_prefix=spec.asset_prefix,
+                    object_name=str(archive["object"]),
+                    sha256=str(archive["sha256"]),
+                    size=archive.get("size"),
+                    progress=(
+                        (lambda done, _base=transferred: report("downloading", _base + done))
+                        if report
+                        else None
+                    ),
+                )
+                log(
+                    "downloading",
+                    f"{archive['object']}: "
+                    + (
+                        "缓存命中，零下载"
+                        if fetched.cache_hit
+                        else f"已下载 {fetched.transferred_bytes} 字节"
+                    ),
+                )
+                remote = (
+                    f"{node.staging_dir}/{str(archive['sha256'])[:16]}-{archive['object']}"
+                )
+                if report is not None:
+                    report("transferring", transferred)
+                node.upload(
+                    fetched.path,
+                    remote,
+                    progress=(
+                        (lambda done, _base=transferred: report("transferring", _base + done))
+                        if report
+                        else None
+                    ),
+                )
+                log("transferring", f"已传输 {archive['object']} 到 {remote}")
+                if node.remote_sha256(remote) != str(archive["sha256"]):
+                    raise DeploymentStepError(
+                        "transfer_checksum_mismatch",
+                        "数据集资产包摘要与清单不一致",
+                        {"object": archive["object"], "remote": remote},
+                    )
+                node.run(["mkdir", "-p", staging], timeout=60)
+                if report is not None:
+                    report("installing", transferred + fetched.size)
+                node.run(["tar", "--zstd", "-xf", remote, "-C", staging], timeout=3600)
+                node.remove(remote)
+                staging_by_binding[binding] = staging
+                transferred += fetched.transferred_bytes
+                log("installing", f"解包 {archive['object']} → {staging}（待复验后切换）")
+
+        verify_bindings = {
+            **spec.bindings,
+            **{binding: path for binding, path in staging_by_binding.items()},
+        }
+        problems, missing_cases = _verify_dataset_content(
+            spec, node, log, bindings=verify_bindings
+        )
+        _raise_dataset_problems(spec, version, problems, missing_cases)
+
+        # 复验通过后再原子切换到最终绑定目录；失败保留原资产
+        backups: dict[str, str] = {}
+        committed: list[str] = []
+        try:
+            for binding, staging in staging_by_binding.items():
+                target = str(spec.bindings[binding]).rstrip("/")
+                parent = target.rsplit("/", 1)[0] if "/" in target else "."
+                node.run(["mkdir", "-p", parent], timeout=60)
+            for binding, staging in staging_by_binding.items():
+                target = str(spec.bindings[binding]).rstrip("/")
+                backup = f"{target}.autoeval-backup-{uuid.uuid4().hex[:12]}"
+                exists = _remote_exists(node, target)
+                if exists:
+                    node.run(["mv", target, backup], timeout=60)
+                    backups[binding] = backup
+                node.run(["mv", staging, target], timeout=60)
+                committed.append(binding)
+        except Exception:
+            for binding in reversed(committed):
+                target = str(spec.bindings[binding]).rstrip("/")
+                backup = backups.get(binding)
+                try:
+                    node.run(["rm", "-rf", target], timeout=60)
+                    if backup:
+                        node.run(["mv", backup, target], timeout=60)
+                except Exception:
+                    log.debug("回滚数据集目录失败 target=%s", target, exc_info=True)
+            for binding, staging in staging_by_binding.items():
+                if binding not in committed:
+                    try:
+                        node.run(["rm", "-rf", staging], timeout=60)
+                    except Exception:
+                        log.debug("清理数据集临时目录失败 staging=%s", staging, exc_info=True)
+            raise
+        for binding, backup in backups.items():
+            try:
+                node.run(["rm", "-rf", backup], timeout=60)
+            except Exception:
+                log.debug("清理数据集备份目录失败 backup=%s", backup, exc_info=True)
+        staging_by_binding.clear()
+    finally:
+        for staging in staging_by_binding.values():
+            try:
+                node.run(["rm", "-rf", staging], timeout=60)
+            except Exception:
+                log.debug("清理数据集临时目录失败 staging=%s", staging, exc_info=True)
+
+    if report is not None:
+        report("installing", 0)
+    _write_dataset_marker(spec, version, marker_path, node)
     log("installing", f"写入资产标记 {marker_path}")
     if report is not None:
         report("verifying", 0)
@@ -1122,6 +1239,17 @@ def execute_dataset_component(
             "resumed_from": 0,
         },
     }
+
+
+def _remote_exists(node, path: str) -> bool:
+    """检查远端路径是否存在；不存在时 test 返回非零视为 False。"""
+    try:
+        result = node.run(["test", "-e", path], timeout=30)
+    except Exception:  # noqa: BLE001 - test 非零或传输失败按不存在处理
+        return False
+    if isinstance(result, tuple):
+        return bool(result[0] == 0)
+    return result is not None
 
 
 def execute_component(
@@ -1184,6 +1312,124 @@ def test_download_connectivity(settings, entry: dict, download_mode: str, object
             "elapsed_ms": int((time.monotonic() - started) * 1000),
             "error": str(exc)[:400],
         }
+
+
+def verify_release_entry_artifacts(
+    entry: dict, manifest: dict, signature: dict, public_key: str
+) -> None:
+    """核对发布清单摘要、Ed25519 签名及索引条目字段，拒绝被篡改的发布。"""
+    from autoeval.resources.release_signature import (
+        manifest_digest,
+        verify_manifest_signature,
+    )
+
+    digest = manifest_digest(manifest)
+    expected_digest = str(entry.get("manifest_sha256") or "")
+    if digest != expected_digest:
+        raise DeploymentStepError(
+            "release_manifest_mismatch",
+            "发布清单摘要与索引条目不一致",
+            {"expected": expected_digest, "actual": digest},
+        )
+    if not str(public_key or "").strip():
+        raise DeploymentStepError(
+            "release_signature_unverified",
+            "未配置受信发布公钥，拒绝部署未验证发布",
+            {"manifest_sha256": expected_digest},
+        )
+    ok, reason = verify_manifest_signature(manifest, signature, public_key)
+    if not ok:
+        raise DeploymentStepError(
+            "release_signature_invalid",
+            f"发布清单签名校验失败: {reason}",
+            {"manifest_sha256": expected_digest, "reason": reason},
+        )
+    for field in ("tool", "scenario", "runtime_version", "arch", "image_id", "os"):
+        if str(manifest.get(field) or "") != str(entry.get(field) or ""):
+            raise DeploymentStepError(
+                "release_manifest_mismatch",
+                f"发布清单字段 {field} 与索引条目不一致",
+                {
+                    "field": field,
+                    "manifest": manifest.get(field),
+                    "index": entry.get(field),
+                },
+            )
+    manifest_objects = {
+        str(item.get("name")): {
+            "size": item.get("size"),
+            "sha256": item.get("sha256"),
+        }
+        for item in manifest.get("objects") or []
+        if isinstance(item, dict)
+    }
+    entry_objects = {
+        str(item.get("name")): {
+            "size": item.get("size"),
+            "sha256": item.get("sha256"),
+        }
+        for item in entry.get("objects") or []
+        if isinstance(item, dict)
+    }
+    if entry_objects and manifest_objects != entry_objects:
+        raise DeploymentStepError(
+            "release_manifest_mismatch",
+            "发布清单对象列表与索引条目不一致",
+            {"manifest": manifest_objects, "index": entry_objects},
+        )
+    if manifest.get("host_assets") != entry.get("host_assets"):
+        raise DeploymentStepError(
+            "release_manifest_mismatch",
+            "发布清单宿主机辅助资产与索引条目不一致",
+            {"manifest": manifest.get("host_assets"), "index": entry.get("host_assets")},
+        )
+
+
+def _release_object_store(settings):
+    from autoeval.resources import runtime_deployments
+
+    release_store = getattr(runtime_deployments, "release_store", None)
+    if release_store is not None:
+        store = release_store(settings)
+        import boto3
+        from botocore.config import Config
+
+        client = boto3.client(
+            "s3",
+            endpoint_url=store["endpoint"],
+            aws_access_key_id=store["access_key"],
+            aws_secret_access_key=store["secret_key"],
+            region_name="us-east-1",
+            config=Config(connect_timeout=3, read_timeout=30, retries={"max_attempts": 2}),
+        )
+        return client, store["bucket"]
+    from autoeval.catalog.datasets import storage
+
+    return storage(settings), settings.s3_bucket
+
+
+def _verify_release_entry(settings, entry: dict) -> None:
+    client, bucket = _release_object_store(settings)
+    prefix = release_key_prefix(entry)
+    try:
+        manifest = json.loads(
+            client.get_object(Bucket=bucket, Key=f"{prefix}/manifest.json")["Body"].read()
+        )
+        signature = json.loads(
+            client.get_object(Bucket=bucket, Key=f"{prefix}/manifest.sig")["Body"].read()
+        )
+    except Exception as exc:
+        raise DeploymentStepError(
+            "release_manifest_unavailable",
+            f"读取发布清单或签名失败: {exc}",
+            {"manifest_sha256": entry.get("manifest_sha256")},
+        ) from exc
+    verify_release_entry_artifacts(
+        entry,
+        manifest,
+        signature,
+        str(getattr(settings, "release_public_key", "") or ""),
+    )
 
 
 def _release_context(settings, deployment: RuntimeDeployment) -> tuple[dict, dict[tuple[str, str], dict]]:
@@ -1428,7 +1674,7 @@ async def _upsert_asset(session, deployment, component: DeploymentComponent) -> 
             setattr(row, key, value)
 
 
-async def _finalize(
+async def _finalize_once(
     sessions,
     deployment_id,
     entry: dict,
@@ -1444,6 +1690,19 @@ async def _finalize(
         )
         if deployment is None:
             raise DeploymentStepError("deployment_missing", "部署任务不存在")
+        # 同节点不同部署任务并发 finalize 时串行化库存 upsert，避免唯一约束冲突
+        sync_session = getattr(session, "sync_session", session)
+        bind = getattr(sync_session, "bind", None)
+        if bind is None and hasattr(sync_session, "get_bind"):
+            try:
+                bind = sync_session.get_bind()
+            except Exception:  # noqa: BLE001 - 无法判断方言时跳过 advisory lock
+                bind = None
+        if getattr(getattr(bind, "dialect", None), "name", None) == "postgresql":
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+                {"key": f"deploy-finalize:{deployment.ssh_resource_id}"},
+            )
         rows = (
             await session.scalars(
                 select(DeploymentComponent).where(
@@ -1500,6 +1759,26 @@ async def _finalize(
                             exc_info=True,
                         )
         return deployment.status
+
+
+async def _finalize(
+    sessions,
+    deployment_id,
+    entry: dict,
+    dataset_assets: dict | None = None,
+    settings=None,
+) -> str:
+    """库存 upsert 冲突时短暂重试，避免部署状态因并发提交回滚。"""
+    for attempt in range(3):
+        try:
+            return await _finalize_once(
+                sessions, deployment_id, entry, dataset_assets, settings
+            )
+        except IntegrityError:
+            if attempt == 2:
+                raise
+            await asyncio.sleep(0.05 * (attempt + 1))
+    raise RuntimeError("unreachable")
 
 
 async def _fail_pending(sessions, deployment_id, plan, exc: Exception) -> None:
@@ -1621,6 +1900,7 @@ async def run_deployment(sessions, settings, deployment_id: uuid.UUID) -> dict:
         entry, dataset_assets = await asyncio.to_thread(
             _release_context, settings, deployment
         )
+        await asyncio.to_thread(_verify_release_entry, settings, entry)
         from autoeval.resources.ssh_resources import connection_for
 
         connection = connection_for(binding, settings)

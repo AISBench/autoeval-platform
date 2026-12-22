@@ -640,10 +640,22 @@ def retryable_components(components: list[dict], keys: list[str]) -> list[dict]:
 
 
 def apply_default(values: list[dict], manifest_sha256: str) -> list[dict]:
-    """默认版本映射独立更新：同一作用域只保留一个默认项。"""
-    if not any(item.get("manifest_sha256") == manifest_sha256 for item in values):
+    """默认版本映射独立更新：同一作用域只保留一个默认项，目标必须已安装。"""
+    target = next(
+        (item for item in values if item.get("manifest_sha256") == manifest_sha256),
+        None,
+    )
+    if target is None:
         raise DeploymentError(
             404, "inventory_not_found", "该版本未安装到目标节点", {"manifest_sha256": manifest_sha256}
+        )
+    state = target.get("state")
+    if state is not None and state != "installed":
+        raise DeploymentError(
+            409,
+            "runtime_not_installed",
+            "目标版本尚未安装完成，不能设为默认",
+            {"manifest_sha256": manifest_sha256, "state": state},
         )
     for item in values:
         item["is_default"] = item.get("manifest_sha256") == manifest_sha256
@@ -1277,6 +1289,7 @@ async def switch_default_runtime(
                     {
                         "manifest_sha256": row.manifest_sha256,
                         "is_default": row.is_default,
+                        "state": row.state,
                         "row": row,
                     }
                     for row in rows
