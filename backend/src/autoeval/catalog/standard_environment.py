@@ -6,7 +6,9 @@ from autoeval.catalog.standard_compilation import BENCHMARKS, leaves, read_repos
 from autoeval.resources.node_inventory import SharedImage, planning_config
 
 
-def repository_environment(entry, body, settings, registered, history=(), *, automatic=False):
+def repository_environment(
+    entry, body, settings, registered, history=(), *, automatic=False, deployments=None
+):
     from autoeval.planning.planning_transport import readonly_mount_paths
 
     config = planning_config(settings)
@@ -70,6 +72,23 @@ def repository_environment(entry, body, settings, registered, history=(), *, aut
                 roots.add(binding["ais_bench_root"])
             if binding.get(path_key):
                 mounts.add(binding[path_key])
+    deployed = [
+        deployments[str(item)]
+        for item in (body.resource_ids or [])
+        if deployments and str(item) in (deployments or {})
+    ]
+    if deployed:
+        # 平台部署的 Runtime 自带工具源码（镜像内固定根），数据目录直接来自资产绑定路径
+        targets: list[str] = []
+        for item in deployed:
+            if item.get("tool_root"):
+                roots.add(item["tool_root"])
+            mounts.update(item.get("mounts") or [])
+            for mount in item.get("mounts") or []:
+                if mount not in targets:
+                    targets.append(mount)
+        if not directory and len(targets) == 1:
+            directory = targets[0]
     if body.resource_ids and selected_nodes:
         # Selected shared-image nodes own the executable source and dataset roots.
         image_roots = {node_root for node_root, _ in selected_nodes}
@@ -97,11 +116,11 @@ def repository_environment(entry, body, settings, registered, history=(), *, aut
         root = next(iter(image_roots))
         mounts = set(candidates)
     else:
-        if not directory and len(mounts) > 1:
+        if not directory and len(mounts) > 1 and not deployed:
             raise ValueError("候选资源登记了多个数据目录，请选择资源或在配置详情指定目录")
         if not root and len(roots) > 1:
             raise ValueError("候选资源使用不同的 AISBench 源码目录，请选择资源或指定目录")
-    if body.resource_ids and not (root or roots):
+    if body.resource_ids and not (root or roots) and not deployed:
         family = "Harbor" if agent else "AISBench"
         raise ValueError(
             f"所选服务器没有登记 {dataset} 的 {family} 执行模板或源码目录；"
