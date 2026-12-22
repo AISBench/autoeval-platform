@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -29,12 +30,24 @@ CASES = json.loads(FIXTURE.read_text(encoding="utf-8"))["cases"]
 CASE_BY_NAME = {case["name"]: case for case in CASES}
 
 
+AGE_WARNING = re.compile(r"服务器资源快照已 [\d.]+ 天未更新")
+
+
+def _normalize(report):
+    result = {key: value for key, value in report.items() if key != "generated_at"}
+    result["warnings"] = [
+        AGE_WARNING.sub("服务器资源快照已 <age> 天未更新", warning)
+        for warning in result.get("warnings", [])
+    ]
+    return result
+
+
 def _golden_report(case):
-    return {key: value for key, value in case["report"].items() if key != "generated_at"}
+    return _normalize(case["report"])
 
 
 def _stable(report):
-    return {key: value for key, value in report.items() if key != "generated_at"}
+    return _normalize(report)
 
 
 def _accuracy_inputs(recommend=True, repeat=1):
