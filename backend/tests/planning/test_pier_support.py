@@ -3,6 +3,11 @@
 import json
 from pathlib import Path
 
+from autoeval.planning.planning_engine import (
+    apply_concurrency,
+    concurrency_field,
+    planning_task_type,
+)
 from autoeval_planner.config import (
     ResourceSpec,
     SimulationSpec,
@@ -13,8 +18,6 @@ from autoeval_planner.config import (
 )
 from autoeval_planner.library.db import Library
 from autoeval_planner.taskset import plan_tasks
-
-from autoeval.planning.planning_engine import apply_concurrency, concurrency_field, planning_task_type
 
 
 def test_plan_pier_config_reads_n_concurrent(tmp_path: Path):
