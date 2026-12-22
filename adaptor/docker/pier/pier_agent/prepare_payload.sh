@@ -108,7 +108,7 @@ prepare_miniswe() {
 }
 
 verify_payload() {
-    if find "$WHEELS" -mindepth 1 ! -name .gitkeep | grep -q .; then
+    if [ -n "$(find "$WHEELS" -mindepth 1 ! -name .gitkeep -print -quit)" ]; then
         [ -f "$WHEELS/SHA256SUMS" ] || die "wheels 非空但缺少 SHA256SUMS"
         (cd "$WHEELS" && sha256sum --quiet -c SHA256SUMS)
         ls "$WHEELS"/datacurve_pier-"${PIER_VERSION}"-*.whl >/dev/null 2>&1 \
@@ -117,7 +117,7 @@ verify_payload() {
     else
         echo "wheels: 空（构建将回退在线安装）"
     fi
-    if find "$MINISWE" -mindepth 1 ! -name .gitkeep | grep -q .; then
+    if [ -n "$(find "$MINISWE" -mindepth 1 ! -name .gitkeep -print -quit)" ]; then
         [ -f "$MINISWE/SHA256SUMS" ] || die "miniswe 非空但缺少 SHA256SUMS"
         (cd "$MINISWE" && sha256sum --quiet -c SHA256SUMS)
         local required

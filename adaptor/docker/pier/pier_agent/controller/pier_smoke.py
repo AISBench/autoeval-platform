@@ -21,6 +21,7 @@ def _run(python: str, code: str) -> str:
         check=True,
         capture_output=True,
         text=True,
+        env={**os.environ, "MSWEA_SILENT_STARTUP": "1"},
     )
     return result.stdout.strip()
 
