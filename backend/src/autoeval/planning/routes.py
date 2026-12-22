@@ -464,6 +464,8 @@ class DatasetEnvironmentPreview(BaseModel):
     image_id: str | None
     readonly_mounts: list[str | dict[str, str]]
     blocking_reasons: list[str]
+    # 场景库存解析结果：唯一 Runtime 身份、数据集准备状态与阻塞原因
+    runtime_selection: dict | None = None
 
 
 @router.post("/resources/preview", response_model=Envelope[list[DatasetEnvironmentPreview]])

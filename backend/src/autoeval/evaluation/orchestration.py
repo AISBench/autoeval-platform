@@ -58,7 +58,7 @@ from autoeval.planning.planning_transport import (
     PlanningDocker,
     PlanningRemoteContainer,
     RecordedContainerMissing,
-    execution_template,
+    current_template_matches,
     isolated_transport,
     transport,
 )
@@ -483,6 +483,22 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                     stored.finished_at = datetime.now(UTC)
                     stored.summary = {"reason": "frozen_inputs_missing", "dispatch_reconciled": True}
                     continue
+                from autoeval.evaluation.freeze import frozen_drift
+
+                drift = await frozen_drift(
+                    session, child.payload, child.payload.get("assigned_resource_id")
+                )
+                if drift:
+                    # 冻结身份与当前库存不一致：派发前阻塞，旧任务按原快照继续
+                    stored = await session.get_one(type(child), child.id, with_for_update=True)
+                    stored.state = "failed"
+                    stored.finished_at = datetime.now(UTC)
+                    stored.summary = {
+                        "reason": "frozen_identity_drift",
+                        "drift": drift[:10],
+                        "dispatch_reconciled": True,
+                    }
+                    continue
                 if round_id:
                     blocker = await follow_up_target_blocker(session, settings, frozen)
                     blocker = blocker or await follow_up_budget_blocker(
@@ -549,11 +565,8 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                 compilation = execution_compilation(compilation)
                 execution_secret = route["api_key"] if route else secret
                 if isolated:
-                    if (
-                        execution_template(
-                            settings, child.payload["assigned_resource_id"], child.payload
-                        )
-                        != child.payload["execution_template"]
+                    if not await current_template_matches(
+                        session, settings, child.payload
                     ):
                         await update_child(
                             sessions,

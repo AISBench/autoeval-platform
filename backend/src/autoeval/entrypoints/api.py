@@ -9,6 +9,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from temporalio.client import Client
 
@@ -43,11 +44,14 @@ from autoeval.reporting.langfuse_integration import router as langfuse_router
 from autoeval.reporting.leaderboards import router as leaderboard_router
 from autoeval.reporting.reports import router as reports_router
 from autoeval.reporting.unified_outputs import router as unified_outputs_router
+from autoeval.resources.deployment_execution import reconcile_interrupted_deployments
 from autoeval.resources.docker_bindings import router as resources_router
+from autoeval.resources.runtime_deployments import router as runtime_deployments_router
 from autoeval.resources.ssh_resources import router as ssh_resources_router
 from autoeval.resources.targets import router as targets_router
 
 request_log = logging.getLogger("autoeval.request")
+deployment_log = logging.getLogger("autoeval.deployments")
 
 IDENTITY_CLEANUP_INTERVAL_SECONDS = 3600
 CONFIG_OVERLAY_RETRY_SECONDS = 5
@@ -87,6 +91,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             config_task = asyncio.create_task(_config_overlay_retry(app))
         # 过期登录 state 与会话行：启动即清理一次，此后每小时一轮
         await cleanup_expired_identity_rows(app.state.sessions)
+        # 进程重启后后台部署任务已丢失：把非终态组件标为待对账，由管理员重试时先核对远端
+        try:
+            reconciled = await reconcile_interrupted_deployments(app.state.sessions)
+            if reconciled:
+                deployment_log.warning("已将 %s 个中断的部署任务标记为待对账", reconciled)
+        except SQLAlchemyError:
+            deployment_log.exception("启动时部署对账失败")
         cleanup_task = asyncio.create_task(_identity_cleanup_loop(app))
         try:
             yield
@@ -125,6 +136,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(registry_router, dependencies=user_guard)
     app.include_router(targets_router, dependencies=user_guard)
     app.include_router(ssh_resources_router, dependencies=user_guard)
+    # 部署与库存管理仅管理员可用；路由内自带 require_admin 以记录审计 actor
+    app.include_router(runtime_deployments_router, dependencies=admin_guard)
     app.include_router(resources_router, dependencies=user_guard)
     if settings.environment in {"development", "test"}:
         app.include_router(runs_router, dependencies=user_guard)

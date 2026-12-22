@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from autoeval.planning.artifacts import PREFLIGHT_TTL, artifact
 from autoeval.planning.models import PlanningArtifact, PlanningJob
-from autoeval.planning.planning_transport import execution_template
+from autoeval.planning.planning_transport import current_template_matches
 from autoeval.planning.preflight_slots import (
     PreflightCancelled,
     PreflightDeferred,
@@ -29,10 +29,7 @@ def evidence_expires_at(evidence):
 
 
 async def fresh_result(session, settings, item, key):
-    if (
-        execution_template(settings, item["assigned_resource_id"], item)
-        != item["execution_template"]
-    ):
+    if not await current_template_matches(session, settings, item):
         return None
     now = datetime.now(UTC)
     prior = await session.scalar(
@@ -124,10 +121,8 @@ async def cached_isolated_check(sessions, settings, job_id, item, check, report,
     # the matching container for uuid5(job, task).
     if recover:
         try:
-            unchanged = (
-                execution_template(settings, item["assigned_resource_id"], item)
-                == item["execution_template"]
-            )
+            async with sessions() as session:
+                unchanged = await current_template_matches(session, settings, item)
         except (OSError, ValueError, KeyError):
             unchanged = False
         if outcome or not unchanged:
