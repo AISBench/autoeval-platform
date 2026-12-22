@@ -58,6 +58,20 @@ def test_repeated_dataset_estimate_uses_all_copies_and_shared_parameters(tmp_pat
         assert report["plan"]["dataset_concurrency"] == 2
 
 
+def test_pier_planning_is_explicitly_disabled(tmp_path):
+    from autoeval.planning.planning_engine import planning_blocker
+
+    data = inputs()
+    data["tasks"][0]["compilation"]["config"] = {
+        "tool": "pier",
+        "subcommand": "pier_agent",
+        "params": {"path": "/data/pier/tasks", "n_concurrent": 1},
+    }
+    assert planning_blocker(data) and "暂不支持" in planning_blocker(data)
+    with pytest.raises(ValueError, match="暂不支持"):
+        calculate(data, {"decode_tps": 100, "max_concurrency": 4}, None, [], tmp_path)
+
+
 def test_preflight_selection_tracks_compilation_manifest_and_profile():
     data = inputs()
     data["tasks"][0].update(

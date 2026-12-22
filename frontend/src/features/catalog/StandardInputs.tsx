@@ -65,12 +65,22 @@ type SavedEnvironment = {
 
 function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersion; preferredTargetId?: string; onSaved: () => void }) {
   const agentDataset = ["DeepSWE", "AutomationBench"].includes(entry.benchmark);
+  let standardConfig: { tool?: string; subcommand?: string } = {};
+  try {
+    const raw = entry.files?.["standard_config.json"]?.raw;
+    if (raw) standardConfig = JSON.parse(raw);
+  } catch {
+    standardConfig = {};
+  }
+  const standardSubcommand = standardConfig.subcommand || (agentDataset ? "harbor_agent" : "llm_accuracy");
+  const standardTool = standardConfig.tool || (standardSubcommand === "pier_agent" ? "pier" : "ais_bench");
+  const pier = standardSubcommand === "pier_agent";
   const [models, setModels] = useState<Model[]>([]);
   const [targets, setTargets] = useState<Target[]>([]);
   const [modelId, setModelId] = useState("");
   const [targetId, setTargetId] = useState("");
   const [mappingLoading, setMappingLoading] = useState(true);
-  const [adjustments, setAdjustments] = useState(JSON.stringify({ tool: "ais_bench", subcommand: agentDataset ? "harbor_agent" : "llm_accuracy", params: {} }, null, 2));
+  const [adjustments, setAdjustments] = useState(JSON.stringify({ tool: standardTool, subcommand: standardSubcommand, params: {} }, null, 2));
   function standardPath(key: string) {
     const value = entry.locked_fields?.[`params.${key}`];
     return typeof value === "string" && value.startsWith("/") ? value : "";
@@ -144,7 +154,7 @@ function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersio
   const samePath = directories.every(row => row.value.trim() === firstRoot);
   const effectiveRoot = directories.length ? (samePath ? firstRoot : "") : lockedRoot || sharedImage?.tool_root || toolRoot || "";
   const missingPath = directories.some(row => !row.value.trim());
-  const pathIssue = sharedImage && lockedRoot && lockedRoot !== sharedImage.tool_root
+  const pathIssue = pier ? "" : sharedImage && lockedRoot && lockedRoot !== sharedImage.tool_root
     ? "标准锁定源码目录与统一镜像不一致，请核对配置。" : boundIds.length < 2 ? "" : missingPath ? "请确认所选执行配置共用的源码目录。"
     : !samePath ? "当前快照仅支持一个源码目录，请将不同目录的资源分别保存为执行配置。" : "";
   const [result, setResult] = useState<Compilation | null>(null);
@@ -187,7 +197,7 @@ function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersio
       const response = await apiPost<{ candidate: { model_id: string | null; target_id: string | null; template: unknown; template_version: string }; preview: Compilation; template_source: string; notes: string[] }>(`/standard-inputs/${entry.id}/autocomplete`, {
         model_id: modelId || null, target_id: targetId || null, execution,
         adjustments: JSON.parse(adjustments), datasets_dir: datasetsDir || null,
-        task_path: taskPath || null, tool_root: effectiveRoot || null, resource_ids: boundIds,
+        task_path: taskPath || null, tool_root: pier ? null : effectiveRoot || null, resource_ids: boundIds,
       });
       setSuggestion({ ...response, changes: { version: response.candidate.template_version, template: response.candidate.template } });
       setModelId(response.candidate.model_id || ""); setTargetId(targets.find(t => t.id === response.candidate.target_id)?.id || "");
@@ -200,7 +210,7 @@ function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersio
       const snapshot = await apiPost<Compilation>(`/standard-inputs/${entry.id}/compile`, {
         input_policy: "repository", model_id: modelId || null, target_id: targetId || null,
         adjustments: JSON.parse(adjustments), execution,
-        datasets_dir: datasetsDir || null, task_path: taskPath || null, tool_root: effectiveRoot || null, resource_ids: boundIds,
+        datasets_dir: datasetsDir || null, task_path: taskPath || null, tool_root: pier ? null : effectiveRoot || null, resource_ids: boundIds,
       });
       setResult(snapshot);
       onSaved();
@@ -239,10 +249,10 @@ function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersio
         }} />
         {resourceError && <small role="status">{resourceError}</small>}
       </div>}<label>运行方式<select value={execution} onChange={(e) => { setExecution(e.target.value); setToolRoot(null); changed(); }}><option value="docker">Docker</option><option value="local">执行服务器本机</option></select></label>
-      {!directories.length && <label>AISBench 源码目录<input aria-label="AISBench 源码目录" value={effectiveRoot} readOnly={!!lockedRoot || !!sharedImage} onChange={(e) => { setToolRoot(e.target.value); changed(); }} placeholder="执行环境中的绝对路径" /></label>}
+      {!pier && !directories.length && <label>AISBench 源码目录<input aria-label="AISBench 源码目录" value={effectiveRoot} readOnly={!!lockedRoot || !!sharedImage} onChange={(e) => { setToolRoot(e.target.value); changed(); }} placeholder="执行环境中的绝对路径" /></label>}
       {!agentDataset ? <label>数据集目录<input aria-label="数据集目录" readOnly={!!sharedImage && !!standardPath("datasets_dir")} value={datasetsDir} onChange={(e) => { setDatasetsDir(e.target.value); changed(); }} /></label> : <label>任务目录<input readOnly={!!sharedImage && !!standardPath("path")} value={taskPath} onChange={(e) => { setTaskPath(e.target.value); changed(); }} placeholder="需与标准锁定路径一致" /></label>}
       {pathIssue && sharedImage && <small role="alert">{pathIssue}</small>}
-      {directories.length > 0 && <section className="ssh-directories" aria-label="所选资源的 AISBench 源码目录">
+      {!pier && directories.length > 0 && <section className="ssh-directories" aria-label="所选资源的 AISBench 源码目录">
         <header><h4>AISBench 源码目录</h4><span>{directories.length} 台主机</span></header>
         {directories.map(row => <div className="ssh-directory-row" key={row.id}>
           <div className="ssh-directory-label"><label htmlFor={`ssh-path-${row.id}`}>{row.name}</label>

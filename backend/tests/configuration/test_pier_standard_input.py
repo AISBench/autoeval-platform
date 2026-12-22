@@ -1,7 +1,10 @@
 """Pier（pier/pier_agent）标准输入编译契约。"""
 
+import copy
 import json
+import sys
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +16,7 @@ from autoeval.catalog.standard_compilation import (
     validate_config,
 )
 from autoeval.catalog.standard_inputs import Bundle, CompileInput
+from autoeval.planning.routes import CompilationCopy, apply_copy_changes, copy_changes
 
 STANDARD = {
     "tool": "pier",
@@ -105,3 +109,76 @@ def test_validate_config_rejects_cross_tool_subcommand():
             {"tool": "pier", "subcommand": "harbor_agent", "params": {}}
         )
     validate_config({"tool": "pier", "subcommand": "pier_agent", "params": {}})
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"max_num_workers": 1},
+        {"deps_path": "/opt/autoeval/agent-deps"},
+        {"n_concurrent_trials": 1},
+        {"agent_name": "mini-swe-agent"},
+        {"datasets": ["GPQA_Diamond"]},
+    ],
+)
+def test_pier_compile_rejects_harbor_and_accuracy_fields(params):
+    with pytest.raises(ValueError, match="Unknown adaptor parameters"):
+        validate_config({"tool": "pier", "subcommand": "pier_agent", "params": params})
+    entry = discover(_bundle())[0]
+    with pytest.raises(ValueError, match="Unknown adaptor parameters"):
+        compile_config(
+            entry,
+            _body(adjustments={"params": params}),
+            _target(),
+        )
+
+
+def test_pier_compile_rejects_harbor_fields_and_adapter_prepare_accepts_compiled(monkeypatch):
+    entry = discover(_bundle())[0]
+    compiled = compile_config(entry, _body(), _target())
+    params = compiled["config"]["params"]
+    assert "ais_bench_root" not in params
+    assert "max_num_workers" not in params
+
+    adaptor_src = Path(__file__).resolve().parents[3] / "adaptor" / "src"
+    if str(adaptor_src) not in sys.path:
+        sys.path.insert(0, str(adaptor_src))
+    from autoeval_adaptor.tools.pier.pier_agent import PierAgentAdapter
+
+    prepared = PierAgentAdapter().prepare(params)
+    assert prepared.tool == "pier"
+    assert prepared.subcommand == "pier_agent"
+    assert prepared.summary["n_concurrent"] == 1
+    assert prepared.summary["path"].replace("\\", "/") == "/data/pier/tasks"
+
+
+def test_pier_copy_without_tool_root_passes_preflight_contract():
+    entry = discover(_bundle())[0]
+    compiled = compile_config(entry, _body(), _target())
+    payload = copy.deepcopy(compiled)
+    # 历史副本残留的 AISBench 源码根应被清掉且不得再写入
+    payload["config"]["params"]["ais_bench_root"] = "/benchmark"
+    payload.setdefault("runtime_config", {})["ais_bench_root"] = "/benchmark"
+    body = CompilationCopy(
+        name="Pier 副本",
+        execution="docker",
+        directory="/data/pier/tasks",
+        concurrency=1,
+    )
+    changes = copy_changes(payload, body, uuid.uuid4())
+    apply_copy_changes(payload, changes)
+    validate_config(payload["config"])
+    params = payload["config"]["params"]
+    assert "ais_bench_root" not in params
+    assert "ais_bench_root" not in payload["runtime_config"]
+    assert params["path"] == "/data/pier/tasks"
+    assert params["n_concurrent"] == 1
+
+    adaptor_src = Path(__file__).resolve().parents[3] / "adaptor" / "src"
+    if str(adaptor_src) not in sys.path:
+        sys.path.insert(0, str(adaptor_src))
+    from autoeval_adaptor.tools.pier.pier_agent import PierAgentAdapter
+
+    prepared = PierAgentAdapter().prepare(params)
+    assert prepared.summary["n_concurrent"] == 1
+    assert prepared.summary["path"].replace("\\", "/") == "/data/pier/tasks"

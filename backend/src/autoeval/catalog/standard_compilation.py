@@ -159,6 +159,39 @@ ENVIRONMENT = {
     "model_names",
     "abbr",
 }
+# Pier 的工具参数与平台注入字段必须和 Adaptor ParamReader/PierAdapter.FIELDS 一致；
+# Harbor 的 max_num_workers / deps_path 等字段不会被 Pier 接受，编译期即拒绝。
+PIER_TOOL_FIELDS = {
+    "path",
+    "task_names",
+    "n_concurrent",
+    "n_attempts",
+    "max_retries",
+    "model_names",
+    "api_base",
+    "api_key",
+    "agent_env",
+    "environment_env",
+    "extra_allowed_hosts",
+    "timeout",
+    "override_timeout_sec",
+    "no_delete",
+    "debug",
+    "dataset_abbr",
+}
+PIER_PLATFORM_FIELDS = {
+    "abbr",
+    "work_dir",
+    "python_executable",
+    "execution",
+    "container_name",
+}
+PIER = PIER_TOOL_FIELDS | PIER_PLATFORM_FIELDS
+SUBCOMMAND_ALLOWED = {
+    "llm_accuracy": COMMON | ACCURACY,
+    "harbor_agent": COMMON | AGENT,
+    "pier_agent": PIER,
+}
 SERVER_ENVIRONMENT_FIELDS = {"ais_bench_root", "datasets_dir", "path", "execution"}
 
 
@@ -217,7 +250,7 @@ def validate_config(value):
         or not isinstance(value.get("params"), dict)
     ):
         raise ValueError("Expected tool/subcommand/params from the registered tools")
-    allowed = COMMON | (ACCURACY if subcommand == "llm_accuracy" else AGENT)
+    allowed = SUBCOMMAND_ALLOWED[subcommand]
     unknown = set(value["params"]) - allowed
     if unknown:
         raise ValueError("Unknown adaptor parameters: " + ", ".join(sorted(unknown)))
@@ -278,6 +311,7 @@ def validate_config(value):
         "use_timestamp",
         "trust_remote_code",
         "debug",
+        "no_delete",
         "purge_exception_cases",
         "keep_container",
         "dump_eval_details",
@@ -559,7 +593,7 @@ def compile_config(entry, body, target=None):
         and base["params"].get("agent_name") == "mini-swe-agent"
     ):
         environment["deps_path"] = "/opt/autoeval/mini-swe-agent.tar.gz"
-    if body.datasets_dir:
+    if body.datasets_dir and standard["subcommand"] != "pier_agent":
         environment["datasets_dir"] = body.datasets_dir
     if standard["subcommand"] == "pier_agent":
         # Pier 场景镜像不依赖 AISBench 源码根，任务目录由数据集资产挂载给出

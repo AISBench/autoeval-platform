@@ -2594,7 +2594,7 @@ export interface components {
              */
             execution: "local" | "docker";
             /** Tool Root */
-            tool_root: string;
+            tool_root?: string;
             /** Directory */
             directory: string;
             /** Concurrency */

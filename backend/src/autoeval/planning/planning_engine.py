@@ -9,6 +9,21 @@ from autoeval.catalog.standard_inputs import digest, leaves, validate_config
 
 PLANNER_REVISION = "0ee9abf49a57c5accc62df8900693cdcea88ea9a"
 DATASETS = {"GPQA", "MMMU-Pro", "DeepSWE", "AutomationBench"}
+# 固定 Planner 版本只实现 AISBench 两种任务场景；Pier 需先明确禁用估算/推荐入口。
+PLANNER_SUBCOMMANDS = frozenset({"llm_accuracy", "harbor_agent"})
+PLANNING_UNSUPPORTED_MESSAGE = (
+    "Pier（pier/pier_agent）暂不支持任务规划耗时估算与并发建议："
+    "当前固定 Planner 版本仅支持 ais_bench/llm_accuracy 与 ais_bench/harbor_agent；"
+    "请直接提交测评"
+)
+
+
+def planning_blocker(inputs: dict) -> str | None:
+    for item in inputs.get("tasks") or []:
+        config = (item.get("compilation") or {}).get("config") or {}
+        if config.get("tool") not in (None, "ais_bench") or config.get("subcommand") not in PLANNER_SUBCOMMANDS:
+            return PLANNING_UNSUPPORTED_MESSAGE
+    return None
 
 
 def selected_samples(config, samples):
@@ -120,6 +135,8 @@ def import_history(library, observations):
 
 def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
     """Build a private SQLite snapshot per job; database advisory lock owns cache writes."""
+    if reason := planning_blocker(inputs):
+        raise ValueError(reason)
     from autoeval_planner.config import parse_taskset
     from autoeval_planner.library.db import Library, ServerSnapshot
     from autoeval_planner.library.profile import profile_from_rows
