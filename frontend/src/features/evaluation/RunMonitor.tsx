@@ -1,3 +1,5 @@
+import { ChevronDown, CircleAlert } from "lucide-react";
+import { measurementLabel, type Measurement } from "../../shared/measurements";
 import { CopyIdentifier } from "../../shared/ui/CopyIdentifier";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { useEffect, useState, type ReactNode } from "react";
@@ -149,9 +151,11 @@ function OnlineBadcasePanel({ value }: { value?: OnlineBadcase | null }) {
   );
 }
 
-function MonitorProgress({ value, saved, error, terminal }: {
+type ProgressProps = {
   value: Monitor | null; saved?: ReturnType<typeof datasetSampleProgress>; error: boolean; terminal: boolean;
-}) {
+};
+
+function progressView({ value, saved, error, terminal }: ProgressProps) {
   const monitorCounts = sampleCounts(value?.finish_count, value?.total_count);
   const useSaved = saved && (saved.source === "archived_case_executions" || !monitorCounts);
   const counts = useSaved ? saved : monitorCounts;
@@ -165,6 +169,11 @@ function MonitorProgress({ value, saved, error, terminal }: {
   const waiting = terminal ? "未记录样本进度" : value?.collection_status === "waiting_tool" ? "等待作业启动" : stale ? "等待恢复采集" : "等待样本计数";
   const source = observation?.source === "archived_case_executions" ? "已归档"
     : known && (stale || kind === "last_observed" || (terminal && kind !== "final")) ? "最后观测" : "";
+  return { known, done, total, percent, stale, kind, waiting, source };
+}
+
+function MonitorProgress({ value, saved, error, terminal }: ProgressProps) {
+  const { known, done, total, percent, stale, kind, waiting, source } = progressView({ value, saved, error, terminal });
   return <div className={`run-progress ${kind}${terminal ? " terminal" : ""}${stale ? " stale" : ""}`} data-testid="run-progress">
     <div className="run-progress-head"><span>样本进度{source && `（${source}）`}</span>
       <b>{known ? `${done} / ${total} · ${percent}%` : waiting}</b>
@@ -228,7 +237,7 @@ function useRunMonitor(runId: string, terminal: boolean) {
 function groupAttempts(items: NonNullable<Monitor["datasets"]>) {
   const groups = new Map<string, NonNullable<Monitor["datasets"]>>();
   for (const item of items) {
-    const name = item.dataset || item.task_name || `执行记录 ${item.attempt ?? groups.size + 1}`;
+    const name = measurementLabel(item) || item.task_name || `执行记录 ${item.attempt ?? groups.size + 1}`;
     const group = groups.get(name);
     if (group) group.push(item);
     else groups.set(name, [item]);
@@ -245,7 +254,7 @@ export function RunProgress({ runId, terminal, stage, state, createdAt, events =
 }) {
   const { value, error } = useRunMonitor(runId, terminal);
   const datasets = groupAttempts(value?.datasets ?? []);
-  const names = [...new Set([...results.map(row => row.dataset), ...datasets.map(group => group.name)])];
+  const names = [...new Set([...results.map(measurementLabel), ...datasets.map(group => group.name)])];
   // Without per-dataset observations the monitor can return a run-wide archive count.
   const archiveOnly = datasets.length === 0 && value?.source === "archived_case_executions"
     && sampleCounts(value.finish_count, value.total_count) && !results.some(row => datasetSampleProgress(row));
@@ -294,7 +303,7 @@ export function RunProgress({ runId, terminal, stage, state, createdAt, events =
     {!performanceTask && (grouped ? <div className="dataset-monitor-list" aria-label="数据集最新执行进度">
       {names.map(name => {
         const latest = datasets.find(group => group.name === name)?.latest;
-        const saved = datasetSampleProgress(results.find(row => row.dataset === name));
+        const saved = datasetSampleProgress(results.find(row => measurementLabel(row) === name));
         return <div key={name}>
           <div><b>{name}</b>{!terminal && latest?.tool_status && <span> · {STATUS_LABEL[latest.tool_status] ?? latest.tool_status}</span>}</div>
           <MonitorProgress value={latest ?? null} saved={saved} error={Boolean(error)} terminal={terminal} />
@@ -312,13 +321,20 @@ const environmentLabels: Record<string, string> = {
   cleanup_pending: "待清理", cleaned: "已回收", not_created: "未创建",
 };
 
+const observationSources: Record<string, string> = {
+  executor_lifecycle: "执行器状态",
+  harbor_result_files: "Harbor 结果文件",
+  archived_case_executions: "已归档样本",
+};
+
 function ToolObservation({ value }: { value: Monitor }) {
   const fields = [
     ["任务名", value.task_name], ["运行 ID", value.run_id], ["执行尝试", value.attempt],
     ["工具状态", STATUS_LABEL[value.tool_status ?? ""] || value.tool_status],
     ["工具进程", value.process_id], ["工具开始时间", value.tool_start_time != null ? stamp(value.tool_start_time) : null],
     ["工具耗时", toolDuration(value.time_cost)], ["采集时间", value.observed_at && stamp(value.observed_at)],
-    ["数据来源", value.source], ["日志", value.log_available == null ? null : value.log_available ? "已归档" : "未归档"],
+    ["数据来源", value.source && (observationSources[value.source] || value.source)],
+    ["日志", value.log_available == null ? null : value.log_available ? "已归档" : "未归档"],
     ["作业目录", value.job_dir_available == null ? null : value.job_dir_available ? "可用" : "不可用"],
   ];
   return <>
@@ -326,6 +342,67 @@ function ToolObservation({ value }: { value: Monitor }) {
       field != null && field !== "" && <div key={label}><dt>{label}</dt><dd>{field}</dd></div>)}</dl>
     {!!value.diagnostics?.length && <p>诊断：{value.diagnostics.join("、")}</p>}
   </>;
+}
+
+function MonitorJob({ name, result, attempts, group, terminal, error }: {
+  name: string; result?: DatasetResult; attempts: JobEnvironment[];
+  group?: ReturnType<typeof groupAttempts>[number]; terminal: boolean; error: boolean;
+}) {
+  const latest = group?.latest;
+  const env = attempts.at(-1)?.environment;
+  const status = latest?.tool_status;
+  const tone = !status ? "neutral" : ["finish", "finished", "succeeded"].includes(status) ? "success"
+    : status === "failed" ? "error" : "info";
+  const errors = result?.outcome?.case_error_count;
+  const saved = datasetSampleProgress(result);
+  const progress = progressView({ value: latest ?? null, saved, terminal, error });
+  const tool = env?.tool === "aisbench" ? "AISBench" : env?.tool === "harbor" ? "Harbor" : env?.tool;
+  return <details className="monitor-job" aria-label={name}>
+    <summary className="monitor-job-grid">
+      <strong>{name}</strong>
+      <span data-label="工具状态">
+        <span className={`run-status ${tone}`}>{status ? STATUS_LABEL[status] || status : "未采集"}</span>
+        {(latest?.stale || progress.stale) && <small>观测已过期</small>}
+      </span>
+      <span className="monitor-job-count" data-label="样本进度">
+        {progress.known ? <>
+          <span>{progress.done} / {progress.total} <small>{progress.source || "观测"}</small></span>
+          <span className="run-progress-track"><i style={{ width: `${progress.percent}%` }} /></span>
+        </> : <small>{progress.waiting}</small>}
+      </span>
+      <span data-label="Case 异常">{errors ? <span className="run-status warning">
+        <CircleAlert size={14} aria-hidden="true" />{errors} 个
+      </span> : <span className="muted">{count(errors)}</span>}</span>
+      <span data-label="工具版本">{tool || "—"}{env?.revision &&
+        <code title={env.revision}>{env.revision.slice(0, 10)}</code>}</span>
+      <span data-label="执行资源">{env ? environmentLabels[env.state] || env.state : "—"}
+        {env?.host && <small>{env.host}</small>}</span>
+      <span data-label="采集时间">{stamp(latest?.observed_at)}</span>
+      <span className="monitor-job-toggle"><span>详情</span><ChevronDown size={16} aria-hidden="true" /></span>
+    </summary>
+    <div className="monitor-job-body">
+      {!attempts.length && !group && <p className="muted">暂无该作业的执行环境和工具观测记录。</p>}
+      {attempts.map(({ round, job_id, environment: env }) => <div key={job_id}>
+        {attempts.length > 1 && <p>第 {round} 轮 · 作业 {job_id}</p>}
+        <dl className="detail-properties monitor-properties">
+          <div className="monitor-version"><dt>工具版本</dt><dd>{env.tool} · <code>{env.revision}</code></dd></div>
+          <div><dt>SSH 主机</dt><dd>{env.host || env.resource_id}</dd></div>
+          {env.container_id && <div><dt>容器</dt><dd>{env.container_id}</dd></div>}
+          <div><dt>资源状态</dt><dd>{environmentLabels[env.state] || env.state}</dd></div>
+          <div className="monitor-output-path"><dt>测评机原始输出目录</dt><dd>
+            {env.host_output_path ? <><code>{env.host_output_path}</code>
+              <CopyIdentifier value={env.host_output_path} label="复制路径" /></> : "未记录"}
+          </dd></div>
+        </dl>
+      </div>)}
+      {group?.records.map((record, index) => <div key={record.attempt ?? index}>
+        <ToolObservation value={record} />
+        {record.finish_count != null && <p>观测样本 {record.finish_count} / {record.total_count ?? "—"}{record.stale && "（已过期）"}</p>}
+      </div>)}
+      {saved && saved.source !== "archived_case_executions" && <p>最后观测样本 {saved.finish_count} / {saved.total_count}{saved.stale && "（已过期）"}</p>}
+      <OnlineBadcasePanel value={latest?.online_badcase} />
+    </div>
+  </details>;
 }
 
 export function MonitorSnapshots({ runId, terminal, results = [], jobs = [] }: { runId: string; terminal: boolean; results?: DatasetResult[]; jobs?: JobEnvironment[] }) {
@@ -364,11 +441,14 @@ export function MonitorSnapshots({ runId, terminal, results = [], jobs = [] }: {
 
   const collected = value && (value.collection_status !== "not_collected" || value.log);
   const datasets = groupAttempts(value?.datasets ?? []);
-  const multi = (value?.datasets?.length ?? 0) > 1;
+  const names = [...new Set([...results.map(measurementLabel), ...jobs.map(measurementLabel), ...datasets.map(group => group.name)])];
+  const multi = names.length > 1 && datasets.length > 0;
   const finalCount = datasets.filter(({ latest }) => latest.snapshot_kind === "final").length;
-  const allFinal = multi && finalCount === datasets.length;
+  const allFinal = multi && finalCount === names.length;
   const kind = multi ? allFinal ? "final" : "live" : value?.snapshot_kind || "live";
-  const headerKind = multi ? allFinal ? "全部数据集终态已归档" : finalCount ? "部分数据集已结束" : "数据集执行中" : KIND_LABEL[kind] || kind;
+  const headerKind = multi
+    ? allFinal ? "全部作业终态已归档" : `${finalCount} / ${names.length} 个作业已归档终态快照`
+    : KIND_LABEL[kind] || kind;
   const kindTone = value?.stale || error ? "orange" : kind === "final" ? "green" : kind === "live" ? "blue" : "orange";
   const evidenceRow = typeof evidence === "object" && evidence !== null ? (evidence as Record<string, unknown>) : null;
   const selectedSnapshot = snapshots.find((row) => row.id === selected);
@@ -377,45 +457,31 @@ export function MonitorSnapshots({ runId, terminal, results = [], jobs = [] }: {
   const raw = evidenceRow?.raw;
 
   return <section className="stack" aria-label="监控快照">
-    <div className="spread"><h3>工具运行详情</h3>{value && <ManagementDrawer title="查看原始数据">
+    <div className="spread"><div className="inline"><h3>工具运行详情</h3>
+      {names.length > 0 && <span className="muted">{names.length} 个作业</span>}
+    </div>{value && <ManagementDrawer title="查看原始数据">
       <pre className="snapshot" data-testid="monitor-raw">{JSON.stringify(value, null, 2)}</pre>
     </ManagementDrawer>}</div>
     {error || value?.stale ? <p className="notice" role="status">{error || "监控数据更新延迟，保留上次观测。"}</p>
       : !collected && <p role="status">{loading ? "正在读取工具监控…" : "本次运行未采集工具监控。"}</p>}
     {collected && !datasets.length && <ToolObservation value={value} />}
     {collected && !datasets.length && <OnlineBadcasePanel value={value?.online_badcase} />}
-    {[...new Set([...results.map(row => row.dataset), ...jobs.map(job => job.dataset), ...datasets.map(group => group.name)])].map(name => {
-      const result = results.find(row => row.dataset === name);
-      const attempts = jobs.filter(job => job.dataset === name);
-      if (!attempts.length && result?.execution_environment) {
-        attempts.push({ round: 1, job_id: result.id, dataset: name,
-          environment: { host: null, ...result.execution_environment } });
-      }
-      const group = datasets.find(item => item.name === name);
-      const progress = datasetSampleProgress(result);
-      if (!attempts.length && !group && !progress) return null;
-      return <section key={name} aria-label={name}>
-        <h4>{name}</h4>
-        {attempts.map(({ round, job_id, environment: env }) => <div key={job_id}>
-          {attempts.length > 1 && <p>第 {round} 轮 · 作业 {job_id}</p>}
-          <dl className="detail-properties monitor-properties">
-          <div><dt>SSH 主机</dt><dd>{env.host || env.resource_id}</dd></div>
-          <div><dt>工具版本</dt><dd>{env.tool} · {env.revision}</dd></div>
-          {env.container_id && <div><dt>容器</dt><dd>{env.container_id}</dd></div>}
-          <div><dt>资源状态</dt><dd>{environmentLabels[env.state] || env.state}</dd></div>
-          <div className="monitor-output-path"><dt>测评机原始输出目录</dt><dd>
-            {env.host_output_path ? <><code>{env.host_output_path}</code>{" "}
-              <CopyIdentifier value={env.host_output_path} label="复制路径" /></> : "未记录"}
-          </dd></div>
-        </dl></div>)}
-        {progress && <p>{progress.source === "archived_case_executions" ? "已归档样本" : "最后观测样本"} {progress.finish_count} / {progress.total_count}{progress.stale && "（已过期）"}</p>}
-        {group?.records.map((record, index) => <div key={record.attempt ?? index}>
-          <ToolObservation value={record} />
-          {record.finish_count != null && <p>观测样本 {record.finish_count} / {record.total_count ?? "—"}{record.stale && "（已过期）"}</p>}
-        </div>)}
-        <OnlineBadcasePanel value={group?.latest?.online_badcase ?? (datasets.length ? null : value?.online_badcase)} />
-      </section>;
-    })}
+    {names.length > 0 && <div className="monitor-jobs">
+      <div className="monitor-job-grid monitor-job-header" aria-hidden="true">
+        <span>测评作业</span><span>工具状态</span><span>样本进度</span><span>Case 异常</span>
+        <span>工具版本</span><span>执行资源</span><span>采集时间</span>
+      </div>
+      {names.map(name => {
+        const result = results.find(row => measurementLabel(row) === name);
+        const attempts = jobs.filter(job => measurementLabel(job) === name).sort((a, b) => a.round - b.round);
+        if (!attempts.length && result?.execution_environment) {
+          attempts.push({ repeat_index: result.repeat_index ?? 1, repeat_count: result.repeat_count ?? 1, round: 1,
+            job_id: result.id, dataset: result.dataset, environment: { host: null, ...result.execution_environment } });
+        }
+        return <MonitorJob key={name} name={name} result={result} attempts={attempts}
+          group={datasets.find(item => item.name === name)} terminal={terminal} error={Boolean(error)} />;
+      })}
+    </div>}
     <h3>监控快照</h3>
     {collected && <div className="inline"><span>采集状态</span><span className={`badge ${kindTone}`}>{headerKind}</span></div>}
     {evidenceError && <p role="status">{evidenceError}</p>}
@@ -432,7 +498,7 @@ export function MonitorSnapshots({ runId, terminal, results = [], jobs = [] }: {
             >
               <span className={`badge ${row.kind === "final" ? "green" : row.kind === "live" ? "blue" : "orange"}`}>{SNAPSHOT_LABEL[row.kind] ?? row.kind}</span>
               <span>{stamp(row.created_at)}</span>
-              <span className="monitor-snapshot-dataset">数据集 · {row.dataset || "未记录"}</span>
+              <span className="monitor-snapshot-dataset">数据集 · {measurementLabel(row) || "未记录"}</span>
               <span className="monitor-snapshot-summary">
                 {row.summary || (row.summary_status === "unavailable" ? "摘要暂不可用" : "未记录进展")}
               </span>
@@ -454,7 +520,7 @@ export function MonitorSnapshots({ runId, terminal, results = [], jobs = [] }: {
         <h4>快照内容 · 已通过完整性校验</h4>
         <p>{detail?.progress_description?.trim() || detail?.progress_text?.trim() || "未记录进展"}</p>
         <dl className="detail-properties">
-          <div><dt>数据集</dt><dd>{selectedSnapshot?.dataset || "未记录"}</dd></div>
+          <div><dt>数据集</dt><dd>{(selectedSnapshot && measurementLabel(selectedSnapshot)) || "未记录"}</dd></div>
           <div><dt>采集时间</dt><dd>{stamp(detail?.observed_at)}</dd></div>
           {selectedSnapshot && <div><dt>校验指纹</dt><dd className="mono">{selectedSnapshot.sha256.slice(0, 12)}</dd></div>}
           {detail?.log_available !== undefined && (
@@ -480,26 +546,32 @@ export function MonitorSnapshots({ runId, terminal, results = [], jobs = [] }: {
   </section>;
 }
 
-export function RunLog({ runId, datasets }: { runId: string; datasets: string[] }) {
+export function RunLog({ runId, datasets }: { runId: string; datasets: Measurement[] }) {
   const multi = datasets.length > 1;
   const [logDataset, setLogDataset] = useState("");
+  const selected = datasets.find(row => measurementLabel(row) === logDataset);
+  const key = selected?.dataset;
+  const index = selected?.repeat_index;
   const [log, setLog] = useState<ArchivedLog | null>(null);
   const [logMessage, setLogMessage] = useState("");
 
   useEffect(() => {
     setLog(null);
-    if (multi && !logDataset) { setLogMessage("请选择日志数据集"); return; }
+    if (multi && !key) { setLogMessage("请选择日志数据集"); return; }
     const controller = new AbortController();
     setLogMessage("正在读取归档日志…");
-    apiGet<ArchivedLog>(`/runs/${runId}/monitor/log${logDataset ? `?dataset_key=${encodeURIComponent(logDataset)}` : ""}`, controller.signal)
+    const query = new URLSearchParams();
+    if (key) query.set("dataset_key", key);
+    if (index && index > 1) query.set("repeat_index", String(index));
+    apiGet<ArchivedLog>(`/runs/${runId}/monitor/log${query.size ? "?" + query : ""}`, controller.signal)
       .then(row => { if (!controller.signal.aborted) { setLog(row); setLogMessage(""); } })
       .catch(() => { if (!controller.signal.aborted) setLogMessage("本次运行未归档执行日志，或日志校验未通过。"); });
     return () => controller.abort();
-  }, [runId, logDataset, multi]);
+  }, [runId, key, index, multi]);
 
   return <section className="stack run-section run-archive-log" aria-label="执行日志">
     <h3>归档日志</h3>
-    {multi && <label>日志数据集 <select aria-label="日志数据集" value={logDataset} onChange={e => setLogDataset(e.target.value)}><option value="">请选择数据集</option>{datasets.map(d => <option key={d} value={d}>{d}</option>)}</select></label>}
+    {multi && <label>日志数据集 <select aria-label="日志数据集" value={logDataset} onChange={e => setLogDataset(e.target.value)}><option value="">请选择数据集</option>{datasets.map(measurementLabel).map(d => <option key={d} value={d}>{d}</option>)}</select></label>}
     {logMessage && <p role="status" className="muted">{logMessage}</p>}
     {log && (
       <>

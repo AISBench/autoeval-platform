@@ -1,3 +1,4 @@
+import { measurementLabel, type Measurement } from "../../shared/measurements";
 import { ReportHint } from "./ReportHint";
 import type { components } from "../../shared/types/api";
 import { formatDuration, formatScore } from "../../shared/format";
@@ -20,6 +21,7 @@ type ToolMetadata = {
   status: string;
 };
 type Attempt = {
+  repeat_index?: number;
   metadata_provenance?: {kind: string; report_id: string; archive_sha256: string} | null;
   recovered_evidence?: unknown;
   provenance?: unknown;
@@ -39,7 +41,7 @@ type Attempt = {
   tool_metadata?: ToolMetadata | null;
 };
 type CaseTarget = components["schemas"]["CaseTarget"];
-const caseKey = (row: CaseTarget) => JSON.stringify([row.dataset_key, row.sample_id]);
+const caseKey = (row: CaseTarget) => JSON.stringify([row.dataset_key, row.repeat_index ?? 1, row.sample_id]);
 
 type Query = { run: string; sample: string; state: string; offset: number; size: number };
 
@@ -67,26 +69,39 @@ function attemptDuration(seconds: number | null | undefined, taskView: boolean, 
 
 export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, taskView = false, hasOutcome = false, filterRequest, showPending, onRetry, onBatchRetry }: {
   initialRun?: string;
-  datasets?: string[];
+  datasets?: Measurement[];
   fixedDataset?: string;
   taskView?: boolean;
   hasOutcome?: boolean;
   filterRequest?: { dataset: string; state: string };
   showPending?: boolean;
   onBatchRetry?: (cases: CaseTarget[]) => void;
-  onRetry?: (datasetKey: string, sampleId: string) => void;
+  onRetry?: (datasetKey: string, sampleId: string, repeatIndex?: number) => void;
 }) {
   const [checked, setChecked] = useState<Map<string, CaseTarget>>(() => new Map());
   const [datasetFilter, setDataset] = useState("");
   const dataset = fixedDataset ?? datasetFilter;
+  const chosen = datasets.find(item => measurementLabel(item) === dataset);
+  const datasetName = chosen?.dataset ?? chosen?.dataset_key ?? dataset;
+  const repeatIndex = chosen?.repeat_index;
+  function measurement(row: { dataset_key: string; repeat_index?: number | null }) {
+    return datasets.find(item => (item.dataset ?? item.dataset_key) === row.dataset_key &&
+      (item.repeat_index ?? 1) === (row.repeat_index ?? 1));
+  }
+  function label(row: CaseTarget) {
+    return measurementLabel(measurement(row) ?? row);
+  }
+  function retryIndex(row: CaseTarget) {
+    return (measurement(row)?.repeat_count ?? 1) > 1 ? row.repeat_index ?? 1 : undefined;
+  }
   const [revision, setRevision] = useState("");
-  const [revisions, setRevisions] = useState<{id: string; dataset_key: string; created_at: string}[]>([]);
+  const [revisions, setRevisions] = useState<{id: string; dataset_key: string; repeat_index?: number; created_at: string}[]>([]);
   useEffect(() => {
     setRevision(""); setRevisions([]);
     if (!initialRun) return;
     const c = new AbortController();
-    apiGet<{id: string; dataset_key: string; created_at: string}[]>(`/runs/${initialRun}/result-revisions`, c.signal)
-      .then(items => { if (!c.signal.aborted) setRevisions(fixedDataset ? items.filter(item => item.dataset_key === fixedDataset) : items); })
+    apiGet<{id: string; dataset_key: string; repeat_index?: number; created_at: string}[]>(`/runs/${initialRun}/result-revisions`, c.signal)
+      .then(items => { if (!c.signal.aborted) setRevisions(fixedDataset ? items.filter(item => item.dataset_key === datasetName && (item.repeat_index ?? 1) === (repeatIndex ?? 1)) : items); })
       .catch(() => {});
     return () => c.abort();
   }, [initialRun, fixedDataset]);
@@ -129,7 +144,8 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
     const parts = [`limit=${query.size}`, `offset=${query.offset}`];
     parts.push(`evidence_version=${revision === "original" ? "original" : "current"}`);
     if (taskView) parts.push("prioritize_retries=true");
-    if (dataset) parts.push(`dataset_key=${encodeURIComponent(dataset)}`);
+    if (datasetName) parts.push(`dataset_key=${encodeURIComponent(datasetName)}`);
+    if (repeatIndex) parts.push(`repeat_index=${repeatIndex}`);
     if (query.sample) parts.push(`sample_id=${encodeURIComponent(query.sample)}`);
     if (query.state) parts.push(`state=${encodeURIComponent(query.state)}`);
     apiGetPage<Attempt[]>(`/runs/${encodeURIComponent(query.run)}/${revision && revision !== "original" ? `result-revisions/${revision}/cases` : "case-executions"}?${parts.join("&")}`, controller.signal)
@@ -147,7 +163,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
         if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : "历史查询失败");
       });
     return () => controller.abort();
-  }, [query, dataset, revision, taskView]);
+  }, [query, datasetName, repeatIndex, revision, taskView]);
 
   function resetFilters(nextDataset: string, nextState: string) {
     setChecked(new Map());
@@ -193,7 +209,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
   }, [dialogOpen]);
 
   const openEvidence = (row: Attempt) => { setEvidence(null); setSelected(row); };
-  const pendingRows = pending.filter(row => (!dataset || row.dataset_key === dataset)
+  const pendingRows = pending.filter(row => (!dataset || label(row) === dataset)
     && (!query?.sample || row.sample_id === query.sample));
   const detail = evidence && typeof evidence === "object" ? (evidence as Record<string, unknown>) : null;
   const meta = selected?.tool_metadata ?? null;
@@ -211,8 +227,8 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
   function selectCases(cases: CaseTarget[], include: boolean) {
     setChecked(previous => {
       const next = new Map(previous);
-      for (const {dataset_key, sample_id} of cases) {
-        const target = {dataset_key, sample_id};
+      for (const row of cases) {
+        const target = {dataset_key: row.dataset_key, sample_id: row.sample_id, repeat_index: retryIndex(row)};
         if (include) next.set(caseKey(target), target);
         else next.delete(caseKey(target));
       }
@@ -220,14 +236,14 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
     });
   }
   function selectionCell(row: CaseTarget) {
-    return onBatchRetry && <td><input type="checkbox" aria-label={`选择 ${row.dataset_key} · ${row.sample_id}`}
+    return onBatchRetry && <td><input type="checkbox" aria-label={`选择 ${label(row)} · ${row.sample_id}`}
       checked={checked.has(caseKey(row))} onChange={event => selectCases([row], event.target.checked)} /></td>;
   }
 
   function sampleCell(row: CaseTarget) {
-    if (!taskView) return <td><b>{row.dataset_key}</b><small>{row.sample_id}</small></td>;
+    if (!taskView) return <td><b>{label(row)}</b><small>{row.sample_id}</small></td>;
     return <td className="run-sample-id"><b>{row.sample_id}</b>
-      {!dataset && datasets.length !== 1 && <span>{row.dataset_key}</span>}</td>;
+      {!dataset && datasets.length !== 1 && <span>{label(row)}</span>}</td>;
   }
 
   const toolbar = (
@@ -236,8 +252,8 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
         const state = stateFilter === "current_errors" ? "" : stateFilter;
         setRevision(e.target.value); setStateFilter(state); setChecked(new Map());
         setQuery(q => q ? {...q, state, offset: 0} : q);
-      }}><option value="">当前有效证据（含已核验恢复）</option><option value="original">原始归档（历史记录）</option>{revisions.map(r => <option key={r.id} value={r.id}>{r.dataset_key} · 恢复归档 · {time(r.created_at)}</option>)}</select></label>}
-      {(datasets.length > 1 || (taskView && dataset)) && <label>数据集 <select aria-label="Case数据集筛选" value={dataset} onChange={e => { setDataset(e.target.value); setQuery(q => q ? {...q, offset: 0} : q); }}><option value="">全部数据集</option>{datasets.map(d => <option key={d} value={d}>{d}</option>)}</select></label>}
+      }}><option value="">当前有效证据（含已核验恢复）</option><option value="original">原始归档（历史记录）</option>{revisions.map(r => <option key={r.id} value={r.id}>{measurementLabel(measurement(r) ?? r)} · 恢复归档 · {time(r.created_at)}</option>)}</select></label>}
+      {!fixedDataset && (datasets.length > 1 || (taskView && dataset)) && <label>数据集 <select aria-label="Case数据集筛选" value={dataset} onChange={e => { setDataset(e.target.value); setQuery(q => q ? {...q, offset: 0} : q); }}><option value="">全部数据集</option>{datasets.map(measurementLabel).map(d => <option key={d} value={d}>{d}</option>)}</select></label>}
       {!initialRun && <label>运行ID <input aria-label="回溯运行ID" value={run} onChange={(event) => setRun(event.target.value)} /></label>}
       <label>{taskView ? "样本 ID" : "样本ID（可选）"} <input aria-label="回溯样本ID" value={sample} onChange={(event) => setSample(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && run.trim()) setQuery({ run: run.trim(), sample: sample.trim(), state: stateFilter, offset: 0, size: pageSize }); }} /></label>
       <label>执行状态 <select aria-label="Case执行状态筛选" value={stateFilter} onChange={(event) => { if (event.target.value === "current_errors") resetFilters(dataset, "current_errors"); else applyState(event.target.value); }}><option value="">全部尝试</option>{hasOutcome && !revision && <option value="current_errors">当前报告异常 Case</option>}<option value="succeeded">执行成功</option><option value="failed">执行失败</option><option value="started">执行中 / 待查证</option></select></label>
@@ -258,7 +274,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
         {taskView && toolbar}
         {!taskView && rows.some(row => row.trace_url) && <span className="case-trace-hint"><Workflow size={15} aria-hidden="true" />在新标签页查看 Agent 轨迹</span>}
       </div>
-      {initialRun && !taskView && <UnifiedOutputSummary runId={initialRun} compact />}
+      {initialRun && !taskView && datasets.length <= 1 && <UnifiedOutputSummary runId={initialRun} compact />}
       {rows.some(row => row.trace_status === "failed") && <button type="button" onClick={async () => {
         try {
           await apiPost(`/runs/${query?.run}/traces/retry`, {});
@@ -299,7 +315,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
                     </div>
                     {!taskView && <small className="case-evidence-note">{row.trace_url ? row.trace_content_mode === "full" ? "正文轨迹已导入" : "轨迹已导入" : {pending: "Trace 等待导入", failed: "Trace 导入失败", missing: "缺少轨迹", disabled: "Langfuse 未配置", unsupported: "暂不支持 Trace"}[row.trace_status ?? "unsupported"]}<span aria-hidden="true"> · </span>{row.evidence_available ? "证据已校验" : "证据尚未归档"}</small>}
                   </td>
-                  {onRetry && <td><button type="button" onClick={() => onRetry(row.dataset_key, row.sample_id)}>重试此 Case</button></td>}
+                  {onRetry && <td><button type="button" onClick={() => onRetry(row.dataset_key, row.sample_id, retryIndex(row))}>重试此 Case</button></td>}
                 </tr>
               );
             })}
@@ -309,7 +325,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
               <td>—</td>
               <td><span className="case-status pending">{row.category === "remaining" ? "待执行" : "待核对"}</span></td>
               <td>—</td>{!taskView && <td>—</td>}<td>—</td>{!taskView && <td>—</td>}<td>—</td>
-              {onRetry && <td><button type="button" onClick={() => onRetry(row.dataset_key, row.sample_id)}>重试此 Case</button></td>}
+              {onRetry && <td><button type="button" onClick={() => onRetry(row.dataset_key, row.sample_id, retryIndex(row))}>重试此 Case</button></td>}
             </tr>)}</tbody>
           </table>
         </TableWrap>
@@ -333,7 +349,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
             : <p>证据已核验。</p>}
           {selected && (
             <dl className="detail-properties">
-              <div><dt>数据集 / 样本</dt><dd>{selected.dataset_key} / {selected.sample_id}</dd></div>
+              <div><dt>数据集 / 样本</dt><dd>{label(selected)} / {selected.sample_id}</dd></div>
               <div><dt>执行状态</dt><dd>{(STATUS[selected.state] ?? { label: "待确认" }).label}</dd></div>
               <div><dt>得分</dt><dd>{caseScore(meta)}</dd></div>
               <div><dt>{taskView ? "错误码" : "错误类别"}</dt><dd>{selected.error_code || "无执行错误"}</dd></div>

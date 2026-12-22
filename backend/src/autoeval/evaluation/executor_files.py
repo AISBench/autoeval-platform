@@ -18,6 +18,7 @@ from autoeval.evaluation.models import (
     ExecutionShardEnvironment,
 )
 from autoeval.evaluation.output_downloads import attachment, collect_file
+from autoeval.evaluation.repetitions import repetition_fields
 from autoeval.evaluation.resource_allocation import resource_for_task
 from autoeval.evaluation.workspace_archive import read_workspace
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
@@ -31,6 +32,8 @@ from autoeval_runtime.debug_files import OUTPUT_ROOTS
 class ExecutorAttempt(BaseModel):
     id: uuid.UUID
     dataset: str
+    repeat_index: int = 1
+    repeat_count: int = 1
     round: int
 
 
@@ -136,7 +139,7 @@ async def attempts(run_id: uuid.UUID, request: Request):
             .order_by(DatasetExecution.task_id)
         )
         data = [
-            {"id": str(row.id), "dataset": row.payload["dataset"], "round": 1, "state": row.state}
+            {"id": str(row.id), "dataset": row.payload["dataset"], **repetition_fields(row.payload), "round": 1, "state": row.state}
             for row in initial
         ]
         later = await session.execute(
@@ -148,7 +151,7 @@ async def attempts(run_id: uuid.UUID, request: Request):
         data.extend(
             {
                 "id": str(row.id),
-                "dataset": row.payload["dataset"],
+                "dataset": row.payload["dataset"], **repetition_fields(row.payload),
                 "round": number,
                 "state": row.state,
             }
@@ -419,7 +422,7 @@ async def read_files(run_id, job_id, request, view, path, offset, *, public=Fals
                         if archived and archived["state"] != "missing_file"
                         else workspace_status or {"state": "missing_file"}
                     )
-            binding = resource_for_task(frozen.get("resource", {}), job.task_id).get(
+            binding = resource_for_task(frozen.get("resource", {}), job.payload.get("source_task_id", job.task_id)).get(
                 "debug_storage"
             )
             inputs = frozen.get("inputs", {})

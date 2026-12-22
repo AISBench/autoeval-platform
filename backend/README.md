@@ -40,6 +40,19 @@ FastAPI 提供接口，Temporal 执行工作流与活动，PostgreSQL 保存业�
 两者均接收 JSON 字段 `username`、`password`。登录后使用与 OAuth 相同的会话和退出入口。
 第三方入口按 `AE_OAUTH_ENABLED_PROVIDERS` 和对应应用凭据启用，缺少配置时按钮显示「未配置」。
 
+### 隔离内网的首位超级管理员
+
+无法访问第三方提供方时，可显式设置 `AE_ENVIRONMENT=production` 和 `AE_AUTH_MODE=password`。将 `AE_FRONTEND_ORIGIN` 与 `AE_OAUTH_REDIRECT_BASE` 都设为实际 HTTPS 入口。该模式不需要 OAuth 应用凭据，只接受平台密码账号会话。生产启动时必须已有可用的密码超级管理员。
+
+在 `backend/` 核对目标数据库，完成迁移后、启动 API 前，从受保护的交互终端执行一次以下命令。容器部署在同一 Compose 项目使用 `docker compose run --rm --no-deps api python -m autoeval.identity.bootstrap site-admin`，沿用现场环境文件和 Compose 参数。
+
+```bash
+uv run python -m autoeval.identity.bootstrap site-admin
+uv run python -m autoeval.identity.bootstrap --check
+```
+
+将示例用户名替换为 3–64 位账号名，首字符为英文字母或数字，其余还可用点、下划线或连字符。密码由终端隐藏输入两次，长度 12–128 个字符。命令复用平台密码哈希并记录审计，只在没有任何超级管理员时创建，不能覆盖已有账号或重置密码。`--check` 只检查是否存在未停用且已设置密码的超级管理员。若已有 OAuth 超管，须先在原模式下通过用户管理创建并提升密码账号，确认登录成功再切换。旧第三方会话在密码模式下不可用。
+
 ### AiClusterHub 对接模式
 
 `AE_AUTH_MODE=aiclusterhub` 用于作为 AiClusterHub 子应用运行：对接层注入 `X-AE-Auth-Token`
@@ -186,6 +199,13 @@ Unified evaluation accepts SSH resources. Configure the protected
 `readonly_mounts`. Each entry is either one absolute path for both sides or
 an object with separate absolute `source` and `target` paths. Set
 `environment.AE_VALIDATED_DATASETS` only for validated datasets.
+
+AISBench 的 SSH 资源预检和正式任务均以 SSH 账号的 UID/GID 写入宿主输出目录。
+平台按固定镜像、UID 和 GID 在输出根目录的 `.aisbench-accounts-<uid>/` 下缓存
+容器使用的 passwd、group 文件。文件保留镜像内已有条目，补齐缺失的数字身份，
+并只读挂入容器。模板已挂载的账号文件优先使用。启动时检查用户、组能否解析，
+以及输出目录能否读写。BFCL 导入时创建的 result、score 目录位于容器的
+`/tmp/autoeval-bfcl/`。[GPQA 与 MMMU-Pro 原镜像预检记录](../docs/aisbench-uid-preflight-2026-12-10.md)
 
 Harbor templates require `private_docker: true` and an image whose entrypoint
 runs a private Docker daemon at `/tmp/autoeval-docker.sock`. The runner sets

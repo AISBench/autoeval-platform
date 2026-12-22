@@ -19,13 +19,34 @@ from autoeval.evaluation.models import (
     DatasetExecution,
     EvaluationReport,
     ExecutionRound,
+    ExecutionShard,
     ResultArchiveRevision,
 )
+from autoeval.evaluation.repetitions import record_key, repetition_fields, section_key
 from autoeval.evaluation.sample_progress import report_summary, with_terminal_progress
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.reporting.models import UnifiedCollection
 from autoeval.reporting.result_identity import normalize_result_identities
 from autoeval.reporting.unified_outputs import parse_output
+
+
+async def attach_measurement_times(session, run_id, datasets, round_number=1):
+    """Total observed job time through this version, excluding time waiting for dispatch."""
+    if not any(d.get("repeat_count", 1) > 1 for d in datasets):
+        return
+    jobs = list(await session.scalars(select(DatasetExecution).where(DatasetExecution.run_id == run_id)))
+    if round_number > 1:
+        jobs.extend(await session.scalars(
+            select(ExecutionShard).join(ExecutionRound).where(
+                ExecutionRound.run_id == run_id, ExecutionRound.number <= round_number
+            )
+        ))
+    durations = Counter()
+    for job in jobs:
+        if job.started_at and job.finished_at:
+            durations[section_key(job.payload)] += (job.finished_at - job.started_at).total_seconds()
+    for dataset in datasets:
+        dataset["actual_duration_sec"] = durations.get(section_key(dataset))
 
 
 def checksum(value):
@@ -282,7 +303,7 @@ def restore_native_scores(original, task, native):
     return result, hashes
 
 
-async def archive_revision(session, settings, run_id, dataset, raw, *, reason, source_hashes):
+async def archive_revision(session, settings, run_id, dataset, raw, *, reason, source_hashes, repeat_index=None):
     """Caller supplies a transaction; serialization makes repeated import idempotent."""
     if not reason.strip() or not source_hashes:
         raise ValueError("Recovery reason and source hashes required")
@@ -292,9 +313,10 @@ async def archive_revision(session, settings, run_id, dataset, raw, *, reason, s
     snap = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
     if checksum(snap.canonical_body) != snap.sha256:
         raise ValueError("Run snapshot hash mismatch")
-    tasks = [t for t in snap.canonical_body["inputs"]["tasks"] if t["dataset"] == dataset]
+    tasks = [t for t in snap.canonical_body["inputs"]["tasks"] if t["dataset"] == dataset and (repeat_index is None or t.get("repeat_index", 1) == repeat_index)]
     if len(tasks) != 1:
         raise ValueError("Ambiguous dataset")
+    repeat_index = tasks[0].get("repeat_index", 1)
     parent = await session.scalar(
         select(UnifiedCollection).where(
             UnifiedCollection.run_id == run_id,
@@ -367,17 +389,20 @@ async def archive_revision(session, settings, run_id, dataset, raw, *, reason, s
         select(ResultArchiveRevision).where(
             ResultArchiveRevision.run_id == run_id,
             ResultArchiveRevision.dataset_key == dataset,
+            ResultArchiveRevision.repeat_index == repeat_index,
             ResultArchiveRevision.sha256 == digest,
         )
     )
     if existing:
         await asyncio.to_thread(read_manifest, settings, existing)
         return existing
-    key = f"result-revisions/{run_id}/{dataset}/{digest}.json"
+    folder = "" if repeat_index == 1 else f"repeat-{repeat_index}/"
+    key = f"result-revisions/{run_id}/{dataset}/{folder}{digest}.json"
     await asyncio.to_thread(write_manifest, settings, key, raw)
     row = ResultArchiveRevision(
         run_id=run_id,
         dataset_key=dataset,
+        repeat_index=repeat_index,
         parent_collection_id=parent.id,
         object_key=key,
         sha256=digest,
@@ -389,7 +414,9 @@ async def archive_revision(session, settings, run_id, dataset, raw, *, reason, s
     return row
 
 
-async def publish_task_report(session, settings, run_id, *, revision_ids=()):
+async def publish_task_report(
+    session, settings, run_id, *, revision_ids=(), expected_report_sha256=None
+):
     """Explicit revisions; never choose a recovery implicitly by latest timestamp."""
     run = await session.get(EvaluationRun, run_id, with_for_update=True)
     if not run or run.state not in {"completed", "failed", "cancelled"}:
@@ -401,20 +428,35 @@ async def publish_task_report(session, settings, run_id, *, revision_ids=()):
     revisions = {}
     for identifier in revision_ids:
         r = await session.get(ResultArchiveRevision, uuid.UUID(str(identifier)))
-        if not r or r.run_id != run_id or r.dataset_key in revisions:
+        if not r or r.run_id != run_id or record_key(r) in revisions:
             raise ValueError("Invalid recovery revision selection")
-        revisions[r.dataset_key] = r
+        revisions[record_key(r)] = r
     old = await session.scalar(
         select(EvaluationReport).where(
             EvaluationReport.run_id == run_id, EvaluationReport.is_current
         )
     )
     previous = await asyncio.to_thread(read_manifest, settings, old) if old else None
-    prior_summaries = {d["dataset_key"]: d["summary"] for d in (previous or {}).get("datasets", [])}
+    prior_sections = {section_key(d): d for d in (previous or {}).get("datasets", [])}
+    if expected_report_sha256 and not old:
+        raise ValueError("No current report matches the expected SHA-256")
+    if old and revisions:
+        if old.execution_round != 1 or not revisions.keys() <= prior_sections.keys():
+            raise ValueError("Recovery requires the original execution round and matching sections")
+        if all((prior_sections[key].get("archive") or {}).get("id") == str(row.id)
+               for key, row in revisions.items()):
+            return old
+        if expected_report_sha256 and old.sha256 != expected_report_sha256:
+            raise ValueError("Current report differs from expected SHA-256")
+        if not expected_report_sha256:
+            raise ValueError("Supply --expected-report-sha256 to append a recovery report version")
     datasets = []
     for task in frozen["inputs"]["tasks"]:
-        row = revisions.get(task["dataset"])
+        row = revisions.get(section_key(task))
         recovered = row is not None
+        if old and revisions and not recovered:
+            datasets.append(copy.deepcopy(prior_sections[section_key(task)]))
+            continue
         if row is None:
             row = await session.scalar(
                 select(UnifiedCollection).where(
@@ -428,7 +470,7 @@ async def publish_task_report(session, settings, run_id, *, revision_ids=()):
                     DatasetExecution.run_id == run_id, DatasetExecution.task_id == task["task_id"]
                 )
             )
-            summary = prior_summaries.get(task["dataset"]) or {
+            summary = prior_sections.get(section_key(task), {}).get("summary") or {
                 "validity": "failed",
                 "accuracy": None,
                 "scoring_status": "failed",
@@ -439,7 +481,7 @@ async def publish_task_report(session, settings, run_id, *, revision_ids=()):
             ref = None
         else:
             body = await asyncio.to_thread(read_manifest, settings, row)
-            prior = prior_summaries.get(task["dataset"])
+            prior = prior_sections.get(section_key(task), {}).get("summary")
             summary = scored_summary(
                 canonical_manifest(body),
                 task,
@@ -458,6 +500,7 @@ async def publish_task_report(session, settings, run_id, *, revision_ids=()):
         datasets.append(
             {
                 "dataset_key": task["dataset"],
+                **repetition_fields(task),
                 "summary": summary,
                 "validity": summary["validity"],
                 "context": dataset_context(frozen, task),
@@ -465,10 +508,12 @@ async def publish_task_report(session, settings, run_id, *, revision_ids=()):
                 "provenance": row.provenance if recovered else None,
             }
         )
+    await attach_measurement_times(session, run_id, datasets)
     complete = all(d["validity"] == "complete" for d in datasets)
     summary = {
         "accuracy": None,
-        "dataset_count": len(datasets),
+        "dataset_count": len({d["dataset_key"] for d in datasets}),
+        **({"job_count": len(datasets)} if any("repeat_index" in d for d in datasets) else {}),
         "scoring_status": "succeeded" if complete else "partial",
         **{
             k: sum(d["summary"].get(k, 0) or 0 for d in datasets)
@@ -494,8 +539,17 @@ async def publish_task_report(session, settings, run_id, *, revision_ids=()):
         else run.state,
     }
     summary["dataset_results"] = [
-        {"dataset_key": d["dataset_key"], "summary": d["summary"]} for d in datasets
+        {"dataset_key": d["dataset_key"], **repetition_fields(d), "summary": d["summary"]} for d in datasets
     ]
+    if old and revisions:
+        body["report_revision"] = {
+            "method": "native-score-recovery.v1",
+            "previous_report_id": str(old.id),
+            "previous_report_sha256": old.sha256,
+        }
+        return await publish_follow_up_report(
+            session, settings, run_id, 1, snapshot, body, allow_same_round=True
+        )
     digest = checksum(body)
     if old:
         if old.sha256 != digest:
@@ -534,6 +588,7 @@ async def publish_follow_up_report(
         "execution_origin": snapshot.canonical_body["execution_origin"],
         "round": round_number,
     }
+    await attach_measurement_times(session, run_id, body["datasets"], round_number)
     report_digest = checksum(body)
     reports = list(
         await session.scalars(select(EvaluationReport).where(EvaluationReport.run_id == run_id))
@@ -755,7 +810,7 @@ async def apply_recovered_state(session, settings, report):
         child = await session.scalar(
             select(DatasetExecution).where(
                 DatasetExecution.run_id == run.id,
-                DatasetExecution.payload["dataset"].astext == section["dataset_key"],
+                DatasetExecution.task_id == section["context"]["inputs"]["tasks"][0]["task_id"],
             )
         )
         if child is None:
@@ -778,7 +833,7 @@ async def apply_recovered_state(session, settings, report):
             await session.scalars(select(MonitorBinding).where(MonitorBinding.run_id == run.id))
         )
         for binding in bindings:
-            if binding.identity.get("dataset") != section["dataset_key"]:
+            if binding.identity.get("child_id") != str(child.id):
                 continue
             projection = {
                 **(binding.latest or {}),
@@ -814,7 +869,7 @@ async def apply_recovered_state(session, settings, report):
         from autoeval.evaluation.execution_outcomes import conclusion
 
         datasets = {
-            section["dataset_key"]: {
+            section_key(section): {
                 **conclusion("succeeded", section["summary"]["expected_cases"], 0),
                 "errors": {}, "blocked": [], "diagnostic": None,
             }

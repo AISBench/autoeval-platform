@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from autoeval.catalog.datasets import canonical_manifest, read_manifest
 from autoeval.evaluation.models import EvaluationReport
+from autoeval.evaluation.repetitions import record_key, section_key
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.reporting.report_integrity import report_evidence_status
 from autoeval.reporting.unified_outputs import parse_output
@@ -44,7 +45,7 @@ async def current_metrics(session, settings, run_id, rows):
         raise ValueError("Current case metrics require verified task report evidence")
     for section in body["datasets"]:
         ref = section.get("archive")
-        wanted = [r for r in rows if r.dataset_key == section["dataset_key"]]
+        wanted = [r for r in rows if record_key(r) == section_key(section)]
         if not wanted or not ref or ref.get("kind") != "recovery":
             continue
         raw = await asyncio.to_thread(read_manifest, settings, SimpleNamespace(**ref))

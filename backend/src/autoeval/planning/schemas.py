@@ -32,6 +32,7 @@ class ProbeInput(ResourceRef):
 
 
 class TaskInput(Strict):
+    repeat_count: int = Field(default=1, ge=1, le=10, strict=True, description="完整测评次数")
     concurrency: int | None = Field(default=None, ge=1, le=256)
     # Optional per-task switch; the platform never enables detection by default.
     online_badcase: bool = Field(default=False, strict=True)
@@ -44,6 +45,8 @@ class TaskInput(Strict):
     def serialize(self, handler):
         value = handler(self)
         # Preserve old request hashes when callers do not supply the new optional setting.
+        if self.repeat_count == 1:
+            value.pop("repeat_count", None)
         if self.concurrency is None:
             value.pop("concurrency", None)
         if not self.online_badcase:

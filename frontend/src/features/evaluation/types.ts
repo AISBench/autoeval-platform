@@ -75,11 +75,15 @@ export type ReportMetricSummary = Record<string, unknown> & {
 };
 
 export type ReportDatasetResult = {
+  repeat_index?: number;
+  repeat_count?: number;
   dataset_key: string;
   summary: ReportMetricSummary;
 };
 
 export type DatasetResult = {
+  repeat_index?: number;
+  repeat_count?: number;
   outcome?: Run["outcome"];
   selected_cases?: number | null;
   execution_environment?: { resource_id: string; host?: string | null; tool: string; revision: string; container_id: string | null; state: string; host_output_path?: string | null } | null;

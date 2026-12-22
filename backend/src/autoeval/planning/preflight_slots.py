@@ -32,10 +32,10 @@ async def ticket_for(session, job_id, item):
     if slot is not None:
         return slot
     binding = await session.get_one(SSHResourceBinding, item["assigned_resource_id"])
-    # Keep the cache identity compatible with dataset_preflight artifacts from earlier releases.
+    # Older AISBench preflights did not exercise the runner's scratch directory.
     key = digest(
         {
-            "format": 3,
+            "format": 4 if (item.get("execution_template") or {}).get("family") == "aisbench" else 3,
             "ssh": {**resource_data(binding), "credential_ref": binding.credential_ref},
             "task": preflight_task_identity(item),
             "samples": item.get("samples"),

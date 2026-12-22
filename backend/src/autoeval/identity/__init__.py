@@ -42,6 +42,11 @@ async def ensure_superadmin_bootstrap(sessions, settings) -> None:
             )
             if registered < len(candidates):
                 return
+    if settings.auth_mode == "password":
+        raise RuntimeError(
+            "Password login requires a password superadmin. "
+            "Run python -m autoeval.identity.bootstrap before first startup."
+        )
     raise RuntimeError(
         "Production requires an active superadmin or an unregistered AE_SUPERADMIN_ACCOUNTS "
         "identity from a configured OAuth provider"
