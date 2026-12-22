@@ -56,6 +56,8 @@ def test_verify_release_artifacts_rejects_missing_key_and_tampering():
     with pytest.raises(DeploymentStepError) as excinfo:
         verify_release_entry_artifacts(entry, manifest, signature, "")
     assert excinfo.value.code == "release_signature_unverified"
+    assert "AE_RELEASE_PUBLIC_KEY" in str(excinfo.value)
+    assert excinfo.value.details["env"] == "AE_RELEASE_PUBLIC_KEY"
 
     bad = dict(signature)
     bad["signature"] = "00" * 64
@@ -77,3 +79,10 @@ def test_verify_release_artifacts_rejects_index_field_drift():
         verify_release_entry_artifacts(drifted, manifest, signature, PUBLIC_KEY)
     assert excinfo.value.code == "release_manifest_mismatch"
     assert excinfo.value.details["field"] == "image_id"
+
+
+def test_settings_reads_trusted_release_public_key_from_env(monkeypatch):
+    from autoeval.infrastructure.config import Settings
+
+    monkeypatch.setenv("AE_RELEASE_PUBLIC_KEY", PUBLIC_KEY)
+    assert Settings().release_public_key == PUBLIC_KEY
