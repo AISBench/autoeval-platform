@@ -6,16 +6,14 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 
 from ..docker_env import DEFAULT_BENCHMARK_VERSION, DEFAULT_BASE_REPO, DEFAULT_OS_TAG
-from .descriptor import normalize_arch
+from .descriptor import normalize_arch, validate_runtime_version
 from .protocol import ContractError, ErrorCode
 
 MIN_NODE_PROTOCOL_VERSION = "1.0"
 DEFAULT_OS = "linux"
-_VERSION_RE = re.compile(r"^[0-9A-Za-z._-]+$")
 
 
 @dataclass(frozen=True)
@@ -133,13 +131,7 @@ def resolve_runtime(
             },
         )
 
-    version = runtime_version or item.runtime_version
-    if not _VERSION_RE.fullmatch(version):
-        raise ContractError(
-            ErrorCode.INVALID_REQUEST,
-            f"runtime_version 只能是字母、数字与 ._-: {version!r}",
-            {"runtime_version": version},
-        )
+    version = validate_runtime_version(runtime_version or item.runtime_version)
 
     tag = item.image_tag(version, normalized_arch)
     return {

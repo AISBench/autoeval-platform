@@ -706,7 +706,7 @@ Harbor 场景的 `results/<model>/<dataset>/` 下还包含 `details/`、`trial_*
 | --- | --- |
 | `schema_version` | 统一结果结构版本，当前为 `1` |
 | `tool` / `subcommand` | 来源工具与子命令 |
-| `total_score` | 最终总得分，0–1。`harbor_agent` 优先取 `avg_score`，缺失时用 trial 均值回退；`llm_accuracy` 优先按 `details[*].correct` 逐样本计算，缺失时回退到 `accuracy`（>1 视为百分制除以 100），多数据集按 `total_count` 加权 |
+| `total_score` | 最终总得分，0–1。`harbor_agent` 优先取 `avg_score`，缺失时仅对实际带数值评分的 trial 求均值，缺测/证据损坏不补零；`llm_accuracy` 优先按 `details[*].correct` 逐样本计算，缺失时回退到 `accuracy`（>1 视为百分制除以 100）或 MMMU-Pro `Overall`（固定百分制除以 100），多数据集按 `total_count` 加权 |
 | `score_source` | `ais_bench_results_json` / `trials`；无法确定时为 `null` |
 | `case_count` | 统一结果中的 case 条数 |
 | `summary` | `harbor_agent`：`total_count`、`n_errors`、`n_total_trials`、`pass_at_k`、`reward_distribution`、`exception_distribution`；`llm_accuracy`：`datasets[]`（`dataset`、`score`、`raw_accuracy`、`total_count`、`case_count`、`failed_count`） |
@@ -1045,14 +1045,15 @@ autoeval-environment scenarios --tool ais_bench
 # 按场景、架构（缺省为当前主机）解析镜像、底座与数据集
 autoeval-environment describe --tool ais_bench --scenario llm_accuracy --arch amd64
 
-# 核验单架构发布目录（清单、签名、对象摘要、smoke 证据）
-autoeval-environment release verify --release-dir /data/releases/llm_accuracy/x86_64
+# 核验单架构发布目录（清单、Ed25519 签名、对象摘要、smoke 证据）
+autoeval-environment release verify --release-dir /data/releases/llm_accuracy/x86_64 \
+  --public-key /data/keys/release-ed25519.pub
 
 # 核验后登记到发布索引；已发布版本不可覆盖
 autoeval-environment release publish --release-dir /data/releases/llm_accuracy/x86_64 \
-  --index /data/releases/index.json
+  --index /data/releases/index.json --public-key /data/keys/release-ed25519.pub
 ```
 
-发布目录位于 `obs://aisbench/images/autoeval_benchmark_runtimes/<tool>/<scenario>/<runtime_version>/<arch>/`，必须包含 `manifest.json`、`manifest.sig`、`image.docker.tar.zst`、`smoke-report.json`、`smoke-logs.tar.zst`，按需包含 `host-assets.tar.zst`。清单的 `objects[]` 登记除自身与签名外的有效载荷的大小与 SHA-256；`manifest.sig` 记录清单摘要与签名，可注入外部验签器。核验按 `manifest → manifest_digest → signature → objects → smoke` 顺序执行，任一项失败即返回 `release_rejected` 且不更新索引；同一 `tool/scenario/runtime_version/arch` 已登记不同摘要时拒绝覆盖，其他版本与场景条目保持不变。
+发布目录位于 `obs://aisbench/images/autoeval_benchmark_runtimes/<tool>/<scenario>/<runtime_version>/<arch>/`，必须包含 `manifest.json`、`manifest.sig`、`image.docker.tar.zst`、`smoke-report.json`、`smoke-logs.tar.zst`，按需包含 `host-assets.tar.zst`。清单的 `objects[]` 登记除自身与签名外的有效载荷的大小与 SHA-256；`manifest.sig` 必须为 `algorithm=ed25519` 并记录清单摘要与签名，`release verify/publish` 必须通过 `--public-key` 或 `AE_RELEASE_PUBLIC_KEY` 提供受信公钥，未配置公钥或验签失败都会拒绝且不更新索引。核验按 `manifest → manifest_digest → signature → objects → smoke` 顺序执行，任一项失败即返回 `release_rejected`；同一 `tool/scenario/runtime_version/arch` 已登记不同摘要时拒绝覆盖，`update_index` 保留 `assets` 等其它顶层字段，索引读改写通过跨进程锁与唯一临时文件原子替换。
 
 场景注册、规范化描述符与摘要、错误结构与节点兼容规则位于 `src/autoeval_adaptor/environment/`；上下游共用的信封 JSON Schema 位于 `contracts/autoeval.environment.v1.schema.json`。描述符由运行时身份（`tool/scenario/runtime_version/os/arch/image_id/manifest_sha256`）、标准输入摘要、资产绑定与 case 镜像组成，字段排序固定，`digest()` 为规范化 JSON 的 SHA-256；临时主机探测结果不进入描述符。

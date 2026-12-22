@@ -195,7 +195,8 @@ def test_fallback_score_and_empty_cases(tmp_path):
     _make_trial(tmp_path, "trial_00001", {"task_name": "taskB"})
 
     payload = collect_harbor_results(_prepared(), tmp_path)
-    assert payload["total_score"] == 0.5
+    # 缺测 trial 不补零计入分母，仅对实际有数值评分的 trial 求均值
+    assert payload["total_score"] == 1.0
     assert payload["score_source"] == "trials"
 
     empty = collect_harbor_results(_prepared(), tmp_path / "missing")
@@ -216,8 +217,8 @@ def test_corrupt_files_do_not_raise(tmp_path):
 
     payload = collect_harbor_results(_prepared(), tmp_path)
 
-    assert payload["total_score"] == 0.0
-    assert payload["score_source"] == "trials"
+    assert payload["total_score"] is None
+    assert payload["score_source"] is None
     case = payload["cases"][0]
     assert case["status"] == "other"
     assert case["score"] is None

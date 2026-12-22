@@ -51,7 +51,8 @@ def collect_harbor_results(prepared: PreparedRun, output_dir: Path) -> dict:
     score_source = "ais_bench_results_json" if total_score is not None else None
     if total_score is None and trials:
         total_score = _score_from_trials(trials)
-        score_source = "trials"
+        if total_score is not None:
+            score_source = "trials"
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -207,16 +208,14 @@ def _score_from_summary(summary_doc: dict | None) -> float | None:
 
 
 def _score_from_trials(trials: list[dict]) -> float | None:
-    if not trials:
-        return None
+    """回退评分只纳入有实际数值得分的 trial；缺测/证据损坏不补零。"""
     values = []
     for case in trials:
         value = case.get("score")
-        values.append(
-            float(value)
-            if isinstance(value, (int, float)) and not isinstance(value, bool)
-            else 0.0
-        )
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            values.append(float(value))
+    if not values:
+        return None
     return round(sum(values) / len(values), 4)
 
 

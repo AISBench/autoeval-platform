@@ -7,6 +7,7 @@ stdout 只写一份 JSON；人读诊断写 stderr。失败时使用非零退出�
 from __future__ import annotations
 
 import argparse
+import os
 import platform
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from .protocol import (
     require_protocol,
 )
 from .release import publish_release, verify_release
+from .signature import signature_verifier
 from .scenarios import (
     MIN_NODE_PROTOCOL_VERSION,
     get_scenario,
@@ -68,10 +70,18 @@ def build_parser() -> argparse.ArgumentParser:
     verify = release_sub.add_parser("verify", help="核验单架构发布目录")
     verify.add_argument("--release-dir", required=True)
     verify.add_argument("--manifest-sha256", help="预期清单摘要")
+    verify.add_argument(
+        "--public-key",
+        help="受信 Ed25519 公钥（hex/base64 或文件路径）；缺省读取 AE_RELEASE_PUBLIC_KEY",
+    )
     publish = release_sub.add_parser("publish", help="核验后登记到发布索引")
     publish.add_argument("--release-dir", required=True)
     publish.add_argument("--index", required=True, help="index.json 路径")
     publish.add_argument("--manifest-sha256", help="预期清单摘要")
+    publish.add_argument(
+        "--public-key",
+        help="受信 Ed25519 公钥（hex/base64 或文件路径）；缺省读取 AE_RELEASE_PUBLIC_KEY",
+    )
 
     env = subparsers.add_parser("env", help="宿主机镜像导入与安装校验")
     env_sub = env.add_subparsers(dest="env_command", required=True)
@@ -91,6 +101,10 @@ def build_parser() -> argparse.ArgumentParser:
         item.add_argument("--host-assets-sha256", help="辅助资产归档摘要")
         item.add_argument("--asset-key", help="辅助资产逻辑键")
         item.add_argument("--asset-version", help="辅助资产版本")
+        item.add_argument(
+            "--host-assets-allowed-root",
+            help="辅助资产 target_dir 必须位于该绝对路径下（可选）",
+        )
 
     assets = subparsers.add_parser("assets", help="数据集资产目录、就绪检查与准备")
     assets_sub = assets.add_subparsers(dest="assets_command", required=True)
@@ -149,7 +163,9 @@ def _host_asset_args(args: argparse.Namespace) -> HostAssetInstall | None:
             f"宿主机辅助资产参数不完整，缺少: {', '.join(missing)}",
             {"missing": missing},
         )
-    return HostAssetInstall(**values)
+    return HostAssetInstall(
+        **values, allowed_root=getattr(args, "host_assets_allowed_root", None)
+    ).validate()
 
 
 def _bindings(values: list[str]) -> dict[str, str]:
@@ -223,6 +239,18 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _release_verifier(args: argparse.Namespace):
+    """发布核验必须提供受信公钥，未配置时直接拒绝。"""
+    value = args.public_key or os.environ.get("AE_RELEASE_PUBLIC_KEY")
+    if not str(value or "").strip():
+        raise ContractError(
+            ErrorCode.INVALID_REQUEST,
+            "未配置受信公钥：请传 --public-key 或设置 AE_RELEASE_PUBLIC_KEY",
+            {"field": "public_key"},
+        )
+    return signature_verifier(value)
+
+
 def _dispatch(args: argparse.Namespace) -> tuple[dict, list[str]]:
     if args.command == "handshake":
         arch = detect_arch()
@@ -272,10 +300,13 @@ def _dispatch(args: argparse.Namespace) -> tuple[dict, list[str]]:
 
     if args.command == "release":
         release_dir = Path(args.release_dir)
+        verifier = _release_verifier(args)
         if args.release_command == "verify":
             return (
                 verify_release(
-                    release_dir, expected_manifest_sha256=args.manifest_sha256
+                    release_dir,
+                    expected_manifest_sha256=args.manifest_sha256,
+                    signature_verifier=verifier,
                 ),
                 [],
             )
@@ -284,6 +315,7 @@ def _dispatch(args: argparse.Namespace) -> tuple[dict, list[str]]:
                 release_dir,
                 Path(args.index),
                 expected_manifest_sha256=args.manifest_sha256,
+                signature_verifier=verifier,
             ),
             [],
         )

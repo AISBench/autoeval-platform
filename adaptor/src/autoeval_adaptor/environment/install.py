@@ -8,10 +8,16 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import re
+import shutil
+import stat
 import subprocess
+import tarfile
+import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .image_identity import (
@@ -25,6 +31,10 @@ from .protocol import ContractError, ErrorCode
 CommandResult = subprocess.CompletedProcess
 Runner = Callable[..., CommandResult]
 Extractor = Callable[[Path, Path], None]
+
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_ASSET_KEY_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,127}$")
+_ASSET_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$")
 
 
 def run_command(argv: Sequence[str], *, timeout: int | None = None) -> CommandResult:
@@ -73,6 +83,61 @@ class HostAssetInstall:
     asset_key: str
     asset_version: str
     object: str = "host-assets.tar.zst"
+    allowed_root: str | None = None
+
+    def validate(self) -> "HostAssetInstall":
+        if not _ASSET_KEY_RE.fullmatch(self.asset_key or ""):
+            raise ContractError(
+                ErrorCode.INVALID_REQUEST,
+                f"asset_key 非法: {self.asset_key!r}",
+                {"field": "asset_key", "value": self.asset_key},
+            )
+        if not _ASSET_VERSION_RE.fullmatch(self.asset_version or ""):
+            raise ContractError(
+                ErrorCode.INVALID_REQUEST,
+                f"asset_version 非法: {self.asset_version!r}",
+                {"field": "asset_version", "value": self.asset_version},
+            )
+        if not _HEX64_RE.fullmatch(str(self.sha256 or "")):
+            raise ContractError(
+                ErrorCode.INVALID_REQUEST,
+                "宿主机辅助资产 sha256 必须是 64 位十六进制",
+                {"field": "sha256", "value": self.sha256},
+            )
+        target = Path(self.target_dir or "")
+        if (
+            not self.target_dir
+            or not target.is_absolute()
+            or target.parent == target
+            or ".." in target.parts
+            or os.path.normpath(self.target_dir) != self.target_dir
+        ):
+            raise ContractError(
+                ErrorCode.INVALID_REQUEST,
+                "宿主机辅助资产 target_dir 必须是规范化的绝对路径",
+                {"field": "target_dir", "value": self.target_dir},
+            )
+        if self.allowed_root:
+            root = Path(self.allowed_root)
+            if not root.is_absolute() or ".." in root.parts:
+                raise ContractError(
+                    ErrorCode.INVALID_REQUEST,
+                    "host_assets_allowed_root 必须是绝对路径",
+                    {"field": "allowed_root", "value": self.allowed_root},
+                )
+            root_text = os.path.normpath(str(root))
+            target_text = os.path.normpath(str(target))
+            if os.path.commonpath([root_text, target_text]) != root_text:
+                raise ContractError(
+                    ErrorCode.INVALID_REQUEST,
+                    "宿主机辅助资产 target_dir 不在允许的根目录内",
+                    {
+                        "field": "target_dir",
+                        "value": self.target_dir,
+                        "allowed_root": self.allowed_root,
+                    },
+                )
+        return self
 
     def to_dict(self) -> dict:
         return {
@@ -85,17 +150,130 @@ class HostAssetInstall:
         }
 
 
+def _validate_member(member: tarfile.TarInfo) -> None:
+    name = str(member.name or "")
+    if not name or name.startswith("/") or name.startswith("\\"):
+        raise ContractError(
+            ErrorCode.ASSET_MISSING,
+            "宿主机辅助资产包含绝对路径成员",
+            {"member": name},
+        )
+    path = PurePosixPath(name)
+    if path.is_absolute() or ".." in path.parts:
+        raise ContractError(
+            ErrorCode.ASSET_MISSING,
+            "宿主机辅助资产包含越界路径成员",
+            {"member": name},
+        )
+    if member.ischr() or member.isblk() or member.isfifo() or member.isdev():
+        raise ContractError(
+            ErrorCode.ASSET_MISSING,
+            "宿主机辅助资产包含设备/管道成员",
+            {"member": name},
+        )
+    if member.mode & (stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX):
+        raise ContractError(
+            ErrorCode.ASSET_MISSING,
+            "宿主机辅助资产包含 setuid/setgid/sticky 权限",
+            {"member": name, "mode": oct(member.mode)},
+        )
+    if member.issym():
+        link = PurePosixPath(str(member.linkname or ""))
+        if link.is_absolute() or ".." in link.parts:
+            raise ContractError(
+                ErrorCode.ASSET_MISSING,
+                "宿主机辅助资产包含越界符号链接",
+                {"member": name, "link": member.linkname},
+            )
+    elif member.islnk():
+        link = PurePosixPath(str(member.linkname or ""))
+        if link.is_absolute() or ".." in link.parts:
+            raise ContractError(
+                ErrorCode.ASSET_MISSING,
+                "宿主机辅助资产包含越界硬链接",
+                {"member": name, "link": member.linkname},
+            )
+    elif not (member.isfile() or member.isdir()):
+        raise ContractError(
+            ErrorCode.ASSET_MISSING,
+            "宿主机辅助资产包含不支持的成员类型",
+            {"member": name},
+        )
+
+
 def extract_archive(archive: Path, target_dir: Path) -> None:
-    """解包 ``.tar.zst`` 到目标目录；缺失 zstd 或解包失败都转为可定位错误。"""
+    """安全解包 ``.tar.zst`` 到目标目录：校验成员路径、类型与权限。"""
+    archive = Path(archive)
     target = Path(target_dir)
+    if not archive.is_file():
+        raise ContractError(
+            ErrorCode.ASSET_MISSING,
+            "宿主机辅助资产归档不存在",
+            {"archive": str(archive)},
+        )
     target.mkdir(parents=True, exist_ok=True)
-    completed = run_command(["tar", "--zstd", "-xf", str(archive), "-C", str(target)])
-    if completed.returncode != 0:
+    zstd = shutil.which("zstd")
+    if zstd is None:
+        raise ContractError(
+            ErrorCode.ASSET_MISSING,
+            "宿主机辅助资产解包失败：未找到 zstd",
+            {"archive": str(archive)},
+        )
+    process = subprocess.Popen(
+        [zstd, "-dc", str(archive)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        assert process.stdout is not None
+        with tarfile.open(fileobj=process.stdout, mode="r|") as handle:
+            for member in handle:
+                _validate_member(member)
+                handle.extract(member, path=str(target), set_attrs=False)
+                destination = target / member.name
+                try:
+                    if member.isfile() or member.isdir():
+                        os.chmod(destination, member.mode & 0o777)
+                except OSError:
+                    pass
+        stderr = process.stderr.read() if process.stderr is not None else b""
+        code = process.wait(timeout=30)
+    except Exception:
+        process.kill()
+        try:
+            process.wait(timeout=5)
+        except Exception:
+            pass
+        raise
+    if code != 0:
         raise ContractError(
             ErrorCode.ASSET_MISSING,
             "宿主机辅助资产解包失败",
-            {"archive": str(archive), "stderr": _tail(completed.stderr)},
+            {"archive": str(archive), "stderr": _tail(stderr)},
         )
+
+
+def tree_sha256(root: Path) -> str:
+    """目录内容指纹：路径、类型、权限与文件内容（含符号链接目标）。"""
+    root = Path(root)
+    digest = hashlib.sha256()
+    if not root.is_dir():
+        return digest.hexdigest()
+    for path in sorted(
+        root.rglob("*"), key=lambda item: item.relative_to(root).as_posix()
+    ):
+        relative = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            digest.update(f"L\0{relative}\0{os.readlink(path)}\0".encode("utf-8"))
+        elif path.is_dir():
+            digest.update(f"D\0{relative}\0".encode("utf-8"))
+        elif path.is_file():
+            mode = path.stat().st_mode & 0o777
+            digest.update(f"F\0{relative}\0{mode:o}\0".encode("utf-8"))
+            with path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(chunk)
+    return digest.hexdigest()
 
 
 def import_image(
@@ -149,6 +327,7 @@ def _check_host_asset(
     *,
     extractor: Extractor | None,
 ) -> dict:
+    install.validate()
     archive = Path(install.archive)
     if not archive.is_file():
         raise ContractError(
@@ -170,8 +349,36 @@ def _check_host_asset(
 
     target = Path(install.target_dir)
     if extractor is not None:
-        extractor(archive, target)
-    if not target.is_dir():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        staging = target.parent / f".{target.name}.staging-{uuid.uuid4().hex}"
+        backup = None
+        try:
+            extractor(archive, staging)
+            if not staging.is_dir():
+                raise ContractError(
+                    ErrorCode.ASSET_MISSING,
+                    "宿主机辅助资产解包结果不是目录",
+                    {"asset_key": install.asset_key, "target_dir": install.target_dir},
+                )
+            tree_sha256(staging)
+            if target.exists() or target.is_symlink():
+                backup = target.parent / f".{target.name}.backup-{uuid.uuid4().hex}"
+                os.replace(target, backup)
+            os.replace(staging, target)
+            if backup is not None:
+                if backup.is_dir() and not backup.is_symlink():
+                    shutil.rmtree(backup, ignore_errors=True)
+                else:
+                    backup.unlink(missing_ok=True)
+        except Exception:
+            shutil.rmtree(staging, ignore_errors=True)
+            if backup is not None and backup.exists() and not target.exists():
+                try:
+                    os.replace(backup, target)
+                except OSError:
+                    pass
+            raise
+    elif not target.is_dir():
         raise ContractError(
             ErrorCode.ASSET_MISSING,
             "宿主机辅助资产目标目录不存在",
@@ -183,6 +390,7 @@ def _check_host_asset(
         "object": install.object,
         "path": str(target),
         "sha256": actual,
+        "tree_sha256": tree_sha256(target),
         "unpacked": extractor is not None,
     }
 

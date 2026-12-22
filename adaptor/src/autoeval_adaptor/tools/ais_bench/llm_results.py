@@ -28,7 +28,12 @@ def collect_llm_results(prepared: PreparedRun, output_dir: Path) -> dict:
     prediction_paths = _glob_jsonl(model_predictions_dir, failed=False)
     failed_paths = _glob_jsonl(model_predictions_dir, failed=True)
 
-    datasets = _dataset_names(result_paths, prediction_paths, failed_paths)
+    datasets = _dataset_names(
+        result_paths,
+        prediction_paths,
+        failed_paths,
+        configured_names=prepared.summary.get("datasets") or [],
+    )
 
     cases: list[dict] = []
     dataset_summaries: list[dict] = []
@@ -56,18 +61,23 @@ def collect_llm_results(prepared: PreparedRun, output_dir: Path) -> dict:
         dataset_cases = _build_dataset_cases(dataset, result_doc, records, failed_records)
         cases.extend(dataset_cases)
 
-        raw_accuracy = _as_float(
-            result_doc.get("accuracy") if isinstance(result_doc, dict) else None
-        )
-        if raw_accuracy is None and isinstance(result_doc, dict):
-            # MMMU-Pro 等数据集按指标名输出，例如 {"Overall": 50.0, "test": 50.0}
-            raw_accuracy = _as_float(result_doc.get("Overall"))
+        raw_accuracy = None
+        metric_name = None
+        if isinstance(result_doc, dict):
+            raw_accuracy = _as_float(result_doc.get("accuracy"))
+            if raw_accuracy is not None:
+                metric_name = "accuracy"
+            else:
+                # MMMU-Pro 等数据集按指标名输出，例如 {"Overall": 50.0, "test": 50.0}
+                raw_accuracy = _as_float(result_doc.get("Overall"))
+                if raw_accuracy is not None:
+                    metric_name = "Overall"
         details = (
             result_doc.get("details")
             if isinstance(result_doc, dict)
             else None
         )
-        score = _dataset_score(details, raw_accuracy)
+        score = _dataset_score(details, raw_accuracy, metric_name=metric_name)
         if score is None:
             continue
         available_scores.append(score)
@@ -138,19 +148,37 @@ def _build_dataset_cases(
     )
     detail_items = sorted(details.items(), key=lambda item: _id_sort_key(item[0]))
     sorted_records = sorted(records, key=lambda record: _id_sort_key(record.get("id")))
+    records_by_id = {
+        str(record.get("id")): record
+        for record in sorted_records
+        if record.get("id") is not None
+    }
+    # details 键与预测 id 能对应时按 id 关联；旧格式完全没有 id 时才退回位置配对
+    by_id = any(str(key) in records_by_id for key, _ in detail_items)
 
     attempts: dict[str, int] = {}
     cases: list[dict] = []
     existing_ids: set[str] = set()
+    used_records: set[int] = set()
 
     for index, (detail_key, detail) in enumerate(detail_items):
-        record = sorted_records[index] if index < len(sorted_records) else None
+        record = None
+        if by_id:
+            record = records_by_id.get(str(detail_key))
+        elif index < len(sorted_records):
+            candidate = sorted_records[index]
+            if not records_by_id or candidate.get("id") is None:
+                record = candidate
         case = _case_from_pair(dataset, str(detail_key), detail, record, attempts)
         cases.append(case)
-        if record is not None and record.get("id") is not None:
-            existing_ids.add(str(record.get("id")))
+        if record is not None:
+            used_records.add(id(record))
+            if record.get("id") is not None:
+                existing_ids.add(str(record.get("id")))
 
-    for record in sorted_records[len(detail_items) :]:
+    for record in sorted_records:
+        if id(record) in used_records:
+            continue
         cases.append(_case_from_prediction(dataset, record, attempts))
         if record.get("id") is not None:
             existing_ids.add(str(record.get("id")))
@@ -287,7 +315,12 @@ def _next_attempt(attempts: dict[str, int], case_id: str) -> int:
     return attempt
 
 
-def _dataset_score(details: object, raw_accuracy: float | None) -> float | None:
+def _dataset_score(
+    details: object,
+    raw_accuracy: float | None,
+    *,
+    metric_name: str | None = None,
+) -> float | None:
     """优先用 details 的逐样本正确性计算 0-1 得分，避免百分制/小数口径歧义。"""
     if isinstance(details, dict):
         scores = []
@@ -300,7 +333,8 @@ def _dataset_score(details: object, raw_accuracy: float | None) -> float | None:
             return round(sum(scores) / len(scores), 4)
     if raw_accuracy is None:
         return None
-    if raw_accuracy > 1.0:
+    # MMMU-Pro 的 Overall 等指标固定为百分制；accuracy 兼容 0-1 小数与百分制
+    if metric_name == "Overall" or raw_accuracy > 1.0:
         return round(raw_accuracy / 100.0, 4)
     return round(raw_accuracy, 4)
 
@@ -353,14 +387,32 @@ def _dataset_names(
     result_paths: list[Path],
     prediction_paths: list[Path],
     failed_paths: list[Path],
+    *,
+    configured_names: object = (),
 ) -> list[str]:
     names = {path.stem for path in result_paths}
+    configured = {
+        str(item).strip()
+        for item in (configured_names or [])
+        if str(item).strip()
+    }
+    known = names | configured
+
+    def is_partial_shard(name: str) -> bool:
+        if name in known:
+            return False
+        match = _PARTIAL_SUFFIX.search(name)
+        if not match:
+            return False
+        prefix = name[: match.start()]
+        return bool(prefix) and prefix in known
+
     for path in prediction_paths:
-        if not _PARTIAL_SUFFIX.search(path.stem):
+        if not is_partial_shard(path.stem):
             names.add(path.stem)
     for path in failed_paths:
         name = path.name[: -len("_failed.jsonl")]
-        if not _PARTIAL_SUFFIX.search(name):
+        if not is_partial_shard(name):
             names.add(name)
     return sorted(names)
 

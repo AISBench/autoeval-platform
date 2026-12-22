@@ -142,3 +142,13 @@ def test_env_check_install_requires_complete_host_asset_args(capsys):
     assert payload["ok"] is False
     assert payload["error"]["code"] == "invalid_request"
     assert "archive" in payload["error"]["details"]["missing"]
+
+
+def test_release_verify_requires_trusted_public_key(monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("AE_RELEASE_PUBLIC_KEY", raising=False)
+    code = main(["release", "verify", "--release-dir", str(tmp_path)])
+    payload = _stdout_payload(capsys)
+    assert code == 2
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "invalid_request"
+    assert "公钥" in payload["error"]["message"]

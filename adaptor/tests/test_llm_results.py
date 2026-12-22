@@ -283,3 +283,77 @@ def test_detail_keys_sort_numerically(tmp_path):
         ("2", 1.0),
         ("10", 0.0),
     ]
+
+
+def test_overall_percent_boundary_is_monotonic(tmp_path):
+    for value in (0.5, 1.0, 2.0):
+        _write_json(
+            tmp_path / f"r{value}" / "results" / "m" / "mmmu_pro.json",
+            {"Overall": value, "test": value},
+        )
+        _write_jsonl(
+            tmp_path / f"r{value}" / "predictions" / "m" / "mmmu_pro.jsonl",
+            [_prediction(0, "q0")],
+        )
+        payload = collect_llm_results(_prepared(), tmp_path / f"r{value}")
+        assert payload["total_score"] == round(value / 100.0, 4)
+    assert 0.005 < 0.01 < 0.02
+
+
+def test_missing_middle_prediction_pairs_by_id(tmp_path):
+    _write_json(
+        tmp_path / "results" / "m" / "d.json",
+        {
+            "accuracy": 66.67,
+            "details": {
+                "0": _detail("q0", True),
+                "1": _detail("q1", False),
+                "2": _detail("q2", True),
+            },
+        },
+    )
+    _write_jsonl(
+        tmp_path / "predictions" / "m" / "d.jsonl",
+        [
+            _prediction(0, "q0", input_tokens=100),
+            _prediction(2, "q2", input_tokens=300),
+        ],
+    )
+
+    cases = collect_llm_results(_prepared(), tmp_path)["cases"]
+
+    by_id = {case["case_id"]: case for case in cases}
+    assert set(by_id) == {"0", "1", "2"}
+    assert cases.count(by_id["2"]) == 1
+    assert by_id["2"]["score"] == 1.0
+    assert by_id["2"]["input_tokens"] == 300
+    assert by_id["1"]["score"] == 0.0
+
+
+def test_numeric_suffix_dataset_with_only_failed_file(tmp_path):
+    _write_jsonl(
+        tmp_path / "predictions" / "m" / "exam_2025_failed.jsonl",
+        [_prediction(0, "q0", success=False)],
+    )
+
+    payload = collect_llm_results(_prepared(), tmp_path)
+
+    assert payload["case_count"] == 1
+    assert payload["cases"][0]["dataset"] == "exam_2025"
+    assert payload["cases"][0]["status"] == "failed"
+
+
+def test_sharded_prediction_files_use_base_dataset_name(tmp_path):
+    _write_json(
+        tmp_path / "results" / "m" / "d.json",
+        {"accuracy": 100.0, "details": {"0": _detail("q0", True)}},
+    )
+    _write_jsonl(
+        tmp_path / "predictions" / "m" / "d_0.jsonl",
+        [_prediction(0, "q0")],
+    )
+
+    payload = collect_llm_results(_prepared(), tmp_path)
+
+    assert payload["case_count"] == 1
+    assert payload["cases"][0]["dataset"] == "d"

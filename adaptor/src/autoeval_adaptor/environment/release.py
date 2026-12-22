@@ -366,7 +366,24 @@ def _check_signature(
             expected=expected_digest,
             recorded=recorded,
         )
-    if verifier is not None and not verifier(manifest, str(signature.get("signature") or "")):
+    if verifier is None:
+        raise _reject(
+            "signature",
+            "未配置受信公钥，拒绝核验与发布未验签清单",
+            recorded=recorded,
+        )
+    algorithm = str(signature.get("algorithm") or "").strip().lower()
+    if algorithm != "ed25519":
+        raise _reject(
+            "signature",
+            "签名算法必须为 ed25519",
+            recorded=recorded,
+            algorithm=algorithm or None,
+        )
+    token = str(signature.get("signature") or "").strip()
+    if not token:
+        raise _reject("signature", "签名清单缺少 signature 字段", recorded=recorded)
+    if not verifier(manifest, token):
         raise _reject("signature", "签名校验失败", recorded=recorded)
     return dict(signature)
 
@@ -513,6 +530,10 @@ def verify_release(
         ).validate()
     except ContractError as exc:
         raise _reject("manifest", exc.message, cause=exc.to_dict()) from None
+    try:
+        get_scenario(identity.tool, identity.scenario)
+    except ContractError as exc:
+        raise _reject("manifest", exc.message, cause=exc.to_dict()) from None
 
     objects = [PackageObject.from_dict(payload) for payload in manifest.get("objects") or []]
     names = {obj.name for obj in objects}
@@ -585,13 +606,16 @@ def load_index(path: Path) -> dict:
 
 
 def update_index(index: Mapping[str, Any], entry: Mapping[str, Any]) -> dict:
-    """登记已核验版本；同版本不可覆盖，其它场景与架构条目保持不变。"""
+    """登记已核验版本；同版本不可覆盖，保留 assets 等其它顶层字段。"""
+    base = dict(index)
+    base["schema_version"] = index.get("schema_version", 1) or 1
     releases = [dict(item) for item in index.get("releases") or []]
     key = _entry_key(entry)
     for item in releases:
         if _entry_key(item) == key:
             if item.get("manifest_sha256") == entry.get("manifest_sha256"):
-                return {"schema_version": 1, "releases": releases}
+                base["releases"] = releases
+                return base
             raise _reject(
                 "index",
                 "已发布版本不可覆盖",
@@ -608,28 +632,88 @@ def update_index(index: Mapping[str, Any], entry: Mapping[str, Any]) -> dict:
             str(item.get("arch")),
         )
     )
-    return {"schema_version": 1, "releases": releases}
+    base["releases"] = releases
+    return base
+
+
+def _index_lock(path: Path):
+    """跨进程串行化索引读改写；POSIX 用 flock，Windows 用 msvcrt。"""
+    import contextlib
+    import threading
+
+    lock_path = Path(path).with_name(Path(path).name + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    thread_lock = _INDEX_THREAD_LOCKS.setdefault(str(lock_path), threading.Lock())
+
+    @contextlib.contextmanager
+    def acquire():
+        with thread_lock:
+            handle = lock_path.open("a+b")
+            try:
+                try:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                except ImportError:
+                    import msvcrt
+
+                    handle.seek(0, os.SEEK_END)
+                    if handle.tell() == 0:
+                        handle.write(b"\0")
+                        handle.flush()
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                yield
+            finally:
+                try:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                except ImportError:
+                    try:
+                        import msvcrt
+
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+                handle.close()
+
+    return acquire()
+
+
+_INDEX_THREAD_LOCKS: dict[str, Any] = {}
 
 
 def write_index(index: Mapping[str, Any], path: Path) -> None:
-    """原子写索引：先写临时文件再替换，Windows 上对被占用文件做短暂重试。"""
+    """原子写索引：唯一临时文件写入并 fsync 后替换，避免并发共用 .tmp。"""
     import time
+    import uuid
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_text(
-        json.dumps(dict(index), ensure_ascii=False, sort_keys=True, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    for attempt in range(5):
+    temp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temp.open("w", encoding="utf-8") as handle:
+            handle.write(
+                json.dumps(dict(index), ensure_ascii=False, sort_keys=True, indent=2)
+                + "\n"
+            )
+            handle.flush()
+            os.fsync(handle.fileno())
+        for attempt in range(5):
+            try:
+                os.replace(temp, path)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05)
+    finally:
         try:
-            os.replace(temp, path)
-            return
-        except PermissionError:
-            if attempt == 4:
-                raise
-            time.sleep(0.05)
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def publish_release(
@@ -639,18 +723,20 @@ def publish_release(
     expected_manifest_sha256: str | None = None,
     signature_verifier: SignatureVerifier | None = None,
 ) -> dict:
-    """先核验发布目录，再更新索引；核验失败不触碰索引。"""
+    """先核验发布目录，再在索引锁内更新索引；核验失败不触碰索引。"""
     verification = verify_release(
         release_dir,
         expected_manifest_sha256=expected_manifest_sha256,
         signature_verifier=signature_verifier,
     )
     entry = release_entry(verification)
-    index = load_index(index_path)
-    updated = update_index(index, entry)
-    changed = canonical_json(updated) != canonical_json(index)
-    if changed:
-        write_index(updated, index_path)
+    index_path = Path(index_path)
+    with _index_lock(index_path):
+        index = load_index(index_path)
+        updated = update_index(index, entry)
+        changed = canonical_json(updated) != canonical_json(index)
+        if changed:
+            write_index(updated, index_path)
     return {
         "entry": entry,
         "index_path": str(index_path),

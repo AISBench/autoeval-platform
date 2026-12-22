@@ -173,10 +173,14 @@ def test_check_install_extracts_host_assets(tmp_path):
     )
 
     host_assets = record["host_assets"]
-    assert calls == [(archive, target)]
+    assert len(calls) == 1
+    assert calls[0][0] == archive
+    assert calls[0][1].name.startswith(".agent-deps.staging-")
     assert host_assets["path"] == str(target)
     assert host_assets["asset_key"] == "mini-swe-agent"
     assert host_assets["unpacked"] is True
+    assert len(host_assets["tree_sha256"]) == 64
+    assert (target / "mini-swe-agent").read_text() == "deps"
 
 
 def test_check_install_inspect_does_not_unpack(tmp_path):
@@ -256,3 +260,86 @@ def test_check_install_rejects_missing_host_asset_archive(tmp_path):
             extractor=lambda source, destination: None,
         )
     assert excinfo.value.code is ErrorCode.ASSET_MISSING
+
+
+def test_host_asset_rejects_relative_or_escaping_target(tmp_path):
+    archive = tmp_path / "host-assets.tar.zst"
+    archive.write_bytes(b"host-bytes")
+    digest = hashlib.sha256(b"host-bytes").hexdigest()
+    with pytest.raises(ContractError) as excinfo:
+        HostAssetInstall(
+            archive=str(archive),
+            target_dir="relative/agent-deps",
+            sha256=digest,
+            asset_key="mini-swe-agent",
+            asset_version="debian-12-x86_64",
+        ).validate()
+    assert excinfo.value.code is ErrorCode.INVALID_REQUEST
+
+    with pytest.raises(ContractError) as excinfo:
+        HostAssetInstall(
+            archive=str(archive),
+            target_dir=str(tmp_path / "agent-deps"),
+            sha256=digest,
+            asset_key="mini-swe-agent",
+            asset_version="debian-12-x86_64",
+            allowed_root=str(tmp_path / "allowed"),
+        ).validate()
+    assert excinfo.value.code is ErrorCode.INVALID_REQUEST
+    assert "allowed_root" in excinfo.value.details
+
+
+def test_failed_extraction_keeps_existing_host_asset(tmp_path):
+    archive = tmp_path / "host-assets.tar.zst"
+    archive.write_bytes(b"host-bytes")
+    target = tmp_path / "agent-deps"
+    target.mkdir()
+    (target / "existing").write_text("keep")
+
+    def failing_extractor(source, destination):
+        destination.mkdir(parents=True)
+        (destination / "partial").write_text("partial")
+        raise ContractError(ErrorCode.ASSET_MISSING, "boom")
+
+    with pytest.raises(ContractError):
+        check_install(
+            IMAGE_ID,
+            host_assets=HostAssetInstall(
+                archive=str(archive),
+                target_dir=str(target),
+                sha256=hashlib.sha256(b"host-bytes").hexdigest(),
+                asset_key="mini-swe-agent",
+                asset_version="debian-12-x86_64",
+            ),
+            runner=FakeRunner(),
+            extractor=failing_extractor,
+        )
+    assert (target / "existing").read_text() == "keep"
+    assert not (target / "partial").exists()
+
+
+def test_safe_extract_rejects_unsafe_members():
+    import tarfile
+
+    from autoeval_adaptor.environment.install import _validate_member
+
+    def member(name, mode=0o644, link="", kind=tarfile.REGTYPE):
+        info = tarfile.TarInfo(name)
+        info.mode = mode
+        info.linkname = link
+        info.type = kind
+        return info
+
+    _validate_member(member("ok/file.txt"))
+    for bad in (
+        member("/etc/passwd"),
+        member("../escape"),
+        member("dir/../../escape"),
+        member("setuid", mode=0o4755),
+        member("link", link="/etc/passwd", kind=tarfile.SYMTYPE),
+        member("link", link="../escape", kind=tarfile.SYMTYPE),
+        member("dev", kind=tarfile.CHRTYPE),
+    ):
+        with pytest.raises(ContractError) as excinfo:
+            _validate_member(bad)
+        assert excinfo.value.code is ErrorCode.ASSET_MISSING

@@ -21,6 +21,7 @@ _ARCH_ALIASES = {
 }
 _IMAGE_ID_RE = re.compile(r"^(?:sha256:[0-9a-f]{64}|[^\s@]+@sha256:[0-9a-f]{64})$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_RUNTIME_VERSION_RE = re.compile(r"^[0-9A-Za-z._-]+$")
 
 RUNTIME_IDENTITY_FIELDS = (
     "tool",
@@ -79,6 +80,22 @@ def _require_image_id(value: Any, field: str = "image_id") -> str:
     return text
 
 
+def validate_runtime_version(value: Any) -> str:
+    """运行时版本会进入发布路径与索引键，只允许安全字符并拒绝路径片段。"""
+    text = _require_text(value, "runtime_version")
+    if (
+        not _RUNTIME_VERSION_RE.fullmatch(text)
+        or ".." in text
+        or text in {".", ".."}
+    ):
+        raise ContractError(
+            ErrorCode.INVALID_REQUEST,
+            f"runtime_version 只能是字母、数字与 ._- 且不能包含路径片段: {text!r}",
+            {"field": "runtime_version", "value": text},
+        )
+    return text
+
+
 @dataclass(frozen=True)
 class RuntimeIdentity:
     """一次场景发布的运行时身份；数据集不参与该身份。"""
@@ -94,7 +111,7 @@ class RuntimeIdentity:
     def validate(self) -> "RuntimeIdentity":
         _require_text(self.tool, "tool")
         _require_text(self.scenario, "scenario")
-        _require_text(self.runtime_version, "runtime_version")
+        validate_runtime_version(self.runtime_version)
         _require_text(self.os, "os").lower()
         normalize_arch(self.arch)
         _require_image_id(self.image_id)
