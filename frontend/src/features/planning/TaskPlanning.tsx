@@ -141,12 +141,14 @@ type ListedConfig = Options["compilations"][number] & { name: string };
 function ConfigActions({ config: c, model, manifests, refresh }: {
   config: ListedConfig; model: string; manifests: Options["manifests"]; refresh: () => Promise<void>;
 }) {
-  const agent = c.config.subcommand === "harbor_agent";
+  const pier = c.config.subcommand === "pier_agent";
+  const agent = c.config.subcommand === "harbor_agent" || pier;
+  const parallelField = pier ? "n_concurrent" : agent ? "n_concurrent_trials" : "batch_size";
   const values = { ...c.config.params, ...c.runtime_config };
   const defaults = () => ({
     name: `${c.name} · 副本`, execution: String(values.execution || "local"),
     tool_root: String(values.ais_bench_root || ""), directory: String((agent ? values.path : values.datasets_dir) || ""),
-    concurrency: String(values[agent ? "n_concurrent_trials" : "batch_size"] ?? 1),
+    concurrency: String(values[parallelField] ?? 1),
   });
   const [draft, setDraft] = useState(defaults);
   const [open, setOpen] = useState(false);
@@ -159,8 +161,8 @@ function ConfigActions({ config: c, model, manifests, refresh }: {
     <ManagementDrawer title="查看详情"><dl className="stack">
       {Object.entries({配置名称: c.name, 数据集: c.dataset, 模型服务: model,
         执行环境: values.execution === "docker" ? "Docker" : values.execution === "local" ? "执行服务器本机" : "未记录",
-        "AISBench 源码目录": values.ais_bench_root, [agent ? "任务目录" : "数据集目录"]: agent ? values.path : values.datasets_dir,
-        默认并发: values[agent ? "n_concurrent_trials" : "batch_size"] ?? 1,
+        ...(pier ? {} : {"AISBench 源码目录": values.ais_bench_root}), [agent ? "任务目录" : "数据集目录"]: agent ? values.path : values.datasets_dir,
+        默认并发: values[parallelField] ?? 1,
         工具版本: c.tool_revisions?.join("、"), 适配器版本: c.adaptor_revision, 配置指纹: c.sha256,
         [Array.isArray(bindings) ? "绑定样本清单" : "可选样本清单"]: available.map(m => `${m.scope === "full" ? "全量" : "Lite"} · ${m.sample_count} 个样本 · ${m.id.slice(0, 8)}`).join("、") || "暂无",
       }).map(([label, value]) => <div key={label}><dt>{label}</dt><dd style={{overflowWrap:"anywhere"}}>{String(value ?? "未记录")}</dd></div>)}
@@ -172,14 +174,14 @@ function ConfigActions({ config: c, model, manifests, refresh }: {
         e.preventDefault(); if (busy) return;
         setBusy(true); setError("");
         try {
-          await apiPost(`/planning/compilations/${c.id}/copy`, {...draft, name: draft.name.trim(), concurrency: Number(draft.concurrency)});
+          await apiPost(`/planning/compilations/${c.id}/copy`, {...draft, tool_root: pier ? "" : draft.tool_root, name: draft.name.trim(), concurrency: Number(draft.concurrency)});
           await refresh(); setOpen(false);
         } catch (err) { setError(err instanceof Error ? err.message : "保存失败"); }
         finally { setBusy(false); }
       }}>
         <label>新配置名称<input required maxLength={128} value={draft.name} onChange={e => set("name", e.target.value)} /></label>
         <label>执行环境<select value={draft.execution} onChange={e => set("execution", e.target.value)}><option value="local">执行服务器本机</option><option value="docker">Docker</option></select></label>
-        <label>AISBench 源码目录<input required value={draft.tool_root} onChange={e => set("tool_root", e.target.value)} /></label>
+        {!pier && <label>AISBench 源码目录<input required value={draft.tool_root} onChange={e => set("tool_root", e.target.value)} /></label>}
         <label>{agent ? "任务目录" : "数据集目录"}<input required={!agent} value={draft.directory} onChange={e => set("directory", e.target.value)} /></label>
         <label>默认并发<input required type="number" min={1} max={256} value={draft.concurrency} onChange={e => set("concurrency", e.target.value)} /></label>
         {error && <p role="alert">{error}</p>}
@@ -506,6 +508,10 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     return () => { cancelled = true; clearTimeout(timer); };
   }, [batch]);
   const accuracyEnabled = enabled.some(d => d === "GPQA" || d === "MMMU-Pro");
+  const pierSelected = enabled.some(d => {
+    const config = options.compilations.find(c => c.id === selection[d]?.compilation);
+    return config?.config.subcommand === "pier_agent";
+  });
   const ready = !invalidRepeat && !!target && !!resource && payload.tasks.length > 0 && !incomplete;
   const report = job?.state === "completed" ? job.result?.report : undefined;
   const advice = adviceJob?.state === "completed" ? adviceJob.result?.report : undefined;
@@ -564,7 +570,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     target.scrollIntoView({ block: "center" });
   }
   useEffect(() => {
-    if (!curve || !ready || !preflight?.result?.execution_ready) return;
+    if (pierSelected || !curve || !ready || !preflight?.result?.execution_ready) return;
     let stopped = false;
     const timer = setTimeout(() => {
       const revision = generation.current;
@@ -575,10 +581,10 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
         .finally(() => { if (!stopped) setEstimating(false); });
     }, 500);
     return () => { stopped = true; clearTimeout(timer); setEstimating(false); };
-  }, [fingerprint, ready, preflight?.result?.execution_ready]);
+  }, [fingerprint, ready, preflight?.result?.execution_ready, pierSelected]);
   const currentConcurrency = (d: string) => {
     const params = options.compilations.find(c => c.id === selection[d]?.compilation)?.config.params;
-    return concurrency[d] ?? Number(params?.batch_size ?? params?.n_concurrent_trials ?? 1);
+    return concurrency[d] ?? Number(params?.batch_size ?? params?.n_concurrent_trials ?? params?.n_concurrent ?? 1);
   };
   const sampleCount = payload.tasks.reduce((sum, t) => sum + (t.repeat_count ?? 1) * (options.manifests.find(m => m.id === t.manifest_id)?.sample_count || 0), 0);
   useEffect(() => {
@@ -862,10 +868,10 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
         {preflight && <PreflightStatus job={preflight} read={preflightRead} />}
       </dd></div>
     </dl>
-    <div className="planning-duration" role="status"><span>预计总耗时</span><div className="estimate-status-line"><strong>{job?.state === "pending" ? "估算排队中" : estimating || job?.state === "running" ? "正在估算…" : report ? duration(report.estimate.total_duration_sec) : "暂无可靠估算"}</strong>{(estimating || (job && ["pending", "running"].includes(job.state))) && <ElapsedTime label="估算已耗时" />}</div><small>{report ? "不含排队及报告分析耗时" : !curve ? "未提供吞吐曲线；可直接按当前配置发起测评" : "按当前参数估算"}</small></div>
+    <div className="planning-duration" role="status"><span>预计总耗时</span><div className="estimate-status-line"><strong>{pierSelected ? "暂不支持" : job?.state === "pending" ? "估算排队中" : estimating || job?.state === "running" ? "正在估算…" : report ? duration(report.estimate.total_duration_sec) : "暂无可靠估算"}</strong>{!pierSelected && (estimating || (job && ["pending", "running"].includes(job.state))) && <ElapsedTime label="估算已耗时" />}</div><small>{pierSelected ? "Pier（pier_agent）暂不支持耗时估算与优化建议，请直接提交测评" : report ? "不含排队及报告分析耗时" : !curve ? "未提供吞吐曲线；可直接按当前配置发起测评" : "按当前参数估算"}</small></div>
     {job?.state === "failed" && <p role="alert">当前参数估算失败：{job.result?.reason || "请重试"}</p>}
-    <div className="estimate-actions"><button disabled={busy || estimating || !ready || !curve || (job != null && ["pending", "running"].includes(job.state))} onClick={() => void action(async () => { const revision = generation.current; setEstimating(true); setJob(null); try { const next = await apiPost<Job>("/planning/plans", { ...payload, recommend: false }); if (revision === generation.current) { setStaleEstimate(false); setJob(next); } } finally { setEstimating(false); } })}>重新估算</button>
-    <button className={adviceActive ? "advice-in-progress" : undefined} disabled={busy || !ready || !curve || adviceActive} onClick={() => void action(async () => { const revision = generation.current; const next = await apiPost<Job>("/planning/plans", { ...payload, recommend: true }); if (revision === generation.current) setAdviceJob(next); })}>
+    <div className="estimate-actions"><button disabled={busy || pierSelected || estimating || !ready || !curve || (job != null && ["pending", "running"].includes(job.state))} onClick={() => void action(async () => { const revision = generation.current; setEstimating(true); setJob(null); try { const next = await apiPost<Job>("/planning/plans", { ...payload, recommend: false }); if (revision === generation.current) { setStaleEstimate(false); setJob(next); } } finally { setEstimating(false); } })}>重新估算</button>
+    <button className={adviceActive ? "advice-in-progress" : undefined} disabled={busy || pierSelected || !ready || !curve || adviceActive} onClick={() => void action(async () => { const revision = generation.current; const next = await apiPost<Job>("/planning/plans", { ...payload, recommend: true }); if (revision === generation.current) setAdviceJob(next); })}>
       {adviceQueued && <Clock3 size={16} aria-hidden="true" />}
       {adviceRunning && <LoaderCircle size={16} aria-hidden="true" />}
       <span aria-live="polite">{adviceQueued ? "优化建议排队中" : adviceRunning ? "正在生成建议" : "获取优化建议"}</span>

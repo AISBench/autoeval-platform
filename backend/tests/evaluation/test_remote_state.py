@@ -9,9 +9,12 @@ from pathlib import Path
 
 import pytest
 
+from autoeval.infrastructure.config import Settings
 from autoeval.planning.planning_transport import (
     IsolatedPlanningContainer,
     RecordedContainerMissing,
+    container_network_args,
+    template_with_network_defaults,
 )
 
 
@@ -25,6 +28,53 @@ def adapter_without_container(expected=True):
     adapter.template = {"family": "aisbench"}
     adapter._inspect_owned = lambda: None
     return adapter
+
+
+def test_container_network_args_default_to_node_dns():
+    assert container_network_args({"family": "aisbench"}) == []
+    assert container_network_args({"family": "pier"}) == []
+
+
+def test_container_network_args_only_inject_explicit_config():
+    template = {
+        "family": "pier",
+        "dns_servers": ["10.0.0.53"],
+        "add_hosts": ["api.deepseek.com:10.0.0.8"],
+    }
+    assert container_network_args(template) == [
+        "--dns",
+        "10.0.0.53",
+        "--add-host",
+        "api.deepseek.com:10.0.0.8",
+    ]
+
+
+def test_container_network_args_reject_invalid_values():
+    with pytest.raises(ValueError, match="Invalid DNS server"):
+        container_network_args({"dns_servers": ["not-an-ip"]})
+    with pytest.raises(ValueError, match="Invalid add-host mapping"):
+        container_network_args({"add_hosts": ["api.deepseek.com"]})
+    with pytest.raises(ValueError, match="Invalid add-host address"):
+        container_network_args({"add_hosts": ["api.deepseek.com:bad"]})
+
+
+def test_template_network_config_prefers_template_and_settings_are_explicit():
+    template = {"family": "aisbench", "dns_servers": ["10.0.0.53"]}
+    settings = Settings(
+        _env_file=None,
+        planning_dns_servers="1.1.1.1, 8.8.8.8",
+        planning_add_hosts="gateway.internal:10.1.0.9",
+    )
+    merged = template_with_network_defaults(template, settings)
+    assert merged["dns_servers"] == ["10.0.0.53"]
+    assert merged["add_hosts"] == ["gateway.internal:10.1.0.9"]
+
+    default_settings = Settings(_env_file=None)
+    assert default_settings.planning_dns_servers == []
+    assert default_settings.planning_add_hosts == []
+    assert template_with_network_defaults({"family": "harbor"}, default_settings) == {
+        "family": "harbor"
+    }
 
 
 @pytest.mark.asyncio

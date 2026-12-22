@@ -146,6 +146,7 @@ def test_catalog_declares_four_datasets_with_versions():
         "ais_bench/llm_accuracy/mmmu_pro@smoke-v1",
         "ais_bench/harbor_agent/deepswe@0b9fabb",
         "ais_bench/harbor_agent/automation_bench@latest",
+        "pier/pier_agent/deepswe@0b9fabb",
     }
     gpqa = assets["ais_bench/llm_accuracy/gpqa@smoke-v1"]
     assert gpqa.available is True

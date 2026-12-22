@@ -506,6 +506,34 @@ def _definitions() -> tuple[DatasetAsset, ...]:
             loader="harbor_agent: 任务树 tasks/<case_id>/task.toml，case 镜像按 environment.docker_image 引用",
             source="datasets/deep-swe@0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea，case 镜像来自 public.ecr.aws/d3j8x8q7/swe-bench-202605",
         ),
+        # Pier 与 Harbor 共用同一份 DeepSWE 任务树；case 镜像同样只有 amd64。
+        DatasetAsset(
+            tool="pier",
+            scenario="pier_agent",
+            dataset_key="deepswe",
+            dataset_version="0b9fabb",
+            architectures=("x86_64",),
+            bindings=(
+                Binding(
+                    "tasks",
+                    "{workdir}/assets/pier_agent/deepswe/0b9fabb/tasks",
+                ),
+            ),
+            directories=(
+                AssetDirectory(binding="tasks", path=".", min_entries=113),
+            ),
+            cases=_load_deepswe_cases(),
+            archives=(
+                Archive(
+                    "tasks",
+                    "data.tar.zst",
+                    3039890,
+                    "33bd8f06c917dc4e3a178065cdc873c2719e8c97d56ec9bbe7ddf3815f014015",
+                ),
+            ),
+            loader="pier_agent: 任务树 tasks/<case_id>/task.toml，case 镜像按 task.toml 引用",
+            source="datasets/deep-swe@0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea，与 harbor_agent 资产同字节",
+        ),
         DatasetAsset(
             tool="ais_bench",
             scenario="harbor_agent",

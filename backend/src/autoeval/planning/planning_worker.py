@@ -221,7 +221,11 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
         await set_job(sessions, identifier, state="running")
     if kind == "preflight":
         checks = [
-            {key: item[key] for key in ("task_id", "dataset", "compilation", "tool")}
+            {
+                key: item[key]
+                for key in ("task_id", "dataset", "compilation", "tool", "execution_template")
+                if key in item
+            }
             for item in inputs["tasks"]
         ]
         if isolated_preflight:

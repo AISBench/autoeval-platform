@@ -1705,6 +1705,171 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/autoeval/v1/ssh-resources/{binding_id}/runtime-releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Runtime Releases */
+        get: operations["list_runtime_releases_api_autoeval_v1_ssh_resources__binding_id__runtime_releases_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/ssh-resources/{binding_id}/runtime-selection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Resolve Runtime Selection
+         * @description 预检与提交使用的场景库存解析：唯一 Runtime 身份 + 数据集准备状态。
+         */
+        get: operations["resolve_runtime_selection_api_autoeval_v1_ssh_resources__binding_id__runtime_selection_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/ssh-resources/{binding_id}/deployment-connectivity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Deployment Connectivity
+         * @description 从实际下载端探测发布对象；页面据此提示直连、代理或中转是否可用。
+         */
+        post: operations["check_deployment_connectivity_api_autoeval_v1_ssh_resources__binding_id__deployment_connectivity_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/ssh-resources/{binding_id}/asset-inventory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Asset Inventory
+         * @description 节点上已准备的数据集资产与宿主机辅助资产库存，供页面展示就绪状态。
+         */
+        get: operations["list_asset_inventory_api_autoeval_v1_ssh_resources__binding_id__asset_inventory_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/ssh-resources/{binding_id}/deployments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Deployment */
+        post: operations["create_deployment_api_autoeval_v1_ssh_resources__binding_id__deployments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/deployments/{deployment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Deployment */
+        get: operations["get_deployment_api_autoeval_v1_deployments__deployment_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/deployments/{deployment_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry Deployment */
+        post: operations["retry_deployment_api_autoeval_v1_deployments__deployment_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/deployments/{deployment_id}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Deployment Logs */
+        get: operations["deployment_logs_api_autoeval_v1_deployments__deployment_id__logs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/ssh-resources/{binding_id}/runtime-default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Switch Default Runtime
+         * @description 默认版本切换与安装分开授权，独立记审计。
+         */
+        post: operations["switch_default_runtime_api_autoeval_v1_ssh_resources__binding_id__runtime_default_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/autoeval/v1/resources/docker-bindings": {
         parameters: {
             query?: never;
@@ -2315,6 +2480,13 @@ export interface components {
             /** Cases */
             cases: components["schemas"]["CaseTarget"][];
         };
+        /** BindingOverride */
+        BindingOverride: {
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+        };
         /** Bundle */
         Bundle: {
             /**
@@ -2422,7 +2594,7 @@ export interface components {
              */
             execution: "local" | "docker";
             /** Tool Root */
-            tool_root: string;
+            tool_root?: string;
             /** Directory */
             directory: string;
             /** Concurrency */
@@ -2633,6 +2805,22 @@ export interface components {
             /** Expected Sha256 */
             expected_sha256: string;
         };
+        /**
+         * ConnectivityRequest
+         * @description 下载端连通测试：在真正发起下载的 Worker 上探测发布对象。
+         */
+        ConnectivityRequest: {
+            /** Manifest Sha256 */
+            manifest_sha256: string;
+            /**
+             * Download Mode
+             * @default direct
+             * @enum {string}
+             */
+            download_mode: "direct" | "proxy" | "relay";
+            /** Proxy Ref */
+            proxy_ref?: string | null;
+        };
         /** CreateConfig */
         CreateConfig: {
             /** Config Key */
@@ -2760,6 +2948,10 @@ export interface components {
             })[];
             /** Blocking Reasons */
             blocking_reasons: string[];
+            /** Runtime Selection */
+            runtime_selection?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** DatasetMount */
         DatasetMount: {
@@ -2767,6 +2959,20 @@ export interface components {
             source: string;
             /** Target */
             target: string;
+        };
+        /** DatasetSelection */
+        DatasetSelection: {
+            /** Dataset Key */
+            dataset_key: string;
+            /** Dataset Version */
+            dataset_version?: string | null;
+            /** Bindings */
+            bindings?: components["schemas"]["BindingOverride"][];
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
         };
         /** Decision */
         Decision: {
@@ -2787,6 +2993,34 @@ export interface components {
              * Format: uuid
              */
             config_version_id: string;
+        };
+        /** DefaultRuntimeRequest */
+        DefaultRuntimeRequest: {
+            /** Tool */
+            tool: string;
+            /** Scenario */
+            scenario: string;
+            /** Manifest Sha256 */
+            manifest_sha256: string;
+        };
+        /** DeploymentRequest */
+        DeploymentRequest: {
+            /** Manifest Sha256 */
+            manifest_sha256: string;
+            /** Arch */
+            arch?: string | null;
+            /** Host Assets */
+            host_assets?: string[];
+            /** Datasets */
+            datasets?: components["schemas"]["DatasetSelection"][];
+            /**
+             * Download Mode
+             * @default direct
+             * @enum {string}
+             */
+            download_mode: "direct" | "proxy" | "relay";
+            /** Proxy Ref */
+            proxy_ref?: string | null;
         };
         /** DiagnosticInput */
         DiagnosticInput: {
@@ -3999,6 +4233,11 @@ export interface components {
             /** Review Note */
             review_note?: string | null;
         };
+        /** RetryRequest */
+        RetryRequest: {
+            /** Components */
+            components: string[];
+        };
         /** ReviewInput */
         ReviewInput: {
             /**
@@ -4442,7 +4681,7 @@ export interface components {
              * Family
              * @enum {string}
              */
-            family: "aisbench" | "harbor";
+            family: "aisbench" | "harbor" | "pier";
             /** Source Url */
             source_url: string;
             /** Revision */
@@ -8089,6 +8328,325 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_runtime_releases_api_autoeval_v1_ssh_resources__binding_id__runtime_releases_get: {
+        parameters: {
+            query?: {
+                tool?: string | null;
+                scenario?: string | null;
+                arch?: string | null;
+            };
+            header?: never;
+            path: {
+                binding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resolve_runtime_selection_api_autoeval_v1_ssh_resources__binding_id__runtime_selection_get: {
+        parameters: {
+            query?: {
+                tool?: string;
+                scenario?: string;
+                datasets?: string;
+                runtime_version?: string | null;
+                arch?: string | null;
+            };
+            header?: never;
+            path: {
+                binding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_deployment_connectivity_api_autoeval_v1_ssh_resources__binding_id__deployment_connectivity_post: {
+        parameters: {
+            query?: {
+                tool?: string;
+                scenario?: string;
+            };
+            header?: never;
+            path: {
+                binding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectivityRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_asset_inventory_api_autoeval_v1_ssh_resources__binding_id__asset_inventory_get: {
+        parameters: {
+            query?: {
+                tool?: string | null;
+                scenario?: string | null;
+            };
+            header?: never;
+            path: {
+                binding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_deployment_api_autoeval_v1_ssh_resources__binding_id__deployments_post: {
+        parameters: {
+            query?: {
+                tool?: string;
+                scenario?: string;
+            };
+            header?: never;
+            path: {
+                binding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeploymentRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_deployment_api_autoeval_v1_deployments__deployment_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                deployment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retry_deployment_api_autoeval_v1_deployments__deployment_id__retry_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                deployment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    deployment_logs_api_autoeval_v1_deployments__deployment_id__logs_get: {
+        parameters: {
+            query?: {
+                component?: string | null;
+                attempt_id?: string | null;
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                deployment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    switch_default_runtime_api_autoeval_v1_ssh_resources__binding_id__runtime_default_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                binding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DefaultRuntimeRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

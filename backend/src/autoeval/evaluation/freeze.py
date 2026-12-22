@@ -160,6 +160,8 @@ async def frozen_drift(session, task: dict, resource_id) -> list[dict]:
     if not scenario:
         return []
     try:
+        from autoeval.resources.deployment_templates import scenario_tool
+
         frozen_runtime = frozen.get("runtime") or {}
         frozen_assets = frozen.get("assets") or []
         dataset_keys = [str(item.get("dataset_key")) for item in frozen_assets]
@@ -176,7 +178,7 @@ async def frozen_drift(session, task: dict, resource_id) -> list[dict]:
         current = await load_runtime_selection(
             session,
             parsed,
-            tool="ais_bench",
+            tool=scenario_tool(scenario),
             scenario=scenario,
             dataset_keys=dataset_keys,
             runtime_version=frozen_runtime.get("runtime_version"),

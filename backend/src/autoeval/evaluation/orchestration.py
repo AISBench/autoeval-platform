@@ -807,7 +807,7 @@ async def archive_terminal_child(
             }
         if config.get("subcommand") == "llm_accuracy":
             summary = gpqa_report_summary(summary, unified, child.payload)
-        elif config.get("subcommand") == "harbor_agent" and "expected_cases" in summary:
+        elif config.get("subcommand") in {"harbor_agent", "pier_agent"} and "expected_cases" in summary:
             from autoeval.reporting.task_reports import scored_summary
 
             summary = scored_summary(canonical_manifest(unified), child.payload)

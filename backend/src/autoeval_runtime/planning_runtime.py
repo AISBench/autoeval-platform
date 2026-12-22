@@ -18,7 +18,8 @@ from pathlib import Path
 PLANNER_REVISION = "0ee9abf49a57c5accc62df8900693cdcea88ea9a"
 ADAPTOR_REVISION = "955089ab32ef696c231d628f5ad0d9da28f430c4"
 DEEPSWE_ADAPTOR = "db6bf10c61d28d37da32b1b122ba2c216bc8c3b7"
-EXECUTION_ADAPTORS = (ADAPTOR_REVISION, DEEPSWE_ADAPTOR)
+PIER_ADAPTOR = "e5fc4f8f8f08bc06c933b2d0b95c34db02f26e32"
+EXECUTION_ADAPTORS = (ADAPTOR_REVISION, DEEPSWE_ADAPTOR, PIER_ADAPTOR)
 PACKAGE_MODULES = {
     "autoeval-task-planner": "autoeval_planner",
     "autoeval-benchmark-adaptor": "autoeval_adaptor",
@@ -158,6 +159,32 @@ else:
     return revision if completed.returncode == 0 and revision else None
 
 
+def pier_available(params):
+    """Pier 场景镜像内 datacurve-pier 可导入且控制器脚本存在。"""
+    return _module_importable(params, "pier")
+
+
+def pier_actual_version(params):
+    script = """
+import importlib.metadata as md
+print(md.version("datacurve-pier"))
+"""
+    try:
+        completed = subprocess.run(
+            [params.get("python_executable") or sys.executable, "-c", script],
+            capture_output=True,
+            timeout=10,
+            check=False,
+            text=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    version = next(
+        (line.strip() for line in reversed(completed.stdout.splitlines()) if line.strip()), ""
+    )
+    return version if completed.returncode == 0 and version else None
+
+
 def scorer_path(spec):
     params = spec["compilation"]["config"].get("params", {})
     reference = spec.get("tool", {}).get("scorer_reference")
@@ -184,11 +211,20 @@ def tool_available(spec):
     params = config.get("params", {})
     tool = spec.get("tool", {})
     reasons, warnings = [], []
+    expected = tool.get("revision")
+    if config.get("subcommand") == "pier_agent":
+        # Pier 场景不依赖 AISBench 源码根：只核对镜像内 Pier 与控制端可用
+        if not pier_available(params):
+            return None, ["pier_unavailable"], warnings
+        revision = pier_actual_version(params)
+        expected_pier = spec.get("pier_version") or expected
+        if revision and expected_pier and revision != expected_pier:
+            warnings.append("pier_version_differs")
+        return revision, reasons, warnings
     root_value = params.get("ais_bench_root")
     root = Path(root_value) if isinstance(root_value, str) and root_value else None
     if root is None or not root.is_dir():
         return None, ["tool_root_unavailable"], warnings
-    expected = tool.get("revision")
     if config.get("subcommand") == "harbor_agent":
         if not harbor_available(params):
             return None, ["harbor_unavailable"], warnings
@@ -234,7 +270,11 @@ def _check_scorer(spec, tool, reasons, warnings):
 
 def adaptor_options():
     # The installed CLI parses the flags, even for a snapshot compiled elsewhere.
-    return ["--local"] if installed_revision("autoeval-benchmark-adaptor") == DEEPSWE_ADAPTOR else []
+    return (
+        ["--local"]
+        if installed_revision("autoeval-benchmark-adaptor") in {DEEPSWE_ADAPTOR, PIER_ADAPTOR}
+        else []
+    )
 
 
 class AutomationSamplingMismatch(ValueError):
@@ -288,7 +328,8 @@ def check_tool_environment(config, *, local=False, python_executable=None):
         else:
             extra = (
                 ["--local"]
-                if installed_revision("autoeval-benchmark-adaptor") == DEEPSWE_ADAPTOR
+                if installed_revision("autoeval-benchmark-adaptor")
+                in {DEEPSWE_ADAPTOR, PIER_ADAPTOR}
                 else []
             )
         result = subprocess.run(
@@ -402,6 +443,13 @@ def scenario_python(tool, scenario):
         return get_scenario(tool, scenario).python or None
     except (ImportError, AttributeError, ValueError, OSError):
         return None
+
+
+# Agent 子命令到 Adaptor 场景的映射（场景描述符登记在 Adaptor 包内）
+AGENT_SCENARIOS = {
+    "harbor_agent": ("ais_bench", "harbor_agent"),
+    "pier_agent": ("pier", "pier_agent"),
+}
 
 
 def deployed_template(task):
@@ -752,10 +800,12 @@ def inspect_dataset(task, *, networks, validated):
                 reasons.append("dataset_mount_content_mismatch")
         except (ImportError, KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             reasons.append("dataset_mount_content_mismatch")
-    if not reasons and config.get("subcommand") == "harbor_agent":
+    if not reasons and config.get("subcommand") in {"harbor_agent", "pier_agent"}:
         deployed = deployed_template(task)
-        harbor_python = (
-            params.get("python_executable") or scenario_python("ais_bench", "harbor_agent")
+        subcommand = config["subcommand"]
+        agent_python = (
+            params.get("python_executable")
+            or scenario_python(*AGENT_SCENARIOS[subcommand])
             if deployed
             else None
         )
@@ -763,10 +813,12 @@ def inspect_dataset(task, *, networks, validated):
             if not agent_bundle_available(params.get("deps_path")):
                 reasons.append("harbor_agent_bundle_unavailable")
             elif not check_tool_environment(
-                config, local=deployed, python_executable=harbor_python
+                config, local=deployed, python_executable=agent_python
             ):
                 reasons.append("tool_environment_preflight_failed")
-            elif not check_task_selection(config, task.get("harbor_mounts", ())):
+            elif subcommand == "harbor_agent" and not check_task_selection(
+                config, task.get("harbor_mounts", ())
+            ):
                 reasons.append("task_selection_preflight_failed")
         except AutomationSamplingMismatch:
             reasons.append("automationbench_sampling_mismatch")
@@ -1693,16 +1745,18 @@ def execute(folder, spec):
         config_path = private / "private-config.json"
         command = adaptor_command()
         command += ["--config", str(config_path)]
-        if spec["compilation"]["adaptor_revision"] == DEEPSWE_ADAPTOR:
+        if spec["compilation"]["adaptor_revision"] in {DEEPSWE_ADAPTOR, PIER_ADAPTOR}:
             command.append("--local")
         if deployed_template(spec):
-            # 部署合成模板的镜像解释器未必带 Harbor，按场景声明指定
-            harbor_python = config["params"].get("python_executable") or scenario_python(
-                "ais_bench", "harbor_agent"
+            # 部署合成模板的镜像解释器未必带场景工具，按场景声明指定
+            subcommand = config.get("subcommand")
+            scenario = AGENT_SCENARIOS.get(subcommand)
+            agent_python = config["params"].get("python_executable") or (
+                scenario_python(*scenario) if scenario else None
             )
-            if harbor_python:
-                config["params"]["python_executable"] = harbor_python
-                command += ["--python", harbor_python]
+            if agent_python:
+                config["params"]["python_executable"] = agent_python
+                command += ["--python", agent_python]
         runtime = spec["compilation"].get("runtime_config", {})
         if set(runtime) - {"execution", "datasets_dir", "container_name"}:
             raise ValueError("Unsupported nested runtime settings")
@@ -1724,8 +1778,14 @@ def execute(folder, spec):
             "Config.dump = _safe_dump\n"
         )
         environment = dict(os.environ)
+        if config.get("subcommand") == "pier_agent":
+            # Pier 在进程内用 tempfile 生成额外的 compose 资源覆盖文件（含 Node CPU clamp 挂载）。
+            # 容器内 /tmp 对宿主机 Docker daemon 不可见，改到宿主与容器同路径挂载的输出目录。
+            pier_tmp = output / ".autoeval-tmp"
+            pier_tmp.mkdir(exist_ok=True)
+            environment["TMPDIR"] = str(pier_tmp)
         contract = spec.get("case_contract")
-        tool_root = config["params"]["ais_bench_root"]
+        tool_root = config["params"].get("ais_bench_root")
         if config.get("subcommand") == "llm_accuracy" and contract:
             with (compatibility / "sitecustomize.py").open("a", encoding="utf-8") as stream:
                 stream.write(
@@ -1785,6 +1845,9 @@ def execute(folder, spec):
                         f"    install_harbor(Trial, {str(folder / 'sample-dispatch')!r}, "
                         f"{harbor_contract['aliases']!r})\n"
                     )
+            scope_harbor_compose(folder, environment)
+        if config.get("subcommand") == "pier_agent":
+            # Pier 同样用 docker compose 起 trial/verifier，限定项目名后再做 Docker I/O
             scope_harbor_compose(folder, environment)
         from urllib.parse import urlsplit
 
@@ -1898,7 +1961,7 @@ def execute(folder, spec):
             diagnostic = diagnostic.replace(key, "[REDACTED]")
         result, size = read_unified_result(output, key)
         restore_accuracy_indices(result, contract)
-        if config.get("subcommand") == "harbor_agent":
+        if config.get("subcommand") in {"harbor_agent", "pier_agent"}:
             attach_harbor_evidence(output, result, max(0, 12 * 1024 * 1024 - size), key)
         native_files = collect(output, contract) if contract else []
         if completed.returncode:
