@@ -44,6 +44,7 @@ def test_template_uses_inventory_image_and_asset_mount():
     assert template["revision"] == "c" * 40
     assert template["environment"] == {
         "BFCL_PROJECT_ROOT": "/tmp/autoeval-bfcl",
+        "AE_VALIDATED_DATASETS": "DeepSWE",
     }
     assert template["host_docker_socket"] is True
     assert template["python_executable"] == "/opt/venvs/harbor/bin/python"
@@ -103,8 +104,11 @@ def test_aisbench_default_mounts_to_in_image_datasets_dir():
     template = template_from_selection(
         selection, family="aisbench", revision="c" * 40, dataset="GPQA"
     )
-    # 精度场景不使用节点 Docker：只有 BFCL 可写目录，无网络预算与 socket 标记
-    assert template["environment"] == {"BFCL_PROJECT_ROOT": "/tmp/autoeval-bfcl"}
+    # 精度场景不使用节点 Docker：只有 BFCL 可写目录与已验证数据集声明，无 socket 标记
+    assert template["environment"] == {
+        "BFCL_PROJECT_ROOT": "/tmp/autoeval-bfcl",
+        "AE_VALIDATED_DATASETS": "GPQA",
+    }
     assert "host_docker_socket" not in template
     assert "python_executable" not in template
     # 镜像内数据目录约定：挂到 /benchmark/ais_bench/datasets
