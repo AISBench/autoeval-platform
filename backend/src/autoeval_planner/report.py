@@ -244,6 +244,8 @@ def _suggested_overrides(tasks: list[TaskModel], case_concurrency: dict[str, int
             continue
         if task.task_type.endswith("harbor_agent"):
             overrides[task.task_id] = {"n_concurrent_trials": value}
+        elif task.task_type.endswith("pier_agent"):
+            overrides[task.task_id] = {"n_concurrent": value}
         else:
             overrides[task.task_id] = {"batch_size": value}
     return overrides

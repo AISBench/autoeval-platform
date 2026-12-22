@@ -11,6 +11,28 @@ from autoeval_planner import PLANNER_REVISION
 DATASETS = {"GPQA", "MMMU-Pro", "DeepSWE", "AutomationBench"}
 
 
+def planning_task_type(config):
+    subcommand = config.get("subcommand")
+    if subcommand == "llm_accuracy":
+        return "ais_bench/llm_accuracy"
+    if subcommand == "pier_agent":
+        return "pier/pier_agent"
+    return "ais_bench/harbor_agent"
+
+
+def concurrency_field(config):
+    subcommand = config.get("subcommand")
+    if subcommand == "llm_accuracy":
+        return "batch_size"
+    if subcommand == "pier_agent":
+        return "n_concurrent"
+    return "n_concurrent_trials"
+
+
+def is_agent_task_type(task_type):
+    return task_type.endswith(("harbor_agent", "pier_agent"))
+
+
 def selected_samples(config, samples):
     """Use the same ordered selection for simulation and actual tool inputs."""
     params = config["params"]
@@ -47,12 +69,13 @@ def apply_concurrency(compilation, concurrency):
         raise ValueError("Concurrency must be an integer between 1 and 256")
     result = copy.deepcopy(compilation)
     config = result["config"]
-    field = "batch_size" if config["subcommand"] == "llm_accuracy" else "n_concurrent_trials"
+    field = concurrency_field(config)
     config["params"][field] = concurrency
     # Each isolated child owns exactly one dataset; the platform owns outer concurrency.
-    config["params"]["max_num_workers"] = 1
-    # Runtime scheduling overrides defaults only; scoring and dataset locks remain intact.
-    runtime_fields = {f"params.{field}": concurrency, "params.max_num_workers": 1}
+    runtime_fields = {f"params.{field}": concurrency}
+    if config["subcommand"] != "pier_agent":
+        config["params"]["max_num_workers"] = 1
+        runtime_fields["params.max_num_workers"] = 1
     for key, value in runtime_fields.items():
         if key in result.get("locked_fields", {}):
             result["locked_fields"][key] = value
@@ -139,15 +162,10 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
                 if config["subcommand"] == "llm_accuracy"
                 else params.get("dataset_abbr", item["dataset"])
             )
-            library.add_alias(alias, "ais_bench/" + config["subcommand"], item["dataset"])
+            library.add_alias(alias, planning_task_type(config), item["dataset"])
             if recommend:
                 # User setting is an upper bound; standard locks remain enforced on apply.
-                params.pop(
-                    "batch_size"
-                    if config["subcommand"] == "llm_accuracy"
-                    else "n_concurrent_trials",
-                    None,
-                )
+                params.pop(concurrency_field(config), None)
             task_specs.append(
                 {
                     "task_id": item["task_id"],
@@ -251,7 +269,7 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
                     for m, item in zip(models, inputs["tasks"], strict=True)
                 }
             )
-            agent_ids = {m.task_id for m in models if m.task_type.endswith("harbor_agent")}
+            agent_ids = {m.task_id for m in models if is_agent_task_type(m.task_type)}
             if recommend:
                 # Keep the shared case limits, but evaluate outer parallelism on all jobs.
                 maximum = min(4, len(order), dataset_cap(models, provider))

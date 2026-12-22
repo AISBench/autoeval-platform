@@ -156,7 +156,7 @@ def profile_from_estimate(
 
 
 def heuristic_profile(dataset_key: str, task_type: str, seed: int) -> DatasetProfile:
-    if task_type.endswith("harbor_agent"):
+    if task_type.endswith(("harbor_agent", "pier_agent")):
         estimate = Estimate(
             case_count=500,
             input_tokens_median=40000,

@@ -27,6 +27,7 @@ CONFIG_KEYS = ("tool", "subcommand", "params")
 SUPPORTED = {
     ("ais_bench", "llm_accuracy"): "ais_bench/llm_accuracy",
     ("ais_bench", "harbor_agent"): "ais_bench/harbor_agent",
+    ("pier", "pier_agent"): "pier/pier_agent",
 }
 
 
@@ -81,6 +82,8 @@ def plan_tasks(taskset: TaskSet, library: Library) -> list[PlannedTask]:
 
         if subcommand == "llm_accuracy":
             planned.extend(_plan_accuracy(spec, task_type, params, library))
+        elif subcommand == "pier_agent":
+            planned.append(_plan_pier(spec, task_type, params, library))
         else:
             planned.append(_plan_harbor(spec, task_type, params, library))
     return planned
@@ -292,6 +295,44 @@ def _plan_harbor(
     declared = _positive_int(
         params.get("n_concurrent_trials"),
         f"task {spec.task_id} 的 params.n_concurrent_trials",
+    )
+
+    return PlannedTask(
+        task_id=spec.task_id,
+        group_id=spec.task_id,
+        config_path=spec.config_path,
+        task_type=task_type,
+        dataset_alias=alias,
+        dataset_key=library.lookup_alias(alias, task_type),
+        case_limit=case_limit,
+        attempts=attempts,
+        declared_case_concurrency=declared,
+        estimate=spec.estimate,
+        display_name=alias,
+        case_count_override=spec.case_count,
+    )
+
+
+# -- pier ------------------------------------------------------------------
+
+
+def _plan_pier(
+    spec: TaskSpec,
+    task_type: str,
+    params: dict[str, Any],
+    library: Library,
+) -> PlannedTask:
+    alias = params.get("dataset_abbr")
+    if not isinstance(alias, str) or not alias.strip():
+        # Platform pier configs use an environment abbr/path and pass the dataset as task_id.
+        alias = spec.task_id
+    alias = alias.strip()
+
+    attempts = _positive_int(params.get("n_attempts"), f"task {spec.task_id} 的 params.n_attempts") or 1
+    case_limit = _positive_int(params.get("n_tasks"), f"task {spec.task_id} 的 params.n_tasks")
+    declared = _positive_int(
+        params.get("n_concurrent"),
+        f"task {spec.task_id} 的 params.n_concurrent",
     )
 
     return PlannedTask(

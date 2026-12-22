@@ -59,14 +59,13 @@ def optimize(
     max_concurrency = max(
         1, min(capacity.max_case_concurrency, throughput.max_concurrency)
     )
+    def is_agent(task) -> bool:
+        return task.task_type.endswith(("harbor_agent", "pier_agent"))
+
     # accuracy：每个 case 就是一次在线请求，case 并发不能超过服务并发上限；
-    # harbor：case 并发是 trial 并发，允许高于服务并发（大量时间花在工具执行上）。
-    direct_task_ids = {
-        task.task_id for task in tasks if not task.task_type.endswith("harbor_agent")
-    }
-    agent_task_ids = {
-        task.task_id for task in tasks if task.task_type.endswith("harbor_agent")
-    }
+    # harbor / pier：case 并发是 trial 并发，允许高于服务并发（大量时间花在工具执行上）。
+    direct_task_ids = {task.task_id for task in tasks if not is_agent(task)}
+    agent_task_ids = {task.task_id for task in tasks if is_agent(task)}
 
     resource_case_caps = resource_caps(
         tasks, provider, max_case_concurrency=MAX_CASE_CONCURRENCY

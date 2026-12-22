@@ -39,6 +39,14 @@ TOOL_DEFAULTS: dict[tuple[str, str], ResourceProfile] = {
         networks_per_case=1,
         source="default",
     ),
+    ("pier", "pier_agent"): ResourceProfile(
+        cpu_base=0.5,
+        mem_mb_base=256,
+        cpu_per_case=2.0,
+        mem_mb_per_case=8192,
+        networks_per_case=1,
+        source="default",
+    ),
 }
 
 
