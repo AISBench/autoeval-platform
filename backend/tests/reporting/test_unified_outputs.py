@@ -321,3 +321,47 @@ async def test_local_process_archives():
                 assert cases[0]["selected"]["content"] == 5
     finally:
         await engine.dispose()
+
+
+def test_pier_unified_output_uses_pier_identity():
+    body = {
+        "schema_version": 1,
+        "tool": "pier",
+        "subcommand": "pier_agent",
+        "total_score": 1.0,
+        "score_source": "pier_job_result",
+        "case_count": 1,
+        "summary": {"n_completed_trials": 1},
+        "cases": [
+            {
+                "case_id": "abs-module-cache-flags",
+                "attempt": 1,
+                "status": "success",
+                "score": 1.0,
+                "started_at": "2026-12-16T10:00:00Z",
+                "finished_at": "2026-12-16T10:05:00Z",
+                "duration_sec": 300.0,
+                "input_tokens": 10,
+                "output_tokens": 20,
+            }
+        ],
+    }
+    cases, summary = parse_output(
+        json.dumps(body).encode(), {"DeepSWE": ["abs-module-cache-flags"]}, "DeepSWE"
+    )
+    assert cases[0]["dataset_key"] == "DeepSWE"
+    assert summary["validity"] == "complete"
+    assert summary["upstream_total_score"] == 1.0
+
+
+def test_pier_subcommand_requires_pier_tool():
+    body = {
+        "schema_version": 1,
+        "tool": "ais_bench",
+        "subcommand": "pier_agent",
+        "total_score": None,
+        "case_count": 0,
+        "cases": [],
+    }
+    with pytest.raises(ValueError, match="Unsupported unified output contract"):
+        parse_output(json.dumps(body).encode(), {"DeepSWE": ["case"]})

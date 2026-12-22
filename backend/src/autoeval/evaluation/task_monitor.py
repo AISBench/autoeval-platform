@@ -161,7 +161,7 @@ class MonitorSnapshot(Record, Base):
 
 def observation_expired(source, stamp, now):
     # SSH status and Harbor file scans together can exceed ten seconds per cycle.
-    max_age = 45 if source == "harbor_result_files" else 10
+    max_age = 45 if source in {"harbor_result_files", "pier_result_files"} else 10
     return (now - stamp).total_seconds() > max_age
 
 
@@ -224,6 +224,7 @@ def normalize(task, identity, source, observed_at, *, snapshot_kind="live"):
         "executor_lifecycle",
         "aisbench_performance",
         "harbor_result_files",
+        "pier_result_files",
     } or snapshot_kind not in {
         "live",
         "final",
@@ -363,7 +364,7 @@ def accept_observation(latest, observation):
     def counted_scan(row):
         done, total = row.get("finish_count"), row.get("total_count")
         return (
-            row["source"] == "harbor_result_files"
+            row["source"] in {"harbor_result_files", "pier_result_files"}
             and done is not None
             and total is not None
             and 0 <= done <= total

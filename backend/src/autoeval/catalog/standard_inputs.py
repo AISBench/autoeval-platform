@@ -21,11 +21,7 @@ from sqlalchemy import ForeignKey, Index, String, UniqueConstraint, func, or_, s
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from autoeval.catalog.adaptor_versions import (
-    CURRENT_ADAPTOR,
-    EXECUTION_ADAPTORS,
-    LEGACY_ADAPTOR,
-)
+from autoeval.catalog.adaptor_versions import ADAPTOR_REVISION_PATTERN, CURRENT_ADAPTOR
 from autoeval.catalog.registry import Asset, AssetVersion
 from autoeval.catalog.standard_compilation import (
     ACCURACY as ACCURACY,
@@ -165,7 +161,7 @@ class CompileInput(Strict):
     adaptor_revision: str = Field(
         default_factory=lambda: CURRENT_ADAPTOR,
         description="省略时，DeepSWE 选用原生 Agent 镜像对应的适配器，其他基准沿用其默认适配器。",
-        pattern="^(" + "|".join((*EXECUTION_ADAPTORS, LEGACY_ADAPTOR)) + ")$",
+        pattern=ADAPTOR_REVISION_PATTERN,
     )
     model_id: uuid.UUID | None = None
     target_id: uuid.UUID | None = None
@@ -858,8 +854,35 @@ async def resolve_environment(session, row, body, request, registered=None, *, a
         )
         .order_by(StandardInputCompilation.created_at.desc(), StandardInputCompilation.id.desc())
     )
+    from autoeval.resources.deployment_templates import (
+        deployment_environment,
+        scenario_for_benchmark,
+    )
+
+    deployments = {}
+    resolved = scenario_for_benchmark(row.benchmark, row.payload.get("subcommand"))
+    if resolved is not None and body.resource_ids:
+        dataset, subcommand = resolved
+        mount_target = (
+            getattr(body, "task_path", None)
+            if subcommand in {"harbor_agent", "pier_agent"}
+            else getattr(body, "datasets_dir", None)
+        )
+        deployments = await deployment_environment(
+            session,
+            body.resource_ids,
+            scenario=subcommand,
+            dataset=dataset,
+            mount_target=mount_target,
+        )
     return repository_environment(
-        row.payload, body, request.app.state.settings, registered, history, automatic=automatic
+        row.payload,
+        body,
+        request.app.state.settings,
+        registered,
+        history,
+        automatic=automatic,
+        deployments=deployments,
     )
 
 

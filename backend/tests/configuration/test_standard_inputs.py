@@ -129,6 +129,19 @@ def test_execution_config_allowlist_follows_registered_target(base_url, hostname
     assert result["config"]["params"]["extra_allowed_hosts"] == [hostname]
 
 
+def test_accuracy_url_strips_registered_v1_suffix():
+    from autoeval.catalog.standard_compilation import BENCHMARKS
+
+    entry = next(
+        row for row in discover(bundle()) if BENCHMARKS[row["benchmark"]][2] == "llm_accuracy"
+    )
+    endpoint = target()
+    endpoint.base_url = "https://api.deepseek.com/v1"
+    result = compile_config(entry, CompileInput(), endpoint)
+    # AISBench 自行拼接 v1/chat/completions，登记地址的 /v1 不能重复
+    assert result["config"]["params"]["url"] == "https://api.deepseek.com"
+
+
 def test_selected_server_overrides_locked_task_path_and_records_override():
     entry = next(row for row in discover(bundle()) if row["benchmark"] == "DeepSWE")
     body = CompileInput(task_path="/different", tool_root="/benchmark", resource_ids=[uuid.uuid4()])
