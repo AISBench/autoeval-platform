@@ -124,7 +124,7 @@ RUN set -eux; \
     python3 /opt/pier-controller/pier_smoke.py; \
     python3 -m autoeval_adaptor --help >/dev/null; \
     rm -f /tmp/dsh-minimal.patch /tmp/apply_patch.py; \
-    test -z "$(env | grep -iE '^(http|https|all)_proxy=' || true)"
+    test -z "$(env | grep -iE '^(http|https|all)_proxy=.+' || true)"
 
 WORKDIR /opt/pier-controller
 
