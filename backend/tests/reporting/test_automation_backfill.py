@@ -518,3 +518,66 @@ def test_runtime_without_tokenizer_still_observes_counts(sample, tmp_path, monke
     assert t["usage"]["total"] == 15 and t["usage"]["reasoning"] == 1
     assert t["usage"]["content"] is None and t["generated"] == 1
     assert t["inference"] == 2 and t["judging"] == 4
+
+
+@pytest.mark.parametrize("state", ["bound", "unavailable", "mismatch", "unbound"])
+async def test_managed_projection_does_not_use_executor_or_global_estimates(
+    sample, state, monkeypatch
+):
+    from datetime import UTC, datetime
+    from unittest.mock import AsyncMock
+
+    from autoeval.reporting import automation_projection as ap
+
+    item = archive(sample)
+    item.created_at = datetime.now(UTC)
+    store = sample.store.client
+    store.close = lambda: None
+    monkeypatch.setattr(ap, "storage", lambda settings: store)
+    monkeypatch.setattr(ap, "configured_tokenizer", lambda: pytest.fail("global fallback"))
+    case, _ = recover(sample, [archive(sample)])
+    assert case["process"]["content_tokens"] == 2
+    expected = "sha256-" + "b" * 64
+    model = "other" if state == "mismatch" else "model"
+    binding = None if state == "unavailable" else (model, expected, BINDING[2])
+    monkeypatch.setattr(ap, "load_frozen", lambda *_: binding)
+    ref = None if state == "unbound" else {"sha256": "b" * 64}
+    original = deepcopy(case)
+    group = await ap.project_for_report(
+        NS(scalars=AsyncMock(return_value=[item])),
+        sample.store.settings,
+        sample.report.run_id,
+        {"dataset": DATASET, "samples": [{"sample_id": "case"}]},
+        {"accuracy": 100},
+        {"cases": [case], "subcommand": "harbor_agent"},
+        frozen={"process_tokenizer": ref},
+    )
+    assert case == original
+    row = group["process_cases"][0]["selected"]
+    assert row["total"] == 15
+    assert row["content"] == (2 if state == "bound" else None)
+    assert row["attempts"][0].get("tokenizer_version") == (expected if state == "bound" else None)
+    assert (
+        group["process_metrics"].get("tokenizer_status")
+        == {
+            "bound": "used",
+            "unavailable": "unavailable",
+            "mismatch": "insufficient_evidence",
+            "unbound": None,
+        }[state]
+    )
+
+
+def test_retry_ignores_unrelated_estimates_but_preserves_native_usage(sample):
+    from autoeval.reporting.automation_projection import _pinned_case, _pinned_history
+
+    case, _ = recover(sample, [archive(sample)])
+    old = trial(case, DATASET)
+    history = {"archived_trial": old}
+    assert _pinned_history(history, BINDING[1]) is history
+    clean = _pinned_history(history, None)["archived_trial"]
+    assert clean["usage"]["content"] is None and clean["usage"]["other"] is None
+    assert clean["usage"]["think"] == old["usage"]["reasoning"]
+    assert clean["rounds"][0]["content_estimated"] is None
+    assert old["usage"]["content"] == 2
+    assert trial(_pinned_case(case, None), DATASET)["usage"] == clean["usage"]

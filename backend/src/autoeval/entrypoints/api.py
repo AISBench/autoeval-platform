@@ -20,6 +20,7 @@ from autoeval.catalog.datasets import router as datasets_router
 from autoeval.catalog.profiles import router as profiles_router
 from autoeval.catalog.registry import router as registry_router
 from autoeval.catalog.standard_inputs import router as standard_inputs_router
+from autoeval.catalog.tokenizers import router as tokenizers_router
 from autoeval.evaluation.evaluation_tasks import router as evaluation_tasks_router
 from autoeval.evaluation.evaluations import router as evaluations_router
 from autoeval.evaluation.executor_files import router as executor_files_router
@@ -134,6 +135,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(datasets_router, dependencies=user_guard)
     app.include_router(profiles_router, dependencies=user_guard)
     app.include_router(registry_router, dependencies=user_guard)
+    app.include_router(tokenizers_router, dependencies=user_guard)
     app.include_router(targets_router, dependencies=user_guard)
     app.include_router(ssh_resources_router, dependencies=user_guard)
     # 部署与库存管理仅管理员可用；路由内自带 require_admin 以记录审计 actor

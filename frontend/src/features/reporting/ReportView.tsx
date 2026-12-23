@@ -50,6 +50,7 @@ type BaselineComparison = {
 };
 
 export type Report = {
+  process_tokenizer?: import("../../shared/types/api").components["schemas"]["FrozenTokenizer"] | null;
   versions?: { id: string; version: number }[];
   task_type?: "accuracy" | "performance" | "other";
   dataset_key?: string;

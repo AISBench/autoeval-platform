@@ -13,7 +13,7 @@ type Bin = { lower: number; upper: number | null; count: number };
 type Metric = components["schemas"]["ProcessMetric"];
 type Distribution = Metric & { bins: Bin[]; p50?: number; p90?: number; p95?: number };
 type Metrics = Record<string, Metric>;
-export type ProcessData = { agent: boolean; metrics: Metrics } & Record<Scope, {
+export type ProcessData = { tokenizer_status?: components["schemas"]["ProcessMetrics"]["tokenizer_status"]; agent: boolean; metrics: Metrics } & Record<Scope, {
   metrics: Metrics; case_token_distribution: Record<string, Distribution>;
 }>;
 type Counts = Partial<Record<"input" | "output" | "total" | "reasoning" | "think" | "content" | "other", number | null>>;
@@ -303,6 +303,14 @@ export function ProcessPanel({ report, selected, select, showSamples }: { showSa
         {report.dataset_results?.filter(d => d.process_metrics).map(d => <option key={measurementLabel(d)}>{measurementLabel(d)}</option>)}</select>
       <ScopeSelect scope={scope} set={setScope} />
     </Overview>
+    {report.process_tokenizer && data.tokenizer_status && <div className="notice process-tokenizer">
+      <strong>任务分词器 · {report.process_tokenizer.version}</strong> · 绑定修订 {report.process_tokenizer.revision} · {({
+        used: "已使用匹配的分词器估算正文，原生用量优先",
+        unavailable: "分词器不可用，保留原生计数",
+        insufficient_evidence: "缺少匹配的完整事件，保留原生计数",
+      })[data.tokenizer_status]}
+      <small style={{display: "block", overflowWrap: "anywhere"}}>SHA-256 {report.process_tokenizer.sha256}</small>
+    </div>}
     <DistributionPanel showSamples={showSamples} key={endpoint} scope={scope} agent={data.agent} report={report} selected={selected} endpoint={endpoint} values={data[scope].case_token_distribution} />
     <h3>执行质量与评分</h3><Cards keys={Object.keys(data.metrics).filter(k => !overview.includes(k) && !k.includes("seconds") && !k.includes("iterations"))} metrics={data.metrics} />
     <h3>尝试与轮次用量</h3><Cards keys={Object.keys(data[scope].metrics).filter(k => !overview.includes(k))} metrics={data[scope].metrics} />

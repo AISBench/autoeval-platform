@@ -23,6 +23,7 @@ from autoeval.catalog.benchmarks import compare_baseline
 from autoeval.catalog.dataset_identity import report_dataset
 from autoeval.catalog.datasets import read_manifest, storage
 from autoeval.catalog.models import BenchmarkBaseline
+from autoeval.catalog.tokenizers import FrozenTokenizer
 from autoeval.evaluation.models import EvaluationReport
 from autoeval.identity.guards import (
     Principal,
@@ -55,6 +56,7 @@ class ReportVersion(BaseModel):
 
 
 class ReportView(BaseModel):
+    process_tokenizer: FrozenTokenizer | None = Field(default=None, exclude_if=lambda v: v is None)
     task_type: Literal["accuracy", "performance", "other"]
     dataset_concurrency: int | None = None
     dataset_results: list[DatasetReport] | None = None

@@ -1,10 +1,11 @@
+import { TokenizerManager } from "../catalog/TokenizerManager";
 import { SSHServiceProbe } from "./SSHServiceProbe";
 import { useEffect, useState } from "react";
 import { apiGetOptions, apiPost } from "../../shared/api";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { serviceLabel, serviceLabels, type ServiceKind } from "./serviceKind";
 import { ServiceBindings } from "./ServiceBindings";
-type Service = { service_kind?: ServiceKind | null; id: string; service_name: string; model_key: string; model_version: string; remote_model: string; base_url: string; archived: boolean };
+type Service = { model_id: string; model_version_id: string; tokenizer_version?: string | null; service_kind?: ServiceKind | null; id: string; service_name: string; model_key: string; model_version: string; remote_model: string; base_url: string; archived: boolean };
 export function ModelServices({ onUse }: { onUse?: (id: string) => void }) {
   const [rows, setRows] = useState<Service[]>([]); const [message, setMessage] = useState(""); const [query, setQuery] = useState(""); const [revision, setRevision] = useState(0); const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState("");
@@ -36,7 +37,11 @@ export function ModelServices({ onUse }: { onUse?: (id: string) => void }) {
   );
   return <section className="card stack"><div className="spread"><h2>模型服务</h2><div className="inline"><ManagementDrawer title="新增服务" onDismiss={() => setRevision(v => v + 1)}><ServiceBindings onUse={onUse} /></ManagementDrawer><button disabled={busy} onClick={() => void act(async () => { const result = await apiPost<{ archived_ids: string[] }>("/target-bindings/deduplicate", {}); setMessage(`已移除 ${result.archived_ids.length} 条完全重复服务，历史引用保留。`); })}>清理重复服务</button></div></div><div className="service-filter"><label>服务来源<select value={source} onChange={e => setSource(e.target.value)}>
     <option value="all">全部来源</option><option value="local">{serviceLabels.local}</option><option value="official">{serviceLabels.official}</option><option value="unknown">待确认</option></select></label>
-    <label>搜索服务<input aria-label="搜索模型服务" placeholder="服务名、模型或 API 地址" value={query} onChange={e => setQuery(e.target.value)} /></label></div>{message && <p role="status">{message}</p>}<div className="table-wrap"><table><thead><tr><th>服务名称</th><th>服务来源</th><th>模型 / 版本</th><th>远程模型名</th><th>API 地址</th><th>连接检测</th><th>操作</th></tr></thead><tbody>{visibleRows.map(row => <tr key={row.id}><td>{row.service_name}<small>{row.id.slice(0, 8)}</small></td><td><span className="service-kind">{serviceLabel(row.service_kind)}</span></td><td>{row.model_key}<small>{row.model_version}</small></td><td>{row.remote_model}</td><td>{row.base_url}</td><td>{row.service_kind === "local" ? <SSHServiceProbe targetId={row.id} /> : <button disabled={busy} onClick={() => void act(async () => { const result = await apiPost<{ outcome: string }>(`/targets/${row.id}/connection-tests`, {}); setMessage(`${row.service_name}：${result.outcome === "matched" ? "连接与模型匹配成功（未调用生成）" : result.outcome}`); })}>检测连接</button>}</td><td><ManagementDrawer title="编辑服务" open={editing === row.id}
+    <label>搜索服务<input aria-label="搜索模型服务" placeholder="服务名、模型或 API 地址" value={query} onChange={e => setQuery(e.target.value)} /></label></div>{message && <p role="status">{message}</p>}<div className="table-wrap"><table><thead><tr><th>服务名称</th><th>服务来源</th><th>模型 / 版本</th><th>远程模型名</th><th>API 地址</th><th>连接检测</th><th>操作</th></tr></thead><tbody>{visibleRows.map(row => <tr key={row.id}><td>{row.service_name}<small>{row.id.slice(0, 8)}</small></td><td><span className="service-kind">{serviceLabel(row.service_kind)}</span></td><td>{row.model_key}<small>{row.model_version}</small>
+        {row.tokenizer_version && <small>分词器 · {row.tokenizer_version}</small>}
+        {row.model_id && row.model_version_id && <ManagementDrawer title="管理分词器" onDismiss={() => setRevision(v => v + 1)}>
+          <TokenizerManager modelId={row.model_id} modelVersionId={row.model_version_id} name={row.model_key} />
+        </ManagementDrawer>}</td><td>{row.remote_model}</td><td>{row.base_url}</td><td>{row.service_kind === "local" ? <SSHServiceProbe targetId={row.id} /> : <button disabled={busy} onClick={() => void act(async () => { const result = await apiPost<{ outcome: string }>(`/targets/${row.id}/connection-tests`, {}); setMessage(`${row.service_name}：${result.outcome === "matched" ? "连接与模型匹配成功（未调用生成）" : result.outcome}`); })}>检测连接</button>}</td><td><ManagementDrawer title="编辑服务" open={editing === row.id}
       onOpenChange={open => { setEditing(open ? row.id : ""); setEditError(""); }}>
       <form onSubmit={async e => {
         e.preventDefault();

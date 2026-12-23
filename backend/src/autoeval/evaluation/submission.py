@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, text
 
 from autoeval.catalog.standard_inputs import digest, leaves
+from autoeval.catalog.tokenizers import freeze_tokenizer
 from autoeval.evaluation.inputs import resolve_inputs
 from autoeval.evaluation.models import DatasetExecution
 from autoeval.evaluation.repetitions import expand_tasks, repetition_fields
@@ -141,6 +142,8 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
     if model_url.startswith("http://"):
         frozen["http_endpoint"] = model_url
     frozen["task_type"] = "performance" if inputs.get("performance") else "accuracy"
+    if frozen["task_type"] == "accuracy":
+        await freeze_tokenizer(session, target, frozen)
     # A single GPQA result can use the existing report/leaderboard contract without
     # changing its frozen planning inputs or inventing aggregate multi-dataset scores.
     if len(inputs["tasks"]) == 1 and inputs["tasks"][0]["dataset"] == "GPQA":

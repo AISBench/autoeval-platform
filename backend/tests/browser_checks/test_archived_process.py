@@ -100,3 +100,13 @@ def test_archived_process_reports(live_page):
         assert datasets, "Report lacks verified process evidence"
         for dataset in datasets:
             check_cases(get, path, dataset)
+        ref = report.get("process_tokenizer")
+        if ref and any(d["process_metrics"].get("tokenizer_status") for d in datasets):
+            from playwright.sync_api import expect
+
+            page.goto(url + f"/#report/{report['id']}?process=AutomationBench&scope=selected")
+            notice = page.locator(".process-tokenizer")
+            expect(notice).to_contain_text(ref["version"])
+            expect(notice).to_contain_text(ref["sha256"])
+            page.locator(".process-table").get_by_role("button", name="查看详情").first.click()
+            expect(page.get_by_role("dialog")).to_be_visible()

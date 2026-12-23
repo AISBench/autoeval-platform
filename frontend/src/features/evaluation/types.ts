@@ -14,6 +14,7 @@ export type Target = {
   model_key: string;
   model_name?: string;
   model_version: string;
+  tokenizer_version?: string | null;
   default_config_version_id: string | null;
 };
 
@@ -39,6 +40,7 @@ export type Profile = {
 export type Run = components["schemas"]["TaskListItem"];
 
 export type RunSnapshot = {
+  process_tokenizer?: components["schemas"]["FrozenTokenizer"] | null;
   sha256: string;
   config_version_id: string;
   config_sha256: string;

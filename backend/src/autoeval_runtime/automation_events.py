@@ -23,7 +23,10 @@ def tokenizer_for(model, digest, path):
     """Explicit offline binding. Never infer the tokenizer from a model alias."""
     if not model or not SHA.fullmatch(digest):
         raise ValueError("Expected a model name and lowercase SHA-256")
-    raw = Path(path).read_bytes()
+    return model, "sha256-" + digest, tokenizer_from_bytes(digest, Path(path).read_bytes())
+
+
+def tokenizer_from_bytes(digest, raw):
     if hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("Tokenizer digest mismatch")
     from tokenizers import Tokenizer
@@ -32,9 +35,13 @@ def tokenizer_for(model, digest, path):
         tokenizer = Tokenizer.from_str(raw.decode("utf8"))
     except Exception as exc:
         raise ValueError("Cannot load tokenizer JSON") from exc
-    if tokenizer.truncation or tokenizer.padding:
+    if (
+        tokenizer.truncation
+        or tokenizer.padding
+        or not tokenizer.get_vocab_size(with_added_tokens=False)
+    ):
         raise ValueError("The tokenizer must not truncate or pad")
-    return model, "sha256-" + digest, tokenizer
+    return tokenizer
 
 
 def _size(tokenizer, text):

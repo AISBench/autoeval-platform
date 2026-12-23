@@ -556,7 +556,9 @@ async def publish_task_report(
             }
         projection = {}
         if ref and (not old or recovered):
-            projection = await project_for_report(session, settings, run_id, task, summary, body)
+            projection = await project_for_report(
+                session, settings, run_id, task, summary, body, frozen=frozen
+            )
         elif ref and old:
             # Idempotent publication must not re-read late events or changed tokenizer assets.
             prior_section = prior_sections[section_key(task)]

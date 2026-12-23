@@ -109,7 +109,7 @@ async def build_follow_up_report(
                 metadata = {"archived_trial": metadata["process_trial"]}
             history.append({**metadata, "case_id": prior.sample_id, "attempt": prior.attempt_no})
         projection = await project_for_report(
-            session, settings, run_id, task, summary, combined, history, records
+            session, settings, run_id, task, summary, combined, history, records, frozen=frozen
         )
         if projection and len(origins) == 1 and None not in origins:
             mean = await asyncio.to_thread(_selected_mean, settings, run_id, task, origins, choices)

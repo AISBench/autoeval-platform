@@ -1567,6 +1567,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/autoeval/v1/models/{model_id}/tokenizers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Tokenizers */
+        get: operations["list_tokenizers_api_autoeval_v1_models__model_id__tokenizers_get"];
+        put?: never;
+        /**
+         * Upload Tokenizer
+         * @description Upload the raw UTF-8 tokenizer.json as a new immutable version.
+         */
+        post: operations["upload_tokenizer_api_autoeval_v1_models__model_id__tokenizers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/models/{model_id}/versions/{model_version_id}/tokenizer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Bind Tokenizer */
+        put: operations["bind_tokenizer_api_autoeval_v1_models__model_id__versions__model_version_id__tokenizer_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/autoeval/v1/credentials": {
         parameters: {
             query?: never;
@@ -2496,6 +2534,13 @@ export interface components {
         BatchCaseSelection: {
             /** Cases */
             cases: components["schemas"]["CaseTarget"][];
+        };
+        /** BindTokenizer */
+        BindTokenizer: {
+            /** Tokenizer Id */
+            tokenizer_id: string | null;
+            /** Expected Revision */
+            expected_revision: number;
         };
         /** BindingOverride */
         BindingOverride: {
@@ -3588,6 +3633,27 @@ export interface components {
             /** Items */
             items: components["schemas"]["ConfigSpecItem"][];
         };
+        /** FrozenTokenizer */
+        FrozenTokenizer: {
+            /**
+             * Model Version Id
+             * Format: uuid
+             */
+            model_version_id: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Version */
+            version: string;
+            /** Sha256 */
+            sha256: string;
+            /** Size */
+            size: number;
+            /** Revision */
+            revision: number;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -4180,6 +4246,8 @@ export interface components {
         };
         /** ProcessMetrics */
         ProcessMetrics: {
+            /** Tokenizer Status */
+            tokenizer_status?: ("used" | "insufficient_evidence" | "unavailable") | null;
             /** Version */
             version: number;
             /** Agent */
@@ -4307,6 +4375,7 @@ export interface components {
         };
         /** ReportView */
         ReportView: {
+            process_tokenizer?: components["schemas"]["FrozenTokenizer"] | null;
             /**
              * Task Type
              * @enum {string}
@@ -4861,6 +4930,52 @@ export interface components {
             case_token_distribution: {
                 [key: string]: components["schemas"]["ProcessMetric"];
             };
+        };
+        /** TokenizerBinding */
+        TokenizerBinding: {
+            /**
+             * Model Version Id
+             * Format: uuid
+             */
+            model_version_id: string;
+            /** Model Version */
+            model_version: string;
+            /** Revision */
+            revision: number;
+            /** Tokenizer Id */
+            tokenizer_id: string | null;
+        };
+        /** TokenizerCatalog */
+        TokenizerCatalog: {
+            /** Versions */
+            versions: components["schemas"]["TokenizerVersion"][];
+            /** Bindings */
+            bindings: components["schemas"]["TokenizerBinding"][];
+        };
+        /** TokenizerResult */
+        TokenizerResult: {
+            data: components["schemas"]["TokenizerCatalog"];
+            /** Request Id */
+            request_id: string;
+        };
+        /** TokenizerVersion */
+        TokenizerVersion: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Version */
+            version: string;
+            /** Sha256 */
+            sha256: string;
+            /** Size */
+            size: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** ToolContract */
         ToolContract: {
@@ -8199,6 +8314,110 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_tokenizers_api_autoeval_v1_models__model_id__tokenizers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                model_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenizerResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_tokenizer_api_autoeval_v1_models__model_id__tokenizers_post: {
+        parameters: {
+            query: {
+                version: string;
+            };
+            header?: never;
+            path: {
+                model_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenizerResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    bind_tokenizer_api_autoeval_v1_models__model_id__versions__model_version_id__tokenizer_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                model_id: string;
+                model_version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BindTokenizer"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenizerResult"];
                 };
             };
             /** @description Validation Error */

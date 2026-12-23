@@ -5330,6 +5330,177 @@
         }
       }
     },
+    "/api/autoeval/v1/models/{model_id}/tokenizers": {
+      "get": {
+        "tags": [
+          "models"
+        ],
+        "summary": "List Tokenizers",
+        "operationId": "list_tokenizers_api_autoeval_v1_models__model_id__tokenizers_get",
+        "parameters": [
+          {
+            "name": "model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Model Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenizerResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Upload Tokenizer",
+        "description": "Upload the raw UTF-8 tokenizer.json as a new immutable version.",
+        "operationId": "upload_tokenizer_api_autoeval_v1_models__model_id__tokenizers_post",
+        "parameters": [
+          {
+            "name": "model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Model Id"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^[\\p{L}\\p{N}][\\p{L}\\p{N}._+-]*$",
+              "title": "Version"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenizerResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/models/{model_id}/versions/{model_version_id}/tokenizer": {
+      "put": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Bind Tokenizer",
+        "operationId": "bind_tokenizer_api_autoeval_v1_models__model_id__versions__model_version_id__tokenizer_put",
+        "parameters": [
+          {
+            "name": "model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Model Id"
+            }
+          },
+          {
+            "name": "model_version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Model Version Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindTokenizer"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenizerResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/autoeval/v1/credentials": {
       "post": {
         "tags": [
@@ -8533,6 +8704,34 @@
         ],
         "title": "BatchCaseSelection"
       },
+      "BindTokenizer": {
+        "properties": {
+          "tokenizer_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokenizer Id"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tokenizer_id",
+          "expected_revision"
+        ],
+        "title": "BindTokenizer"
+      },
       "BindingOverride": {
         "properties": {
           "name": {
@@ -11692,6 +11891,49 @@
         ],
         "title": "FrozenConfigSpec"
       },
+      "FrozenTokenizer": {
+        "properties": {
+          "model_version_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Model Version Id"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256"
+          },
+          "size": {
+            "type": "integer",
+            "maximum": 20971520.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Size"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "model_version_id",
+          "id",
+          "version",
+          "sha256",
+          "size",
+          "revision"
+        ],
+        "title": "FrozenTokenizer"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -13267,6 +13509,22 @@
       },
       "ProcessMetrics": {
         "properties": {
+          "tokenizer_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "used",
+                  "insufficient_evidence",
+                  "unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokenizer Status"
+          },
           "version": {
             "type": "integer",
             "title": "Version"
@@ -13619,6 +13877,16 @@
       },
       "ReportView": {
         "properties": {
+          "process_tokenizer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FrozenTokenizer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "task_type": {
             "type": "string",
             "enum": [
@@ -15132,6 +15400,119 @@
           "case_token_distribution"
         ],
         "title": "TokenScope"
+      },
+      "TokenizerBinding": {
+        "properties": {
+          "model_version_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Model Version Id"
+          },
+          "model_version": {
+            "type": "string",
+            "title": "Model Version"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "tokenizer_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokenizer Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "model_version_id",
+          "model_version",
+          "revision",
+          "tokenizer_id"
+        ],
+        "title": "TokenizerBinding"
+      },
+      "TokenizerCatalog": {
+        "properties": {
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/TokenizerVersion"
+            },
+            "type": "array",
+            "title": "Versions"
+          },
+          "bindings": {
+            "items": {
+              "$ref": "#/components/schemas/TokenizerBinding"
+            },
+            "type": "array",
+            "title": "Bindings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "versions",
+          "bindings"
+        ],
+        "title": "TokenizerCatalog"
+      },
+      "TokenizerResult": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/TokenizerCatalog"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "TokenizerResult"
+      },
+      "TokenizerVersion": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "sha256",
+          "size",
+          "created_at"
+        ],
+        "title": "TokenizerVersion"
       },
       "ToolContract": {
         "properties": {

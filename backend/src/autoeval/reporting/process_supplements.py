@@ -1,9 +1,10 @@
 """Read count-only, content-addressed supplements after verification of the original report."""
 
 from types import SimpleNamespace
+from typing import Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from autoeval.catalog.datasets import read_manifest
 
@@ -34,6 +35,9 @@ class TokenScope(BaseModel):
 
 
 class ProcessMetrics(BaseModel):
+    tokenizer_status: Literal["used", "insufficient_evidence", "unavailable"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     version: int
     agent: bool
     metrics: dict[str, ProcessMetric]

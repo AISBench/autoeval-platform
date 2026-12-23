@@ -9,10 +9,11 @@ from types import SimpleNamespace
 from sqlalchemy import select
 
 from autoeval.catalog.datasets import read_manifest, storage
+from autoeval.catalog.tokenizers import POINTER, load_frozen
 from autoeval.reporting.automation_backfill import INVALID, enrich, trial_files
 from autoeval.reporting.legacy_process import archived_attempt, legacy_harbor
 from autoeval.reporting.models import UnifiedArtifact
-from autoeval.reporting.process_metrics import project
+from autoeval.reporting.process_metrics import SPLITS, project
 from autoeval_runtime.automation_events import configured_tokenizer
 
 
@@ -31,7 +32,7 @@ def _normalize(case):
         return case
 
 
-def _collect(settings, cutoff, jobs, cases, history, records, binding):
+def _collect(settings, cutoff, jobs, cases, history, records, binding, frozen):
     with closing(storage(settings)) as client:
         store = SimpleNamespace(settings=settings, client=client)
         read = partial(read_manifest, settings, client=client)
@@ -88,15 +89,61 @@ def _collect(settings, cutoff, jobs, cases, history, records, binding):
             record = previous.get((row["case_id"], row["attempt"]))
             if record and _missing(row.get("archived_trial", {}), binding):
                 try:
-                    row = observe(archived_attempt(record, read))
+                    raw = archived_attempt(record, read)
+                    if POINTER in (frozen or {}):
+                        raw = _pinned_case(raw, binding[1] if binding else None)
+                    row = observe(raw)
                 except INVALID:
                     pass
             past.append(row)
         return [observe(case) for case in cases], past
 
 
+def _pinned_case(case, expected):
+    """Do not mix remote environment estimates with a different frozen version."""
+    prior = case.get("process") or {}
+    if (
+        not isinstance(prior, dict)
+        or not prior.get("tokenizer_version")
+        or prior["tokenizer_version"] == expected
+    ):
+        return case
+    proc = dict(prior)
+    proc.pop("tokenizer_version")
+    estimated = proc.pop("estimated_fields", None)
+    for name in estimated if isinstance(estimated, list) else SPLITS:
+        if name in SPLITS:
+            proc.pop(name + "_tokens", None)
+    if isinstance(proc.get("iterations"), list):
+        proc["iterations"] = [
+            {k: v for k, v in step.items() if k not in ("content_tokens", "content_source")}
+            if isinstance(step, dict) and step.get("content_source") == "estimated"
+            else step
+            for step in proc["iterations"]
+        ]
+    return dict(case, process=proc)
+
+
+def _pinned_history(row, expected):
+    prior = row.get("archived_trial") or {}
+    if (
+        not isinstance(prior, dict)
+        or not prior.get("tokenizer_version")
+        or prior["tokenizer_version"] == expected
+    ):
+        return row
+    usage = dict(prior["usage"])
+    for name in SPLITS:
+        if prior.get("sources", {}).get(name) != "native":
+            usage[name] = None
+    trial = dict(prior, usage=usage)
+    trial.pop("tokenizer_version")
+    trial["rounds"] = [dict(step, content_estimated=None) for step in prior["rounds"]]
+    return dict(row, archived_trial=trial)
+
+
 async def project_for_report(
-    session, settings, run_id, task, summary, body, history=(), records=()
+    session, settings, run_id, task, summary, body, history=(), records=(), *, frozen=None
 ):
     if (
         session is None
@@ -105,11 +152,32 @@ async def project_for_report(
     ):
         return project(task, summary, body, history)
     cases = body.get("cases", [])
-    binding = await asyncio.to_thread(configured_tokenizer)
+    ref = (frozen or {}).get(POINTER)
+    expected = "sha256-" + ref["sha256"] if ref else None
+    if POINTER in (frozen or {}):
+        cases = [_pinned_case(c, expected) for c in cases]
+        history = [_pinned_history(c, expected) for c in history]
+        binding = await asyncio.to_thread(load_frozen, settings, frozen) if ref else None
+    else:
+        binding = await asyncio.to_thread(configured_tokenizer)
+
+    def publish(selected, past):
+        data = project(task, summary, dict(body, cases=selected), past)
+        if ref and data:
+            used = any(
+                t.get("tokenizer_version") == expected
+                for row in data["process_cases"]
+                for t in row["selected"]["attempts"]
+            )
+            data["process_metrics"]["tokenizer_status"] = (
+                "used" if used else "insufficient_evidence" if binding else "unavailable"
+            )
+        return data
+
     if not any(_missing(c.get("process") or {}, binding) for c in cases) and not any(
         _missing(c.get("archived_trial") or {}, binding) for c in history
     ):
-        return project(task, summary, body, history)
+        return publish(cases, history)
     cutoff = SimpleNamespace(run_id=run_id, created_at=datetime.now(UTC))
     jobs = list(
         await session.scalars(
@@ -121,7 +189,7 @@ async def project_for_report(
         )
     )
     if not jobs:
-        return project(task, summary, dict(body, cases=[_normalize(c) for c in cases]), history)
+        return publish([_normalize(c) for c in cases], history)
     scoped = [
         r
         for r in records
@@ -129,8 +197,8 @@ async def project_for_report(
     ]
     try:
         cases, history = await asyncio.to_thread(
-            _collect, settings, cutoff, jobs, cases, history, scoped, binding
+            _collect, settings, cutoff, jobs, cases, history, scoped, binding, frozen
         )
     except INVALID:
         pass
-    return project(task, summary, dict(body, cases=cases), history)
+    return publish(cases, history)

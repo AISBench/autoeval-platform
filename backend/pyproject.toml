@@ -16,6 +16,7 @@ dependencies = [
   "paramiko>=4,<5",
   "autoeval-task-planner",
   "harborstack",
+  "tokenizers==0.23.3",
 ]
 
 [dependency-groups]

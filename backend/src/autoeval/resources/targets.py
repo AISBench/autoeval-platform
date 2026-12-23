@@ -157,7 +157,11 @@ async def create_target(body: TargetInput, request: Request):
         raise HTTPException(422, "平台无法读取该服务的凭据引用，请重新登记密钥") from exc
     try:
         async with request.app.state.sessions() as session, session.begin():
-            if await session.get(AssetVersion, body.model_version_id) is None:
+            if not await session.scalar(
+                select(AssetVersion.id).join(Asset).where(
+                    AssetVersion.id == body.model_version_id, Asset.kind == "model"
+                )
+            ):
                 raise HTTPException(404, "Model version not found")
             target = TargetBinding(
                 model_version_id=body.model_version_id,
@@ -296,6 +300,7 @@ async def list_targets(
                     "model_name": model.name,
                     "model_version_id": str(version.id),
                     "model_version": version.version,
+                    "tokenizer_version": version.metadata_json.get("process_tokenizer", {}).get("version"),
                     "default_config_version_id": str(binding.default_config_version_id)
                     if binding
                     else None,

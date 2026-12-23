@@ -114,7 +114,7 @@ async def test_register_without_credential(kind, tmp_path):
     if kind == "local":
         from unittest.mock import AsyncMock
 
-        session.get = AsyncMock()
+        session.scalar = AsyncMock()
         session.flush = AsyncMock()
         await create_target(body, request)
         assert session.add.call_args.args[0].credential_ref == ""
