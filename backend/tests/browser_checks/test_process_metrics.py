@@ -97,15 +97,16 @@ def test_process_drilldown(browser_page, theme):
     page.get_by_role("dialog", name="外观设置").get_by_role("button", name=theme).click()
     page.keyboard.press("Escape")
     overview = page.get_by_role("region", name="指标概览")
-    expect(overview).to_contain_text("180 Token")
+    total = overview.locator(".process-stat").filter(has_text="每例平均总 Token").locator("strong")
+    expect(total).to_have_text("180")
     expect(overview).to_contain_text("未采集")
     expect(overview).not_to_contain_text("证据不可用")
     overview.get_by_label("Token 范围").select_option("cumulative")
-    expect(overview).to_contain_text("360 Token")
+    expect(total).to_have_text("360")
     overview.get_by_label("报告版本").select_option("prior")
-    expect(overview).to_contain_text("180 Token")
+    expect(total).to_have_text("180")
     overview.get_by_label("报告版本").select_option("chart-fixture")
-    expect(overview).to_contain_text("360 Token")
+    expect(total).to_have_text("360")
     overview.get_by_text("查看过程指标").click()
     expect(page.get_by_label("Token 范围")).to_have_value("cumulative")
     bar = page.locator(".process-bins button").first
@@ -149,3 +150,68 @@ def test_process_drilldown(browser_page, theme):
     )
     page.get_by_role("button", name="查看样本明细 →").click()
     expect(page.locator(".case-history")).to_be_visible()
+
+
+def test_agent_usage_card_layout(browser_page):
+    page, url, _ = browser_page
+    sample = {
+        "case_id": "long-token-count",
+        "attempt": 1,
+        "status": "success",
+        "input_tokens": 11756361,
+        "output_tokens": 120112,
+        "score": 1,
+        "process": {
+            "iterations_complete": True,
+            "iterations": [
+                {
+                    "id": i,
+                    "input_tokens": 1587 if i == 0 else 129173 + int(i <= 31),
+                    "output_tokens": 1305 + int(i < 52),
+                    "reasoning_tokens": 1038 + int(i < 67),
+                }
+                for i in range(92)
+            ],
+        },
+    }
+    projection = project(
+        {"dataset": "DeepSWE", "samples": [{"sample_id": sample["case_id"]}]},
+        {"accuracy": 100, "scored_cases": 1},
+        {"cases": [sample], "subcommand": "harbor_agent"},
+    )
+    page.add_init_script(
+        Path(__file__).with_name("charts.js").read_text(encoding="utf8")
+        + "const metrics = "
+        + json.dumps(projection)
+        + ";"
+        + """
+        const report = window.chartReport;
+        report.summary={...report.summary,expected_samples:1,executed_attempts:1,successful_samples:1,accuracy:100};
+        report.dataset_results = [{dataset_key:"DeepSWE", evidence_status:"verified",
+          validity:"complete", baseline_comparison:report.baseline_comparison,
+          summary:report.summary,process_metrics:metrics.process_metrics}];
+        const original = window.fetch;
+        window.fetch = async url => String(url).includes("process-metrics/cases")
+          ? new Response(JSON.stringify({data:{total:1,items:[{...metrics.process_cases[0],
+              usage:metrics.process_cases[0].selected}]}})) : original(url);
+        """
+    )
+    page.goto(url + "/#report/chart-fixture?process=DeepSWE")
+    expect(page.locator(".process-usage-heading")).to_contain_text("Token")
+    cards = page.locator(".process-usage-heading + .process-cards")
+    expect(cards.locator("strong")).to_have_count(8)
+    expect(cards).to_contain_text("11,756,361")
+    expect(cards).to_contain_text("覆盖 92/92")
+    expect(cards).not_to_contain_text("Token")
+    for width, rows in [(1920, 1), (1440, 2), (390, 4)]:
+        page.set_viewport_size({"width": width, "height": 1000})
+        bounds = cards.evaluate("""group => [...group.children].map(card => {
+          const value = card.querySelector('strong');
+          const range = document.createRange();
+          range.selectNodeContents(value);
+          return [card.offsetTop, value.offsetTop, card.querySelector('small').offsetTop,
+              range.getClientRects().length, value.scrollWidth <= value.clientWidth];
+        })""")
+        assert len({y for y, *_ in bounds}) == rows
+        assert len({tuple(row[:3]) for row in bounds}) == rows
+        assert all(row[3:] == [1, True] for row in bounds)

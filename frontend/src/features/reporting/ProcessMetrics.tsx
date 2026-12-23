@@ -38,8 +38,8 @@ const labels: Record<string, string> = {
   mean_think_tokens_per_attempt: "每次尝试思考", mean_think_tokens_per_attempt_estimated: "每次尝试思考（估算）",
   mean_reasoning_tokens_per_case: "每例推理", mean_first_prompt_tokens_per_case: "首轮输入",
   mean_output_tokens_per_iteration: "每轮输出", mean_reasoning_tokens_per_iteration: "每轮推理",
-  mean_content_tokens_per_iteration_estimated: "每轮正文（估算）",
-  mean_content_tokens_per_iteration: "每轮正文", mean_judging_seconds: "平均判分耗时",
+  mean_content_tokens_per_iteration: "每轮正文", mean_content_tokens_per_iteration_estimated: "每轮正文（估算）",
+  mean_judging_seconds: "平均判分耗时",
   mean_inference_seconds: "平均推理耗时", mean_iterations_per_case: "每例平均轮次",
   max_iterations_per_case: "最多轮次", min_iterations_per_case: "最少轮次",
 };
@@ -52,11 +52,12 @@ const seconds = (n: number) => n > 0 && n < 0.001 ? fmt(n * 1e6, 2) + " μs" :
 const range = (b: Bin) => b.upper == null ? "≥ " + fmt(b.lower) : "[" + fmt(b.lower) + ", " + fmt(b.upper) + ")";
 
 function Cards({ keys, metrics, pending }: {keys: string[]; metrics?: Metrics; pending?: string}) {
-  return <div className="process-cards">{keys.map(key => {
+  return <div className="process-cards" data-count={keys.length}>{keys.map(key => {
     const m = metrics?.[key];
-    return <div key={key} className="case-stat"><span>{labels[key]}</span>
+    const unit = !m || m.unit === "Token" ? "" : m.unit === "%" ? "%" : " " + m.unit;
+    return <div key={key} className="process-stat"><span>{labels[key]}</span>
       <strong>{m?.value == null ? pending || (m?.missing_reason === "unverified" ? "未核验" : m?.missing_reason === "incomplete_selection" ? "选优证据不全" : "未采集")
-        : m.unit === "s" ? seconds(m.value) : fmt(m.value, key === "mean_score" ? 4 : 2) + (m.unit === "%" ? "%" : " " + m.unit)}</strong>
+        : m.unit === "s" ? seconds(m.value) : fmt(m.value, key === "mean_score" ? 4 : 2) + unit}</strong>
       {m && <small>{m.unit === "%" && m.numerator != null && key !== "mean_case_truncation_rate" && <>命中 {m.numerator}/{m.denominator} · </>}
         覆盖 {m.observed}/{m.expected}</small>}</div>;
   })}</div>;
@@ -313,7 +314,8 @@ export function ProcessPanel({ report, selected, select, showSamples }: { showSa
     </div>}
     <DistributionPanel showSamples={showSamples} key={endpoint} scope={scope} agent={data.agent} report={report} selected={selected} endpoint={endpoint} values={data[scope].case_token_distribution} />
     <h3>执行质量与评分</h3><Cards keys={Object.keys(data.metrics).filter(k => !overview.includes(k) && !k.includes("seconds") && !k.includes("iterations"))} metrics={data.metrics} />
-    <h3>尝试与轮次用量</h3><Cards keys={Object.keys(data[scope].metrics).filter(k => !overview.includes(k))} metrics={data[scope].metrics} />
+    <div className="process-usage-heading"><h3>尝试与轮次用量</h3><span>单位为 Token</span></div>
+    <Cards keys={Object.keys(labels).filter(k => k in data[scope].metrics && !overview.includes(k))} metrics={data[scope].metrics} />
     <h3>推理与判分时延</h3><Cards keys={["mean_inference_seconds","mean_judging_seconds"]} metrics={data.metrics} />
     {data.agent && <><h3>Agent 迭代</h3><Cards keys={Object.keys(data.metrics).filter(k => k.includes("iterations"))} metrics={data.metrics} /></>}
   </div>;

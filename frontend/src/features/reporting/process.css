@@ -3,10 +3,35 @@
 .process-tools :is(h2,h3) { margin: 0 auto 0 0; }
 .process-tools select { width: auto; max-width: 100%; }
 .process-tools > a[href^="#report/"] { margin-left: auto; }
-.process-cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit,minmax(min(100%,160px),1fr)); }
-.process-cards .case-stat { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 10px; }
-.process-cards strong { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.process-cards small { color: var(--muted); }
+.process-usage-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.process-usage-heading h3 { margin: 0; }
+.process-usage-heading span, .process-stat > span, .process-stat small { font-size: 12px; color: var(--muted); }
+.process-cards { display: flex; flex-wrap: wrap; gap: 12px; container-type: inline-size; }
+.process-stat {
+  /* Allow a shorter last row to fill the available width. */
+  flex: 1 0 min(100%, max(160px, calc((100% + 12px) / var(--columns, 10) - 12px)));
+  min-width: 0;
+  display: grid;
+  grid-template-rows: 1fr auto auto;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  container-type: inline-size;
+}
+.process-stat strong {
+  font-size: clamp(18px, 15cqi, 24px);
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+/* Balance rows when the group no longer fits at 160px per card + 12px gaps. */
+@container (width < 1708px) { .process-cards[data-count="10"] .process-stat { --columns: 5; } }
+@container (width < 1536px) { .process-cards[data-count="9"] .process-stat { --columns: 5; } }
+@container (width < 1364px) { .process-cards[data-count="8"] .process-stat { --columns: 4; } }
+@container (width < 1020px) { .process-cards[data-count="6"] .process-stat { --columns: 3; } }
+@container (width < 848px) { .process-cards[data-count="9"] .process-stat { --columns: 3; } }
+@container (width < 676px) { .process-cards[data-count="4"] .process-stat { --columns: 2; } }
 .process-bins { display: flex; align-items: end; overflow-x: auto; padding: 6px; gap: 3px; background: repeating-linear-gradient(0deg, transparent 0 39px, var(--border) 39px 40px); }
 .process-bins button { display: grid; flex: 1 0 62px; gap: 8px; height: auto; padding: 8px 4px; white-space: normal; justify-items: center; grid-template-columns: minmax(0, 1fr); }
 .process-bins i { width: 74%; background: var(--accent); border-radius: 4px 4px 0 0; }
