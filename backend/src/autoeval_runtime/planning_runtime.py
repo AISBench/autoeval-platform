@@ -457,6 +457,95 @@ def deployed_template(task):
     return bool((task.get("execution_template") or {}).get("deployed_runtime"))
 
 
+def model_endpoint(params):
+    """从工具参数解析被测模型服务地址（精度为 url，Agent 为 api_base）。"""
+    endpoint = str(params.get("url") or params.get("api_base") or "").strip()
+    if not endpoint and params.get("host_ip"):
+        port = params.get("host_port")
+        endpoint = f"http://{params['host_ip']}" + (f":{port}" if port else "")
+    return endpoint
+
+
+def probe_model_endpoint(endpoint, timeout=5.0):
+    """在评测执行环境中直连模型服务，验证 DNS/TCP/TLS/HTTP 可访问性。
+
+    返回 ``None`` 表示可访问（任意 HTTP 响应均可，401/403 也说明服务可达）；
+    返回 {"reason": ...} 表示不可访问。无端点配置时保持旧的配置行为不阻塞。
+    """
+    import socket
+    import ssl
+    import time
+    from urllib.parse import urlsplit
+
+    if not endpoint:
+        return None
+    target = str(endpoint).strip()
+    if "://" not in target:
+        target = "http://" + target
+    parsed = urlsplit(target)
+    scheme = parsed.scheme.lower()
+    host = parsed.hostname
+    if scheme not in {"http", "https"} or not host:
+        return {"reason": f"地址格式无效: {endpoint}"}
+    try:
+        port = parsed.port or (443 if scheme == "https" else 80)
+    except ValueError:
+        return {"reason": f"端口无效: {endpoint}"}
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        return {"reason": f"DNS 解析失败: {exc}"}
+    addresses = list(dict.fromkeys(item[4][0] for item in infos if item[4]))
+    if not addresses:
+        return {"reason": "DNS 未返回地址"}
+    deadline = time.monotonic() + timeout
+    last_error = ""
+    for address in addresses:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            last_error = last_error or "连接超时"
+            break
+        sock = None
+        try:
+            sock = socket.create_connection((address, port), timeout=remaining)
+            sock.settimeout(max(0.1, deadline - time.monotonic()))
+            if scheme == "https":
+                context = ssl.create_default_context()
+                sock = context.wrap_socket(sock, server_hostname=host)
+            path = (parsed.path.rstrip("/") or "") + "/models"
+            request = (
+                f"GET {path} HTTP/1.1\r\n"
+                f"Host: {parsed.netloc}\r\n"
+                "Connection: close\r\n"
+                "User-Agent: autoeval-preflight\r\n\r\n"
+            )
+            sock.sendall(request.encode())
+            response = sock.recv(256)
+            if not response:
+                last_error = "服务未返回 HTTP 响应"
+                continue
+            first_line = response.split(b"\r\n", 1)[0].decode("latin1", "replace")
+            if first_line.startswith("HTTP/"):
+                parts = first_line.split()
+                if len(parts) >= 2 and parts[1].isdigit() and int(parts[1]) >= 500:
+                    last_error = f"服务返回 {first_line}"
+                    continue
+                return None
+            last_error = f"非 HTTP 响应: {first_line[:80]}"
+        except ssl.SSLError as exc:
+            last_error = f"TLS 校验失败: {exc}"
+            break
+        except OSError as exc:
+            last_error = str(exc) or type(exc).__name__
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+    return {"reason": last_error or "连接失败"}
+
+
 def aisbench_url(base_url):
     """AISBench 会自行拼接 ``v1/chat/completions``；登记地址自带的 ``/v1`` 需要去掉。"""
     text = str(base_url or "").rstrip("/")
@@ -591,6 +680,15 @@ def blocking_detail(code, context):
             "title": "Harbor 网络容量不足",
             "detail": f"数据集 {dataset} 需要可用的 Harbor 网络，但当前未检测到可用网络。",
             "action": "释放 Docker 网络或调整网络容量预算后重新预检。",
+        }
+    if code == "model_endpoint_unreachable":
+        endpoint = context.get("endpoint")
+        reason = context.get("endpoint_problem") or "连接失败"
+        return {
+            "code": code,
+            "title": "被测模型服务不可访问",
+            "detail": f"在评测执行环境中无法访问模型服务 {endpoint}：{reason}",
+            "action": "检查评测节点到模型服务的 DNS、网络、TLS 与代理配置，确认服务可用后重新预检。",
         }
     if code == "performance_environment_unavailable":
         return {
@@ -734,7 +832,7 @@ def blocking_detail(code, context):
     }
 
 
-def inspect_dataset(task, *, networks, validated):
+def inspect_dataset(task, *, networks, validated, endpoint_probes=None):
     config = task["compilation"]["config"]
     params = config["params"]
     runtime = task["compilation"].get("runtime_config", {})
@@ -826,6 +924,17 @@ def inspect_dataset(task, *, networks, validated):
             reasons.append("tool_environment_preflight_unavailable")
     if task["dataset"] in {"DeepSWE", "AutomationBench"} and not networks:
         reasons.append("harbor_network_unavailable")
+    endpoint = model_endpoint(params)
+    if endpoint:
+        probe = (
+            endpoint_probes.get(endpoint)
+            if endpoint_probes is not None
+            else probe_model_endpoint(endpoint)
+        )
+        if probe:
+            reasons.append("model_endpoint_unreachable")
+            context["endpoint"] = endpoint
+            context["endpoint_problem"] = probe.get("reason")
     if task["dataset"] not in validated:
         warnings.append("dataset_not_validated")
     context.update(data_path=data_path, actual_tool_revision=tool_revision)
@@ -959,8 +1068,21 @@ def preflight(tasks=None):
             ),
         )
     validated = {name.strip() for name in os.environ.get("AE_VALIDATED_DATASETS", "").split(",")}
+    endpoint_probes = {}
+    for task in tasks or []:
+        endpoint = model_endpoint(task.get("compilation", {}).get("config", {}).get("params", {}))
+        if endpoint and endpoint not in endpoint_probes:
+            endpoint_probes[endpoint] = probe_model_endpoint(endpoint)
     checks = (
-        [inspect_dataset(task, networks=networks, validated=validated) for task in tasks]
+        [
+            inspect_dataset(
+                task,
+                networks=networks,
+                validated=validated,
+                endpoint_probes=endpoint_probes,
+            )
+            for task in tasks
+        ]
         if tasks is not None
         else []
     )

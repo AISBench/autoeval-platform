@@ -99,6 +99,7 @@ if subcommand == 'pier_agent':
                 aliases.setdefault(short, case_id)
                 aliases.setdefault('datacurve/' + short, case_id)
 states = {}
+scores = {}
 output = Path(os.environ.get('AE_JOB_OUTPUT_DIR', root / 'output'))
 for path in output.rglob('result.json'):
     if path.is_symlink() or not path.resolve().is_relative_to(output.resolve()):
@@ -127,17 +128,33 @@ for path in output.rglob('result.json'):
         continue
     failed = bool(result.get('exception_info'))
     states[case_id] = 'failed' if failed or states.get(case_id) == 'failed' else 'succeeded'
+    verifier = result.get('verifier_result')
+    rewards = verifier.get('rewards') if isinstance(verifier, dict) else None
+    reward = rewards.get('reward') if isinstance(rewards, dict) else None
+    if isinstance(reward, (int, float)) and not isinstance(reward, bool):
+        scores[case_id] = float(reward)
 
-print(json.dumps({
+cases = []
+for case_id in sorted(states)[:1000]:
+    item = {'sample_id': case_id, 'state': states[case_id]}
+    if case_id in scores:
+        item['score'] = round(scores[case_id], 6)
+    cases.append(item)
+observed_scores = [scores[case_id] for case_id in states if case_id in scores]
+payload = {
     'job_id': root.name,
     'source': 'harbor_result_files' if subcommand == 'harbor_agent' else 'pier_result_files',
     'finish_count': len(states), 'total_count': len(expected) or None,
     'observed_at': datetime.now(timezone.utc).isoformat(), 'snapshot_kind': 'live',
-    'cases': [
-        {'sample_id': case_id, 'state': states[case_id]}
-        for case_id in sorted(states)[:1000]
-    ],
-}))
+    'cases': cases,
+}
+if observed_scores:
+    payload.update(
+        score_count=len(observed_scores),
+        score_sum=round(sum(observed_scores), 6),
+        average_score=round(sum(observed_scores) / len(observed_scores), 6),
+    )
+print(json.dumps(payload))
 """
 
 

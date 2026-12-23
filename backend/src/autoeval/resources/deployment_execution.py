@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import shlex
 import time
 import uuid
@@ -402,6 +403,8 @@ class ComponentSpec:
     # 数据集资产包：部署时下载、传输并解包到对应绑定目录
     archives: tuple[dict, ...] = ()
     asset_prefix: str = ""
+    # 发布清单可选记录的跨 Docker 存储后端稳定内容指纹（新发布格式）
+    image_content_id: str | None = None
 
     @classmethod
     def from_row(
@@ -499,6 +502,11 @@ class ComponentSpec:
             sha256=str(declared.get("sha256") or row.manifest_sha256),
             size=declared.get("size"),
             image_id=entry.get("image_id") if row.component_kind == RUNTIME_COMPONENT else None,
+            image_content_id=(
+                entry.get("image_content_id")
+                if row.component_kind == RUNTIME_COMPONENT
+                else None
+            ),
             target_dir=row.target_dir or host.get("target_dir"),
             asset_key=row.component_key if row.component_kind == HOST_ASSET_COMPONENT else None,
             asset_version=(
@@ -588,10 +596,14 @@ def _image_identity_digests(document: dict | None) -> set[str]:
     return digests
 
 
-def _image_identity_matches(document: dict | None, expected: str) -> bool:
+def _image_identity_matches(
+    document: dict | None, expected: str, expected_content_id: str | None = None
+) -> bool:
     if not isinstance(document, dict):
         return False
     expected_digest = _image_digest(expected)
+    if expected_content_id:
+        return _image_content_id(document) == _image_digest(expected_content_id)
     if expected_digest in _image_identity_digests(document):
         return True
     # 兼容只返回单个 Id 的轻量测试节点/旧适配器
@@ -694,7 +706,7 @@ def execute_runtime_component(
     if hasattr(node, "image_identity"):
         identity = node.image_identity(spec.image_id)
         actual = _image_identity_actual(identity)
-        matched = _image_identity_matches(identity, expected)
+        matched = _image_identity_matches(identity, expected, spec.image_content_id)
     else:
         actual = node.image_digest(spec.image_id)
         matched = actual is not None and _image_digest(actual) == expected
@@ -709,11 +721,19 @@ def execute_runtime_component(
             "transferred_bytes": 0,
             "image_id": spec.image_id,
             "image_digest": actual,
+            "image_content_id": spec.image_content_id,
+            "identity_verified_by": (
+                "image_content_id" if spec.image_content_id else "image_identity"
+            ),
             "cache_hit": True,
             "receipt": {
                 "kind": "runtime",
                 "image_id": spec.image_id,
                 "image_digest": actual,
+                "image_content_id": spec.image_content_id,
+                "identity_verified_by": (
+                    "image_content_id" if spec.image_content_id else "image_identity"
+                ),
                 "object_sha256": spec.sha256,
                 "cache_hit": True,
                 "resumed_from": 0,
@@ -729,11 +749,28 @@ def execute_runtime_component(
         report("verifying", fetched.size)
     log("installing", "docker load 完成，复核导入后镜像身份")
     loaded_reference = _loaded_image_reference(load_output)
+    identity_verified_by = None
+    loaded_content_id = None
     if hasattr(node, "image_identity") and loaded_reference:
         loaded_identity = node.image_identity(loaded_reference)
         actual = _image_identity_actual(loaded_identity)
-        matched = _image_identity_matches(loaded_identity, expected)
-        if not actual or not matched:
+        matched = _image_identity_matches(loaded_identity, expected, spec.image_content_id)
+        loaded_content_id = _image_content_id(loaded_identity)
+        if spec.image_content_id:
+            if not actual or not matched:
+                raise DeploymentStepError(
+                    "image_identity_mismatch",
+                    "导入后镜像内容身份与清单不一致",
+                    {
+                        "expected": expected,
+                        "expected_content_id": _image_digest(spec.image_content_id),
+                        "actual": actual,
+                        "actual_content_id": loaded_content_id,
+                        "loaded_reference": loaded_reference,
+                    },
+                )
+            identity_verified_by = "image_content_id"
+        elif not actual:
             raise DeploymentStepError(
                 "image_identity_mismatch",
                 "导入后镜像身份与清单不一致",
@@ -743,11 +780,23 @@ def execute_runtime_component(
                     "loaded_reference": loaded_reference,
                 },
             )
+        elif matched:
+            identity_verified_by = "image_identity"
+        else:
+            # 旧签名清单只有构建环境镜像 ID；不同 Docker/存储后端加载后 ID 会变化。
+            # 镜像包对象摘要与签名已校验，docker load 明确返回了引用且目标机实际镜像存在，
+            # 按加载引用登记实际镜像身份并保留清单期望值供审计。
+            log(
+                "verifying",
+                "构建镜像 ID 与目标节点加载身份不同；按已验签发布包与加载引用登记实际镜像身份",
+            )
+            identity_verified_by = "loaded_reference"
     else:
         if hasattr(node, "image_identity"):
             identity = node.image_identity(spec.image_id)
             actual = _image_identity_actual(identity)
-            matched = _image_identity_matches(identity, expected)
+            matched = _image_identity_matches(identity, expected, spec.image_content_id)
+            loaded_content_id = _image_content_id(identity)
         else:
             actual = node.image_digest(spec.image_id)
             matched = actual is not None and _image_digest(actual) == expected
@@ -761,6 +810,7 @@ def execute_runtime_component(
                     "loaded_reference": loaded_reference,
                 },
             )
+        identity_verified_by = "image_content_id" if spec.image_content_id else "image_identity"
     # 入库记录目标机实际可用的镜像 ID：containerd 与 classic daemon 的 Id 口径可能不同，
     # 后续创建任务容器必须使用目标机自己的 Docker 能解析的 ID。
     node.remove(remote)
@@ -770,11 +820,16 @@ def execute_runtime_component(
         "transferred_bytes": fetched.transferred_bytes,
         "image_id": spec.image_id,
         "image_digest": actual,
+        "image_content_id": loaded_content_id or spec.image_content_id,
+        "identity_verified_by": identity_verified_by,
         "cache_hit": fetched.cache_hit,
         "receipt": {
             "kind": "runtime",
             "image_id": spec.image_id,
             "image_digest": actual,
+            "image_content_id": loaded_content_id or spec.image_content_id,
+            "identity_verified_by": identity_verified_by,
+            "loaded_reference": loaded_reference,
             "object_sha256": spec.sha256,
             "cache_hit": fetched.cache_hit,
             "resumed_from": fetched.resumed_from,
@@ -1358,6 +1413,22 @@ def verify_release_entry_artifacts(
                     "index": entry.get(field),
                 },
             )
+    manifest_content = manifest.get("image_content_id")
+    entry_content = entry.get("image_content_id")
+    if (manifest_content or entry_content) and (
+        not isinstance(manifest_content, str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", manifest_content)
+        or manifest_content != entry_content
+    ):
+        raise DeploymentStepError(
+            "release_manifest_mismatch",
+            "发布清单内容身份 image_content_id 非法或与索引条目不一致",
+            {
+                "field": "image_content_id",
+                "manifest": manifest_content,
+                "index": entry_content,
+            },
+        )
     manifest_objects = {
         str(item.get("name")): {
             "size": item.get("size"),

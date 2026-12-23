@@ -51,6 +51,7 @@ const preflightReasons: Record<string, string> = {
   dataset_path_unavailable: "执行容器无法访问数据目录",
   dataset_path_missing: "配置缺少数据目录",
   harbor_network_unavailable: "Harbor 网络容量不可用",
+  model_endpoint_unreachable: "评测执行环境无法访问被测模型服务",
   harbor_private_daemon_unavailable: "Harbor 私有 Docker 无法启动",
   harbor_private_daemon_image_import_failed: "Harbor 私有 Docker 无法导入试运行镜像",
   ssh_execution_template_changed: "SSH 执行模板已变更，请重新检查环境",
@@ -80,9 +81,10 @@ function blankChoice(previous?: DatasetChoice): DatasetChoice {
 }
 
 function chooseManifest(manifests: Options["manifests"], previous?: DatasetChoice) {
-  // Never silently widen a user's Lite selection, even across multiple regenerations.
+  // 保留当前仍适用于该执行镜像/数据集版本的 Lite 选择；切换镜像或版本导致原清单不在时，
+  // 回退到新版本唯一的 full 清单，避免残留上一版本 Manifest。
   const requested = previous?.requestedManifest;
-  if (requested) return manifests.some(m => m.id === requested) ? requested : "";
+  if (requested && manifests.some(m => m.id === requested)) return requested;
   const full = manifests.filter(m => m.scope === "full");
   return full.length === 1 ? full[0].id : "";
 }
@@ -488,7 +490,9 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
               compilation: config?.id || "",
               manifest: config ? chooseManifest(eligible, previous) : previous.manifest,
               resolvedFor: context,
-              issue: config ? undefined : row?.blocking_reasons?.map(missingLabel).join("、") || "未取得可用快照，请重新生成。",
+              issue: config
+                ? (eligible.length ? undefined : "当前执行镜像未关联该数据集的样本范围，请先部署匹配的数据集资产")
+                : row?.blocking_reasons?.map(missingLabel).join("、") || "未取得可用快照，请重新生成。",
             };
           }
           return next;
@@ -723,6 +727,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
                 standard: "", compilation: snapshot.id, snapshot: true,
                 requestedManifest: rows[d]?.requestedManifest,
                 manifest: chooseManifest(manifests, rows[d]),
+                issue: manifests.length ? undefined : "当前执行镜像未关联该数据集的样本范围，请先部署匹配的数据集资产",
               } }));
             }} />
           {active && !generating && row?.issue && row.issue !== standardError && <small className="dataset-issue" role="status">{row.issue}</small>}
@@ -733,10 +738,12 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
         </td>
         <td data-label="样本范围">
           <DatasetSelect label={`${d} 样本范围`} disabled={!active || availableManifests.length === 0}
-            value={selection[d]?.manifest || ""} placeholder={availableManifests.length ? "请选择已绑定清单" : "暂无可用清单，请先导入"}
+            value={selection[d]?.manifest || ""} placeholder={availableManifests.length ? "请选择已绑定清单" : chosenConfig ? "当前执行镜像未关联该数据集的样本范围" : "暂无可用清单，请先导入"}
             options={availableManifests.map(m => ({ id: m.id, label: `${m.scope === "full" ? "全量" : "Lite"} · ${m.sample_count} 个样本${availableManifests.filter(other => other.scope === m.scope && other.sample_count === m.sample_count).length > 1 ? " · " + m.id.slice(0, 8) : ""}` }))}
             onChange={manifest => setSelection(rows => ({ ...rows, [d]: { ...rows[d], manifest, requestedManifest: manifest } }))} />
-          {active && chosenConfig && row.requestedManifest && !row.manifest &&
+          {active && chosenConfig && availableManifests.length === 0 &&
+            <small className="dataset-issue" role="status">当前执行镜像未关联该数据集的样本范围，请先部署匹配的数据集资产或导入对应版本清单。</small>}
+          {active && chosenConfig && row.requestedManifest && !row.manifest && availableManifests.length > 0 &&
             <small className="dataset-issue" role="status">原清单不适用于当前配置，请重新选择范围。</small>}
         </td>
         <td data-label="测评次数">

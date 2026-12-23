@@ -397,6 +397,71 @@ def test_template_blocking_details_are_excluded_from_persisted_snapshot():
     assert persisted["blocking_reasons"] == [detail["code"]]
     assert result["blocking_details"] == [detail]
 
+def test_model_endpoint_probe_checks_real_connectivity_and_reports_blocker(tmp_path, monkeypatch):
+    import socket
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from autoeval_runtime import planning_runtime
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(401)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        url = f"http://127.0.0.1:{port}/v1"
+        assert planning_runtime.probe_model_endpoint(url, timeout=3) is None
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    closed = socket.socket()
+    closed.bind(("127.0.0.1", 0))
+    closed_port = closed.getsockname()[1]
+    closed.close()
+    problem = planning_runtime.probe_model_endpoint(
+        f"http://127.0.0.1:{closed_port}", timeout=0.5
+    )
+    assert problem and problem["reason"]
+
+    scorer = tmp_path / "scorer.py"
+    scorer.write_text("VALUE = 1\n")
+    task = {
+        "task_id": "gpqa",
+        "dataset": "GPQA",
+        "tool": {"revision": "a" * 40, "scorer_reference": scorer.name},
+        "compilation": {
+            "config": {
+                "subcommand": "llm_accuracy",
+                "params": {"ais_bench_root": str(tmp_path), "url": url},
+            },
+            "runtime_config": {"datasets_dir": str(tmp_path)},
+        },
+    }
+    monkeypatch.setattr(planning_runtime, "_git_revision", lambda _: "a" * 40)
+    monkeypatch.setattr(planning_runtime, "_module_importable", lambda *_: True)
+    monkeypatch.setattr(
+        planning_runtime,
+        "probe_model_endpoint",
+        lambda endpoint, timeout=5.0: {"reason": "connection refused"},
+    )
+    blocked = planning_runtime.inspect_dataset(task, networks=None, validated={"GPQA"})
+    assert "model_endpoint_unreachable" in blocked["blocking_reasons"]
+    detail = next(
+        item for item in blocked["blocking_details"] if item["code"] == "model_endpoint_unreachable"
+    )
+    assert url in detail["detail"]
+    assert detail["action"]
+
+
 def test_aisbench_url_strips_registered_v1_suffix():
     helper = planning_runtime.aisbench_url
     assert helper("https://api.deepseek.com/v1") == "https://api.deepseek.com"

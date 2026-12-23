@@ -253,6 +253,7 @@ def build_manifest(
     objects: Iterable[PackageObject],
     host_assets: HostAsset | Mapping[str, Any] | None = None,
     node_protocol_version: str = NODE_PROTOCOL_VERSION,
+    image_content_id: str | None = None,
 ) -> dict:
     """构造规范化清单；镜像、架构、底座与对象摘要在此做入参校验。"""
     item = get_scenario(tool, scenario)
@@ -317,6 +318,10 @@ def build_manifest(
     }
     if host_asset is not None:
         manifest["host_assets"] = host_asset
+    if image_content_id is not None:
+        manifest["image_content_id"] = _require_digest(
+            image_content_id, "image_content_id"
+        )
     if not manifest["build_commit"]:
         raise ContractError(
             ErrorCode.INVALID_REQUEST,
@@ -553,6 +558,7 @@ def verify_release(
             identity.tool, identity.scenario, identity.runtime_version, identity.arch
         ),
         "identity": identity.to_dict(),
+        "image_content_id": manifest.get("image_content_id"),
         "package_bytes": sum(obj.size for obj in objects),
         "objects": [obj.to_dict() for obj in objects],
         "host_assets": host_assets,
@@ -580,6 +586,8 @@ def release_entry(verification: Mapping[str, Any]) -> dict:
         # 该 Runtime 支持的数据集：部署页据此展示可多选的数据集资源
         "datasets": list(scenario.datasets),
     }
+    if verification.get("image_content_id"):
+        entry["image_content_id"] = verification["image_content_id"]
     if verification.get("host_assets"):
         entry["host_assets"] = dict(verification["host_assets"])
     return entry

@@ -11,7 +11,12 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import aliased
 
 from autoeval.catalog.datasets import canonical_manifest
-from autoeval.catalog.models import DatasetManifest, EvaluationProfile
+from autoeval.catalog.models import (
+    Asset,
+    AssetVersion,
+    DatasetManifest,
+    EvaluationProfile,
+)
 from autoeval.catalog.standard_inputs import StandardInputCompilation, StandardInputVersion
 
 
@@ -50,17 +55,228 @@ def applicable_profile(dataset, compilation_id):
     )
 
 
-async def resolve_profile(session, dataset, manifest_id, compilation_id):
-    return await session.scalar(
-        select(EvaluationProfile)
-        .where(
-            applicable_profile(dataset, compilation_id),
-            (EvaluationProfile.full_manifest_id == manifest_id)
-            | (EvaluationProfile.lite_manifest_id == manifest_id),
-        )
-        .order_by(EvaluationProfile.created_at.desc(), EvaluationProfile.id)
-        .limit(1)
+PROFILE_FAMILY_BY_SUBCOMMAND = {
+    "llm_accuracy": "aisbench",
+    "harbor_agent": "harbor",
+    "pier_agent": "pier",
+}
+DATASET_ASSET_KEYS = {
+    "GPQA": "gpqa",
+    "MMMU-Pro": "mmmu_pro",
+    "DeepSWE": "deepswe",
+    "AutomationBench": "automation_bench",
+}
+DATASET_ASSET_ALIASES = {
+    "GPQA": {"gpqa-diamond", "gpqa", "GPQA"},
+    "MMMU-Pro": {"MMMU-Pro", "mmmu_pro"},
+    "DeepSWE": {"DeepSWE", "deepswe"},
+    "AutomationBench": {"AutomationBench", "automation_bench"},
+}
+
+
+async def _cached(cache, key, loader):
+    if cache is not None and key in cache:
+        return cache[key]
+    value = await loader()
+    if cache is not None:
+        cache[key] = value
+    return value
+
+
+async def allowed_manifest_ids(
+    session,
+    *,
+    dataset_name,
+    compilation_id,
+    config,
+    runtime_config,
+    archived_manifest_ids=(),
+    resource_ids=None,
+    cache=None,
+):
+    """当前执行配置/执行镜像可选的样本清单集合。
+
+    平台部署的节点发生作用域收窄：只允许当前 Runtime 工具/场景已就绪的数据集资产版本
+    对应 Manifest，不再回退合并全局历史未绑定 Profile；未发生平台部署的旧手工环境保留
+    原有 Profile 匹配行为以兼容历史快照。
+    """
+    from sqlalchemy import select
+
+    from autoeval.resources.runtime_deployments import (
+        AssetInventory,
+        RuntimeInventory,
     )
+
+    subcommand = str((config or {}).get("subcommand") or "")
+    family = PROFILE_FAMILY_BY_SUBCOMMAND.get(subcommand)
+    scenario = subcommand
+    tool_name = "pier" if subcommand == "pier_agent" else "ais_bench"
+    raw_resources = (
+        resource_ids
+        if resource_ids is not None
+        else (runtime_config or {}).get("resource_ids") or []
+    )
+    node_ids = []
+    for value in raw_resources:
+        try:
+            node_ids.append(uuid.UUID(str(value)))
+        except (TypeError, ValueError):
+            continue
+    node_ids = list(dict.fromkeys(node_ids))
+
+    scoped = False
+    deployed_versions: set[str] = set()
+    if node_ids and scenario:
+        async def load_inventory():
+            runtime_exists = await session.scalar(
+                select(RuntimeInventory.id)
+                .where(
+                    RuntimeInventory.ssh_resource_id.in_(node_ids),
+                    RuntimeInventory.tool == tool_name,
+                    RuntimeInventory.scenario == scenario,
+                    RuntimeInventory.state == "installed",
+                )
+                .limit(1)
+            )
+            assets = list(
+                await session.scalars(
+                    select(AssetInventory).where(
+                        AssetInventory.ssh_resource_id.in_(node_ids),
+                        AssetInventory.tool == tool_name,
+                        AssetInventory.scenario == scenario,
+                        AssetInventory.state == "ready",
+                    )
+                )
+            )
+            return runtime_exists is not None or bool(assets), assets
+
+        inventory_key = (
+            "inventory",
+            tuple(str(item) for item in node_ids),
+            tool_name,
+            scenario,
+        )
+        has_inventory, assets = await _cached(cache, inventory_key, load_inventory)
+        if has_inventory:
+            scoped = True
+            asset_key = DATASET_ASSET_KEYS.get(str(dataset_name))
+            deployed_versions = {
+                str(row.dataset_version)
+                for row in assets
+                if asset_key is not None and str(row.dataset_key) == asset_key
+            }
+
+    async def load_manifest_rows():
+        from sqlalchemy import select
+
+        rows = (
+            await session.execute(
+                select(
+                    DatasetManifest.id,
+                    DatasetManifest.dataset_version_id,
+                    AssetVersion.version,
+                    AssetVersion.metadata_json,
+                )
+                .join(AssetVersion, AssetVersion.id == DatasetManifest.dataset_version_id)
+                .join(Asset, Asset.id == AssetVersion.asset_id)
+                .where(
+                    Asset.kind == "dataset",
+                    Asset.asset_key.in_(sorted(DATASET_ASSET_ALIASES.get(str(dataset_name), {str(dataset_name)}))),
+                )
+            )
+        ).all()
+        return rows
+
+    manifest_rows = await _cached(
+        cache, ("manifests", str(dataset_name)), load_manifest_rows
+    )
+    if scoped:
+        if not deployed_versions:
+            return set()
+        from autoeval.resources.runtime_selection import dataset_version_matches
+
+        matching_versions = {
+            row.dataset_version_id
+            for row in manifest_rows
+            if any(
+                dataset_version_matches(row.version, row.metadata_json, deployed)
+                for deployed in deployed_versions
+            )
+        }
+        matching_manifests = {
+            str(row.id)
+            for row in manifest_rows
+            if row.dataset_version_id in matching_versions
+        }
+    else:
+        matching_manifests = {str(row.id) for row in manifest_rows}
+
+    async def load_profiles():
+        return list(
+            await session.scalars(
+                select(EvaluationProfile).where(
+                    applicable_profile(dataset_name, compilation_id)
+                )
+            )
+        )
+
+    profile_rows = await _cached(
+        cache, ("profiles", str(dataset_name), str(compilation_id)), load_profiles
+    )
+    if family:
+        matching_family = [
+            profile
+            for profile in profile_rows
+            if not isinstance(profile.contract, dict)
+            or not profile.contract.get("family")
+            or profile.contract.get("family") == family
+        ]
+        if matching_family:
+            profile_rows = matching_family
+    allowed: set[str] = set()
+    for profile in profile_rows:
+        full = str(profile.full_manifest_id)
+        lite = str(profile.lite_manifest_id) if profile.lite_manifest_id else None
+        if scoped:
+            if full not in matching_manifests:
+                continue
+            allowed.add(full)
+            if lite and lite in matching_manifests:
+                allowed.add(lite)
+        else:
+            if full in matching_manifests:
+                allowed.add(full)
+            if lite and lite in matching_manifests:
+                allowed.add(lite)
+    bound = (runtime_config or {}).get("manifest_ids")
+    if isinstance(bound, list):
+        allowed &= {str(item) for item in bound}
+    archived = {str(item) for item in archived_manifest_ids or ()}
+    return allowed - archived
+
+
+async def resolve_profile(session, dataset, manifest_id, compilation_id, *, family=None):
+    conditions = [
+        applicable_profile(dataset, compilation_id),
+        (EvaluationProfile.full_manifest_id == manifest_id)
+        | (EvaluationProfile.lite_manifest_id == manifest_id),
+    ]
+    row = None
+    if family:
+        row = await session.scalar(
+            select(EvaluationProfile)
+            .where(*conditions, EvaluationProfile.contract["family"].astext == family)
+            .order_by(EvaluationProfile.created_at.desc(), EvaluationProfile.id)
+            .limit(1)
+        )
+    if row is None:
+        row = await session.scalar(
+            select(EvaluationProfile)
+            .where(*conditions)
+            .order_by(EvaluationProfile.created_at.desc(), EvaluationProfile.id)
+            .limit(1)
+        )
+    return row
 
 
 def profile_data(row):

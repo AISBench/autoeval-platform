@@ -296,7 +296,7 @@ async def rename_compilation(compilation_id: uuid.UUID, body: CompilationName, r
 @router.get("/options", response_model=ObjectPageEnvelope[PlanningOptions])
 async def options(request: Request, offset: int = 0, limit: int = 100, include_test: bool = False):
     from autoeval.catalog.models import EvaluationProfile
-    from autoeval.catalog.profiles import applicable_profile
+    from autoeval.catalog.profiles import allowed_manifest_ids, applicable_profile
 
     if offset < 0 or not 1 <= limit <= 200:
         raise HTTPException(422, "Invalid pagination")
@@ -364,15 +364,29 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
         for compilation_id, profile in profile_rows:
             if revision := profile.contract.get("revision"):
                 tool_revisions.setdefault(compilation_id, set()).add(revision)
-            allowed_manifests[compilation_id].update(
-                str(mid) for mid in (profile.full_manifest_id, profile.lite_manifest_id)
-                if mid and mid not in archived
-            )
+        dataset_by_compilation = {
+            c.id: ("GPQA" if sources.get(c.input_id) == "GPQA_Diamond" else sources.get(c.input_id))
+            for c in compilations
+        }
+        scope_cache = {}
         for c in compilations:
-            bound = c.payload.get("runtime_config", {}).get("manifest_ids")
-            if isinstance(bound, list):
-                allowed_manifests[c.id].intersection_update(bound)
-        manifest_ids = {m for p in profiles for m in (p.full_manifest_id, p.lite_manifest_id) if m}
+            dataset_name = dataset_by_compilation.get(c.id)
+            if dataset_name not in DATASETS:
+                continue
+            allowed_manifests[c.id] = await allowed_manifest_ids(
+                session,
+                dataset_name=dataset_name,
+                compilation_id=c.id,
+                config=c.payload.get("config") or {},
+                runtime_config=c.payload.get("runtime_config") or {},
+                archived_manifest_ids=archived,
+                cache=scope_cache,
+            )
+        manifest_dataset = {}
+        for c in compilations:
+            for manifest_id in sorted(allowed_manifests[c.id]):
+                manifest_dataset.setdefault(manifest_id, dataset_by_compilation.get(c.id))
+        manifest_ids = {uuid.UUID(manifest_id) for manifest_id in manifest_dataset}
         manifests = list(
             await session.scalars(
                 select(DatasetManifest).where(
@@ -415,20 +429,16 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
                         }
                         for c in compilations
                     ],
-                    "manifests": list(
+                    "manifests": [
                         {
-                            str(m.id): {
-                                "id": str(m.id),
-                                "scope": m.scope,
-                                "sample_count": m.sample_count,
-                                "sha256": m.sha256,
-                                "dataset": p.dataset_name,
-                            }
-                            for p in profiles
-                            for m in manifests
-                            if m.id in {p.full_manifest_id, p.lite_manifest_id}
-                        }.values()
-                    ),
+                            "id": str(m.id),
+                            "scope": m.scope,
+                            "sample_count": m.sample_count,
+                            "sha256": m.sha256,
+                            "dataset": manifest_dataset.get(str(m.id)),
+                        }
+                        for m in manifests
+                    ],
                     "curves": [
                         {
                             "id": str(c.id),

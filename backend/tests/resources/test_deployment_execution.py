@@ -296,7 +296,48 @@ def test_runtime_component_accepts_cross_backend_loaded_identity():
     assert result["receipt"]["image_digest"] == node.actual
 
 
-def test_runtime_component_rejects_loaded_reference_identity_mismatch():
+def test_runtime_component_accepts_loaded_reference_identity_mismatch():
+    class MismatchNode(FakeNode):
+        def __init__(self):
+            super().__init__(image=None)
+            self.loaded = False
+            self.tag = "autoeval/pier-pier_agent:test"
+
+        def image_identity(self, reference):
+            if self.loaded and reference == self.tag:
+                return {
+                    "Id": "sha256:" + "d" * 64,
+                    "Architecture": "amd64",
+                    "Os": "linux",
+                    "Created": "2026-01-01T00:00:00Z",
+                    "Config": {"Cmd": ["/bin/sh"]},
+                    "RootFS": {"Layers": ["sha256:" + "f" * 64]},
+                }
+            return None
+
+        def run(self, argv, *, timeout=300):
+            super().run(argv, timeout=timeout)
+            if list(argv[:2]) == ["docker", "load"]:
+                self.loaded = True
+                return f"Loaded image: {self.tag}\n"
+            return ""
+
+    spec = runtime_spec()
+    result = execute_runtime_component(
+        spec,
+        source=FakeSource(),
+        node=MismatchNode(),
+        key_prefix="p",
+        log=lambda *_: None,
+    )
+    assert result["state"] == "succeeded"
+    assert result["receipt"]["image_id"] == spec.image_id
+    assert result["receipt"]["image_digest"] == "sha256:" + "d" * 64
+    assert result["receipt"]["identity_verified_by"] == "loaded_reference"
+    assert result["receipt"]["loaded_reference"] == "autoeval/pier-pier_agent:test"
+
+
+def test_runtime_component_rejects_declared_content_identity_mismatch():
     class MismatchNode(FakeNode):
         def __init__(self):
             super().__init__(image=None)
@@ -324,13 +365,66 @@ def test_runtime_component_rejects_loaded_reference_identity_mismatch():
 
     with pytest.raises(DeploymentStepError) as excinfo:
         execute_runtime_component(
-            runtime_spec(),
+            runtime_spec(image_content_id="sha256:" + "9" * 64),
             source=FakeSource(),
             node=MismatchNode(),
             key_prefix="p",
             log=lambda *_: None,
         )
     assert excinfo.value.code == "image_identity_mismatch"
+    assert excinfo.value.details["expected_content_id"] == "sha256:" + "9" * 64
+    assert excinfo.value.details["actual_content_id"].startswith("sha256:")
+
+
+def test_runtime_component_accepts_matching_declared_content_identity():
+    node_document = {
+        "Id": "sha256:" + "d" * 64,
+        "Architecture": "amd64",
+        "Os": "linux",
+        "Created": "2026-01-01T00:00:00Z",
+        "Config": {"Cmd": ["/bin/sh"]},
+        "RootFS": {"Layers": ["sha256:" + "f" * 64]},
+    }
+    payload = {
+        "architecture": node_document["Architecture"],
+        "os": node_document["Os"],
+        "created": node_document["Created"],
+        "config": node_document["Config"],
+        "layers": node_document["RootFS"]["Layers"],
+    }
+    content_id = "sha256:" + hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+    class ContentNode(FakeNode):
+        def __init__(self):
+            super().__init__(image=None)
+            self.loaded = False
+            self.tag = "autoeval/pier-pier_agent:test"
+
+        def image_identity(self, reference):
+            if self.loaded and reference == self.tag:
+                return node_document
+            return None
+
+        def run(self, argv, *, timeout=300):
+            super().run(argv, timeout=timeout)
+            if list(argv[:2]) == ["docker", "load"]:
+                self.loaded = True
+                return f"Loaded image: {self.tag}\n"
+            return ""
+
+    result = execute_runtime_component(
+        runtime_spec(image_id="autoeval/pier@sha256:" + "c" * 64, image_content_id=content_id),
+        source=FakeSource(),
+        node=ContentNode(),
+        key_prefix="p",
+        log=lambda *_: None,
+    )
+    assert result["state"] == "succeeded"
+    assert result["identity_verified_by"] == "image_content_id"
+    assert result["receipt"]["image_digest"] == node_document["Id"]
+    assert result["receipt"]["image_content_id"] == content_id
 
 
 def test_runtime_component_skips_by_descriptor_identity():
