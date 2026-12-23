@@ -893,12 +893,14 @@ else:
                     if (
                         self.template["family"] not in {"harbor", "pier"}
                         or self.template.get("rootless_docker_helper")
+                        or self.template.get("host_docker_helper")
                         or self.template.get("host_docker_socket") is True
                     ):
                         # 与节点登录用户同身份运行，产物归属与平台回读一致
                         argv += ["--user", identity, "--env", "HOME=/tmp"]
-                    if self.template["family"] == "aisbench":
+                        # 数值 UID/GID 在镜像内可能没有 passwd 条目，补齐账号映射
                         argv += self._account_mounts(client, identity, readonly_mounts)
+                    if self.template["family"] == "aisbench":
                         # AISBench writes task configs relative to /benchmark, owned by root.
                         # Give only this container's execution account a private scratch mount.
                         uid, gid = uid_gid
