@@ -1111,6 +1111,30 @@ def test_component_spec_uses_object_digest_not_manifest_digest():
     assert spec.image_id == IMAGE_ID
 
 
+def test_component_spec_uses_host_asset_digest_not_release_manifest():
+    """宿主机辅助资产冻结摘要是资产对象摘要，不能与发布清单摘要比较。"""
+
+    class Row:
+        component_kind = "host_asset"
+        component_key = "mini-swe-agent"
+        dataset_version = "debian-12-x86_64"
+        manifest_sha256 = "c" * 64
+        object_name = "host-assets.tar.zst"
+        target_dir = "/home/yanhe/agent-deps/mini-swe-agent"
+        bindings = None
+        force = False
+
+    spec = ComponentSpec.from_row(Row(), ENTRY)
+    assert spec.asset_key == "mini-swe-agent"
+    assert spec.sha256 == "c" * 64
+    assert spec.object_name == "host-assets.tar.zst"
+
+    Row.manifest_sha256 = "d" * 64
+    with pytest.raises(DeploymentStepError) as excinfo:
+        ComponentSpec.from_row(Row(), ENTRY)
+    assert excinfo.value.code == "release_manifest_mismatch"
+
+
 def test_component_spec_rejects_missing_object_digest():
     """索引条目缺少对象摘要时应明确拒绝，而不是用清单摘要做传输校验。"""
 

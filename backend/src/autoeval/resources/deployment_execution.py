@@ -415,9 +415,9 @@ class ComponentSpec:
     ) -> ComponentSpec:
         objects = {item.get("name"): item for item in entry.get("objects") or []}
         entry_manifest = str(entry.get("manifest_sha256") or "").strip()
-        if (
-            row.component_kind != DATASET_COMPONENT
-            and entry_manifest != str(row.manifest_sha256)
+        host = entry.get("host_assets") or {}
+        if row.component_kind == RUNTIME_COMPONENT and entry_manifest != str(
+            row.manifest_sha256
         ):
             raise DeploymentStepError(
                 "release_manifest_mismatch",
@@ -427,9 +427,20 @@ class ComponentSpec:
                     "actual": entry_manifest or None,
                 },
             )
+        # 宿主机辅助资产的冻结摘要是资产对象摘要，与发布清单摘要分属不同身份
+        if row.component_kind == HOST_ASSET_COMPONENT:
+            declared_host = str(host.get("sha256") or "").strip()
+            if declared_host != str(row.manifest_sha256):
+                raise DeploymentStepError(
+                    "release_manifest_mismatch",
+                    "发布索引宿主机辅助资产摘要与部署任务冻结摘要不一致，请重新提交部署",
+                    {
+                        "expected": str(row.manifest_sha256),
+                        "actual": declared_host or None,
+                    },
+                )
         object_name = row.object_name or RUNTIME_OBJECT
         declared = objects.get(object_name) or {}
-        host = entry.get("host_assets") or {}
         # Runtime 传输必须按发布对象摘要校验；索引缺少对象摘要时明确拒绝，不能用清单摘要顶替
         if row.component_kind == RUNTIME_COMPONENT and not declared.get("sha256"):
             raise DeploymentStepError(
