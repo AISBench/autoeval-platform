@@ -1873,7 +1873,11 @@ def execute(folder, spec):
         config_path = private / "private-config.json"
         command = adaptor_command()
         command += ["--config", str(config_path)]
-        if spec["compilation"]["adaptor_revision"] in {DEEPSWE_ADAPTOR, PIER_ADAPTOR}:
+        if (
+            spec["compilation"]["adaptor_revision"] in {DEEPSWE_ADAPTOR, PIER_ADAPTOR}
+            or spec.get("execution_template")
+        ):
+            # 任务已在平台创建的隔离容器/节点环境中运行，禁止适配器再启动嵌套 Docker
             command.append("--local")
         if deployed_template(spec):
             # 部署合成模板的镜像解释器未必带场景工具，按场景声明指定
