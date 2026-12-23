@@ -83,7 +83,19 @@ Mini 的两份文件分别为 `agent/mini-swe-agent.trajectory.json` 和 `agent/
 
 阶段事件和结束原因缺失时保留缺项。仅确认整批结束不能推断逐例判分耗时。分词器来源和缺项规则见[指标字典](../reporting/process-metrics.md)与[验收记录](../acceptance/issue-14-all.md)。
 
-### AutomationBench 新任务自动采集
+### 精度执行器的分词顺序
+
+[绑定分词器](../catalog/tokenizers.md#新任务在脱敏前分词)后，Worker 向精度作业下发冻结文件。适配器和兼容采集模块在独立作业进程中使用同一组 `AE_PROCESS_TOKENIZER_MODEL`、`AE_PROCESS_TOKENIZER_VERSION`、`AE_PROCESS_TOKENIZER_JSON`。显式解绑或冻结对象读取失败时清除继承的配置。性能作业不走此通道。
+
+|原生证据|预览脱敏前处理|
+|---|---|
+|普通精度及多模态预测|同一生成的片段只在请求期间拼接。可识别的独立思考与正文用 `channels-v1`，带标签的完整回复用 `think-v1`。预测行可带 `ae_split` 数值和版本信息。执行器核对样本、模型、分词器摘要、原生计数和总量。取消后补评分还需匹配原预测文件摘要。输入沿用原生计数。|
+|Harbor 与 Pier 的 Mini-SWE-Agent|对照 ATIF 步骤、原生响应、工具调用和计数逐轮核验。保留完整原生推理及有效拆分，未核验的轮次不参加整例拆分。|
+|AutomationBench 官方事件|核验完成标志、试次、事件摘要和原生计数。适配器已记录相同摘要但缺少分词结果时，执行器仍可读取原件补充分项。|
+
+原生计数优先。分项不能完整核验时不补零，不用相邻轮次估算。只有独立的脱敏副本用于预览，已核验的分项不会因其他样本触发归档回读而被覆盖。可参考[验收记录](../acceptance/issue-14-all.md#新任务脱敏前采集复验)。
+
+## AutomationBench 新任务自动采集
 
 新任务使用更新后的 [Planning execution Worker](../../backend/README.md#后台进程) 和运行时包。更新 API 和负责该队列的执行 Worker 后再提交任务，保留资源已登记的镜像、数据集及其工具身份。**无需设置历史补充索引，也无需对每份新报告运行回填命令。**
 

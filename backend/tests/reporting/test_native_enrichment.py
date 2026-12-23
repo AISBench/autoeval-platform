@@ -258,3 +258,53 @@ def test_audit_is_read_only_until_all_checks_pass(tmp_path):
     export(tmp_path / "audit.json", result)
     for ext in ("json", "csv", "md"):
         assert "未执行" in (tmp_path / ("audit." + ext)).read_text(encoding="utf8")
+
+
+@pytest.mark.parametrize("command", ["harbor_agent", "pier_agent"])
+def test_mini_counts_survive_preview_masking(tmp_path, command, monkeypatch):
+    from autoeval.reporting.result_identity import recover_cancelled_harbor_cases
+    from autoeval_runtime import automation_events, planning_runtime
+
+    monkeypatch.setattr(automation_events, "configured_tokenizer", binding)
+    data, trajectory = sample()
+    path = tmp_path / "trial" / "agent"
+    path.mkdir(parents=True)
+    (path.parent / "result.json").write_text(
+        json.dumps(
+            {
+                "trial_name": "trial",
+                "task_name": "x",
+                "finished_at": "t",
+                "verifier_result": {"rewards": {"reward": 1}},
+            }
+        )
+    )
+    (path / "trajectory.json").write_text(json.dumps(trajectory))
+    mini = path / "mini-swe-agent.trajectory.json"
+    mini.write_text(json.dumps(data))
+    case = {"case_id": "x", "trial_dir": "trial", "score": 1}
+    result = {"cases": [case], "subcommand": command}
+    planning_runtime.attach_harbor_evidence(tmp_path, result, 100000, "abc")
+    (cancelled,) = planning_runtime.collect_terminal_harbor_trials(tmp_path, "abc")
+    assert cancelled["process"] == case["process"]
+    task = {
+        "dataset": "DeepSWE",
+        "samples": [{"tool_case_id": "x", "sample_id": "x"}],
+        "attempts": 1,
+        "compilation": {"config": {"subcommand": command}},
+    }
+    recovered = recover_cancelled_harbor_cases(task, [cancelled])
+    assert recovered["subcommand"] == command
+    assert recovered["cases"][0]["process"] == case["process"]
+    raw = mini.read_bytes()
+    mini.write_bytes(redact_json(raw, mini.name, ("abc",)))
+    assert b"[REDACTED]" in mini.read_bytes()
+    proc = case["process"]
+    assert proc["events_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert "abc" not in json.dumps(proc)
+    assert proc["reasoning_is_thinking"] and proc["reasoning_tokens"] == 6
+    assert proc["content_tokens"] == 4 and proc["other_tokens"] == 6
+    assert all(
+        "content_tokens" not in step
+        for step in parse_mini(mini.read_bytes(), trajectory, binding())["iterations"]
+    )

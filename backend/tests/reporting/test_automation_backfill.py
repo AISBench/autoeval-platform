@@ -581,3 +581,24 @@ def test_retry_ignores_unrelated_estimates_but_preserves_native_usage(sample):
     assert clean["rounds"][0]["content_estimated"] is None
     assert old["usage"]["content"] == 2
     assert trial(_pinned_case(case, None), DATASET)["usage"] == clean["usage"]
+
+
+def test_pre_mask_resolves_adapter_observation_without_split(tmp_path, sample, monkeypatch):
+    from autoeval_runtime import automation_events, planning_runtime
+    from autoeval_runtime.debug_files import redact_json
+
+    folder = on_disk(sample, tmp_path)
+    case = dict(sample.case, trial_dir="trial", input_tokens=None, output_tokens=None)
+    result = {"cases": [case], "subcommand": "harbor_agent"}
+    monkeypatch.setattr(automation_events, "configured_tokenizer", lambda: None)
+    planning_runtime.attach_harbor_evidence(tmp_path, result, 100000)
+    sha = case["process"]["events_sha256"]
+    assert "content_tokens" not in case["process"]
+    monkeypatch.setattr(automation_events, "configured_tokenizer", lambda: BINDING)
+    planning_runtime.attach_harbor_evidence(tmp_path, result, 100000)
+    path = folder / "events.jsonl"
+    assert b"[REDACTED]" in redact_json(path.read_bytes(), path.name, ("hidden",))
+    proc = case["process"]
+    assert proc["events_sha256"] == sha and proc["reasoning_is_thinking"]
+    assert proc["content_tokens"] == 2 and proc["other_tokens"] == 2
+    assert "hidden" not in json.dumps(proc)

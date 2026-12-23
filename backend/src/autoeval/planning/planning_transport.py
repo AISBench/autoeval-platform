@@ -190,6 +190,7 @@ def runtime_files():
         "planning_contract.py": contract.encode(),
         "native_predictions.py": RUNTIME.with_name("native_predictions.py").read_bytes(),
         "aisbench_native.py": RUNTIME.with_name("aisbench_native.py").read_bytes(),
+        "job_tokenizer.py": RUNTIME.with_name("job_tokenizer.py").read_bytes(),
         "mini_events.py": RUNTIME.with_name("mini_events.py").read_bytes(),
         "automation_events.py": RUNTIME.with_name("automation_events.py").read_bytes(),
         "process_counts.py": RUNTIME.with_name("process_counts.py").read_bytes(),
@@ -587,8 +588,8 @@ class PlanningDocker(ArtifactExecutor):
 class PlanningSSH(SSHExecutor):
     def __init__(self, connection):
         super().__init__(connection)
-        self.sources = (self.runtime, RUNTIME, RUNTIME.with_name("performance_adapter.py"), RUNTIME.with_name("performance_model.py"))
-        combined = hashlib.sha256(b"".join(p.read_bytes() for p in self.sources)).hexdigest()
+        self.sources = {self.runtime.name: self.runtime.read_bytes(), **runtime_files()}
+        combined = hashlib.sha256(b"".join(self.sources.values())).hexdigest()
         self.remote_runtime = f"{self.root}/runtime/{combined}/job_runtime.py"
 
     def prepare(self, client):
@@ -610,19 +611,19 @@ class PlanningSSH(SSHExecutor):
             ],
         )
         with client.open_sftp() as sftp:
-            for source in self.sources:
-                remote = folder + "/" + source.name
+            for name, data in self.sources.items():
+                remote = folder + "/" + name
                 try:
                     entry = sftp.lstat(remote)
                 except FileNotFoundError:
                     with sftp.open(remote, "wx") as stream:
-                        stream.write(source.read_bytes())
+                        stream.write(data)
                     sftp.chmod(remote, 0o600)
                 else:
                     if not stat.S_ISREG(entry.st_mode):
                         raise ValueError("Runtime must be a regular file")
                     with sftp.open(remote, "rb") as stream:
-                        if stream.read(len(source.read_bytes()) + 1) != source.read_bytes():
+                        if stream.read(len(data) + 1) != data:
                             raise ValueError("Controlled runtime checksum mismatch")
 
     async def validate(self, spec):

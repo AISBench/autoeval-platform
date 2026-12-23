@@ -54,11 +54,11 @@ def _collect(settings, cutoff, jobs, cases, history, records, binding, frozen, t
         def observe(case):
             if predictions:
                 return prediction_case(task, case, matches)
-            if not automation:
-                return mini_case(store, case, matches, [], binding)
             prior = case.get("process") or {}
             if not _missing(prior, binding):
                 return case
+            if not automation:
+                return mini_case(store, case, matches, [], binding)
             try:
                 return enrich(store, _normalize(case), matches, [], binding)
             except INVALID:

@@ -5,6 +5,7 @@ import hashlib
 import json
 import time
 from contextlib import suppress
+from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -23,6 +24,10 @@ def _response(output, data):
             state["ambiguous"] = True
         state["finish_reason"] = reason
     usage = data.get("usage") or {}
+    if "completion_tokens" in usage:
+        count = usage["completion_tokens"]
+        if state.setdefault("completion_tokens", count) != count:
+            state["ambiguous"] = True
     for field in (usage, usage.get("completion_tokens_details") or {}):
         value = field.get("reasoning_tokens")
         if (
@@ -31,6 +36,59 @@ def _response(output, data):
             and state.setdefault("reasoning_tokens", value) != value
         ):
             state["reasoning_tokens"] = None
+
+
+_stream = ContextVar("generation_parts", default=None)
+
+
+def _fragment(data, output):
+    """Accumulate only for the lifetime of this generate call, never on a serialized output."""
+    parts = _stream.get()
+    if not parts or parts["output"] is not output or parts.get("skip"):
+        return
+    if data.get("model", parts["model"]) != parts["model"]:
+        parts["skip"] = True
+        return
+    choices = data.get("choices") or []
+    if not choices:
+        return
+    choice = choices[0]
+    msg = choice.get("delta") or choice.get("message") or {}
+    if msg.get("tool_calls") or msg.get("function_call"):
+        parts["skip"] = True
+        return
+    for name in ("reasoning_content", "content"):
+        value = msg.get(name)
+        if value is not None:
+            if not isinstance(value, str) or parts["size"] + len(value) > 4 * 1024 * 1024:
+                parts["skip"] = True
+                return
+            parts["size"] += len(value)
+            parts.setdefault(name, []).append(value)
+
+
+def _finish_split(parts, state, binding, output):
+    if (
+        parts.get("skip")
+        or state.get("ambiguous")
+        or not state.get("id")
+        or not parts.get("content")
+    ):
+        return
+    if __package__:
+        from .native_predictions import prediction_process
+    else:
+        from native_predictions import prediction_process
+    item = {
+        "prediction": "".join(parts["content"]),
+        "output_tokens": state.get("completion_tokens", getattr(output, "output_tokens", None)),
+        "reasoning_tokens": state.get("reasoning_tokens"),
+    }
+    if "reasoning_content" in parts:
+        item["reasoning_content"] = "".join(parts["reasoning_content"])
+    proc = prediction_process(item, binding, parts["model"])
+    if proc.get("tokenizer_version"):
+        state["split"] = proc
 
 
 def observe_predictions(model, handler, api):
@@ -43,16 +101,29 @@ def observe_predictions(model, handler, api):
         result = await parse(self, json_content, output)
         with suppress(Exception):
             _response(output, json_content)
+            _fragment(json_content, output)
         return result
 
     @wraps(generate)
     async def timed(self, input_data, max_out_len, output, *args, **kwargs):
+        if __package__:
+            from .automation_events import configured_tokenizer
+        else:
+            from automation_events import configured_tokenizer
+        binding = configured_tokenizer()
+        parts = {"model": binding[0], "output": output, "size": 0} if binding else None
+        reset = _stream.set(parts)
         start = time.perf_counter()
         try:
             return await generate(self, input_data, max_out_len, output, *args, **kwargs)
         finally:
             with suppress(Exception):
                 output._ae_inference = time.perf_counter() - start
+            _stream.reset(reset)
+            if parts:
+                with suppress(Exception):
+                    _finish_split(parts, output._ae_response, binding, output)
+                parts.clear()
 
     @wraps(prediction)
     def project(self, output, *args, **kwargs):
@@ -77,6 +148,8 @@ def observe_predictions(model, handler, api):
                 reasoning = state.get("reasoning_tokens")
                 if reasoning is not None and reasoning <= row["output_tokens"]:
                     row["reasoning_tokens"] = reasoning
+                if state.get("split"):
+                    row["ae_split"] = state["split"]
         return row
 
     model._parse_usage = usage

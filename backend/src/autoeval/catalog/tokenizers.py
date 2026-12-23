@@ -1,6 +1,7 @@
 """Versioned local tokenizer assets. Only content digests, never paths, enter a run."""
 
 import asyncio
+import base64
 import hashlib
 import logging
 import uuid
@@ -115,12 +116,39 @@ def _cached(settings, sha, size):
         return tokenizer
 
 
+def _reference(snapshot):
+    ref = FrozenTokenizer.model_validate(snapshot[POINTER])
+    if str(ref.model_version_id) != snapshot["model_version_id"] or not snapshot["remote_model"]:
+        raise ValueError("Model version mismatch")
+    return ref
+
+
+def execution_tokenizer(settings, snapshot, command):
+    """Build a transient stdin payload, never part of a snapshot or a compilation."""
+    if command not in {"llm_accuracy", "harbor_agent", "pier_agent"} or POINTER not in snapshot:
+        return {}
+    if snapshot[POINTER] is not None:
+        try:
+            ref = _reference(snapshot)
+            with closing(storage(settings)) as client:
+                raw = _read(client, settings.s3_bucket, ref.sha256, ref.size)
+            return {
+                POINTER: {
+                    "model": snapshot["remote_model"],
+                    "sha256": ref.sha256,
+                    "size": ref.size,
+                    "data": base64.b64encode(raw).decode("ascii"),
+                }
+            }
+        except (BotoCoreError, ClientError, KeyError, TypeError, ValueError, OSError):
+            log.warning("Frozen tokenizer unavailable at dispatch, retaining native observations")
+    return {POINTER: None}
+
+
 def load_frozen(settings, snapshot):
     """A failed frozen binding may never fall back to a different global tokenizer."""
     try:
-        ref = FrozenTokenizer.model_validate(snapshot[POINTER])
-        if str(ref.model_version_id) != snapshot["model_version_id"]:
-            raise ValueError("Model version mismatch")
+        ref = _reference(snapshot)
         tokenizer = _cached(settings, ref.sha256, ref.size)
         return snapshot["remote_model"], "sha256-" + ref.sha256, tokenizer
     except (BotoCoreError, ClientError, KeyError, TypeError, ValueError, OSError):

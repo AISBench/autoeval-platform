@@ -237,11 +237,46 @@ def prediction_process(item, binding, remote):
         )
     if not binding or remote != binding[0] or item.get("model", remote) != remote or output is None:
         return proc
+    saved = item.get("ae_split")
+    if isinstance(saved, dict) and saved.get("tokenizer_version") == binding[1]:
+        keys = ("think_tokens", "content_tokens", "other_tokens")
+        counts = {key: number(saved.get(key)) for key in keys}
+        if (
+            None not in counts.values()
+            and sum(counts.values()) == output
+            and (
+                reasons == {counts["think_tokens"]}
+                or (not reasons and saved.get("rule_version") == "think-v1")
+            )
+            and saved.get("rule_version") in ("think-v1", "channels-v1")
+        ):
+            return {**proc, **split_fields(counts, binding, saved["rule_version"])}
+        return proc
     text = item.get("prediction")
     chunks = item.get("answer_fragments")
     if isinstance(chunks, list) and all(isinstance(c, str) for c in chunks):
         text = "".join(chunks)
     if not isinstance(text, str) or "[REDACTED]" in text or item.get("tool_calls"):
+        return proc
+    thought = item.get("reasoning_content")
+    if thought is not None:
+        if not isinstance(thought, str) or "[REDACTED]" in thought or TAG.search(text):
+            return proc
+        if len(reasons) != 1:
+            return proc
+        try:
+            think, content = (
+                len(binding[2].encode(v, add_special_tokens=False).ids) for v in (thought, text)
+            )
+        except Exception:  # noqa: BLE001 - keep independent usage
+            return proc
+        if reasons == {think} and think + content <= output:
+            counts = {
+                "think_tokens": think,
+                "content_tokens": content,
+                "other_tokens": output - think - content,
+            }
+            proc.update(split_fields(counts, binding, "channels-v1"))
         return proc
     if (
         not text.lstrip().lower().startswith(("<think>", "<thinking>"))
@@ -258,13 +293,15 @@ def prediction_process(item, binding, remote):
         and sum(parts.values()) == output
         and (not reasons or reasons == {parts["think_tokens"]})
     ):
-        proc.update(
-            parts,
-            tokenizer_version=binding[1],
-            rule_version="think-v1",
-            estimated_fields=["think", "content", "other"],
-        )
+        proc.update(split_fields(parts, binding, "think-v1"))
     return proc
+
+
+def split_fields(counts, binding, rule):
+    fields = ["content", "other"]
+    if rule == "think-v1":
+        fields.append("think")
+    return dict(counts, tokenizer_version=binding[1], rule_version=rule, estimated_fields=fields)
 
 
 def supplement_cases(result, files, contract, binding, remote):
@@ -288,3 +325,34 @@ def supplement_cases(result, files, contract, binding, remote):
         proc = prediction_process(item, binding, remote)
         if proc:
             case["process"] = {**proc, **(case.get("process") or {})}
+
+
+def capture_predictions(captured, spec):
+    """Calculate before masking, even if scoring happens only on a later collect."""
+    if __package__:
+        from .automation_events import configured_tokenizer
+    else:
+        from automation_events import configured_tokenizer
+    try:
+        params = spec["compilation"]["config"]["params"]
+        remote = params.get("model") or params.get("path")
+        files, contract = captured["native_files"], captured["case_contract"]
+        binding = configured_tokenizer()
+        if "unified_result" in captured:
+            supplement_cases(captured["unified_result"], files, contract, binding, remote)
+            return
+        counts = {}
+        for key, (row, file) in selected(files, contract).items():
+            if row["success"] and (proc := prediction_process(row, binding, remote)):
+                counts[key] = {"sha256": file["sha256"], "process": proc}
+        if counts:
+            captured["prediction_counts"] = counts
+    except (ValueError, KeyError, TypeError, AttributeError, OSError):
+        pass
+
+
+def restore_predictions(cases, counts):
+    for case in cases:
+        saved = counts.get(str(case["case_id"]))
+        if saved and case.get("native_prediction_sha256") == saved["sha256"]:
+            case["process"] = {**saved["process"], **(case.get("process") or {})}

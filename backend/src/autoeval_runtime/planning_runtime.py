@@ -1058,6 +1058,7 @@ def validate_spec(spec):
             "credential",
             "case_contract",
             "harbor_dispatch_contract",
+            "process_tokenizer",
             "skip_aisbench_warmup",
             "http_endpoint",
         } or not {
@@ -1068,6 +1069,10 @@ def validate_spec(spec):
         }.issubset(spec):
             raise ValueError("Unknown adaptor fields")
         config = spec["compilation"].get("config", {})
+        if "process_tokenizer" in spec and config.get("subcommand") not in {
+            "llm_accuracy", "harbor_agent", "pier_agent"
+        }:
+            raise ValueError("Unexpected tokenizer for non-accuracy job")
         perf = config.get("subcommand") in {"agentx", "llm_perf"} and config.get("params", {}).get("kind") in {"agentx", "inference"}
         allowed_revisions = (performance_adapter.adapter_digest(),) if perf else EXECUTION_ADAPTORS
         if spec["compilation"]["adaptor_revision"] not in allowed_revisions:
@@ -2091,12 +2096,12 @@ def execute(folder, spec):
                     pass
         native_files = collect(output, contract) if contract else []
         if contract and native_files:
-            from automation_events import configured_tokenizer
-            from native_predictions import supplement_cases
-            try:
-                supplement_cases(result,native_files,contract,configured_tokenizer(),config["params"].get("model") or config["params"].get("path"))
-            except (ValueError, KeyError, TypeError, AttributeError, OSError):
-                pass
+            from native_predictions import capture_predictions
+
+            capture_predictions(
+                {"unified_result": result, "native_files": native_files, "case_contract": contract},
+                spec,
+            )
         if completed.returncode:
             result_diagnostic = diagnostic
         elif contract and contract["case_ids"] and not result.get("cases") and not native_files:

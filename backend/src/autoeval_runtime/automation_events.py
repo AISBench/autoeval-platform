@@ -224,7 +224,13 @@ def _observations(directory, native, case):
     payload = _bounded(folder / "events.jsonl", root, MAX_BYTES)
     digest = hashlib.sha256(payload).hexdigest()
     require(digest == completion["files"]["events.jsonl"])
+    prior = case.get("process") or {}
+    require(prior.get("events_sha256", digest) == digest)
     proc, _ = parse_events(payload, completion, configured_tokenizer())
+    if prior.get("events_sha256"):
+        require(proc.get("tokenizer_version") and not prior.get("tokenizer_version"))
+        for key in ("content_tokens", "other_tokens", "generations"):
+            require(prior.get(key) is None or prior[key] == proc.get(key))
     proc.update(events_sha256=digest, rule_version="automationbench-events-v1")
     totals = {}
     for key in ("input_tokens", "output_tokens", "reasoning_tokens"):
@@ -254,7 +260,9 @@ def live_fields(directory, raw, text):
         require(raw.get("case_id", task) in (task, task.removeprefix("automationbench/")))
         require(raw.get("finished_at", native["finished_at"]) == native["finished_at"])
         previous = raw.get("process") or {}
-        if previous.get("events_sha256"):
+        if previous.get("events_sha256") and (
+            previous.get("tokenizer_version") or not configured_tokenizer()
+        ):
             return {}
         counters = native.get("agent_result") or {}
         updates = {}

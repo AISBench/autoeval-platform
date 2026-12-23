@@ -285,7 +285,7 @@ async def archive_native(
         )
     trials = result.get("harbor_native_trials")
     if trials:
-        if child.payload["compilation"]["config"]["subcommand"] != "harbor_agent":
+        if child.payload["compilation"]["config"]["subcommand"] not in {"harbor_agent", "pier_agent"}:
             raise ValueError("Harbor trial evidence belongs to a different tool")
         await archive_native_bundle(
             sessions, settings, run_id, child.id, "planning-harbor", {"trials": trials}, secret

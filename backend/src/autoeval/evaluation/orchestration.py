@@ -20,6 +20,7 @@ from temporalio import activity
 from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
 from autoeval.catalog.standard_inputs import digest
+from autoeval.catalog.tokenizers import execution_tokenizer
 from autoeval.evaluation.execution_outcomes import (
     archive_receipt,
     archived_records,
@@ -622,6 +623,9 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                         "compilation": compilation,
                         "tool": child.payload["tool"],
                         "credential": execution_secret,
+                        **await asyncio.to_thread(
+                            execution_tokenizer, settings, frozen, compilation["config"]["subcommand"]
+                        ),
                         **({"skip_aisbench_warmup": True}
                            if child.payload.get("repeat_count", 1) > 1
                            and compilation["config"]["subcommand"] == "llm_accuracy" else {}),

@@ -211,11 +211,10 @@ def recover_cancelled_harbor_cases(task, trials, dispatch=None):
         scored = []
         for attempt, case in enumerate(sorted(group, key=lambda value: value["trial_name"]), 1):
             native = case.pop("native")
-            if task["dataset"] == "AutomationBench":
-                artifact = case["harbor_artifact"]
-                for field in ("input_tokens", "output_tokens", "process"):
-                    if field in artifact:
-                        case[field] = artifact[field]
+            artifact = case["harbor_artifact"]
+            for field in ("input_tokens", "output_tokens", "process"):
+                if field in artifact:
+                    case[field] = artifact[field]
             case["attempt"] = attempt
             if native.get("exception_info"):
                 case["status"] = "failed"
@@ -241,7 +240,11 @@ def recover_cancelled_harbor_cases(task, trials, dispatch=None):
     return {
         "schema_version": 1,
         "tool": "ais_bench",
-        "subcommand": "harbor_agent",
+        "subcommand": (
+            "pier_agent"
+            if task.get("compilation", {}).get("config", {}).get("subcommand") == "pier_agent"
+            else "harbor_agent"
+        ),
         "case_count": len(cases),
         "cases": cases,
         "score_source": (

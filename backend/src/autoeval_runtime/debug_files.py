@@ -20,7 +20,7 @@ OUTPUT_ROOTS = ("output", "outputs")
 LIMIT = 64 * 1024
 PROTECTED = re.compile(
     r"credential|private[-_]?(?:config|key)|secret|password|\.(?:pem|key|p12|pfx|jks)$"
-    r"|^\.(?:env(?:\.|$)|git$|ssh$|aws$|docker$|kube$|npmrc$|netrc$|pypirc$|redaction\.json$)"
+    r"|^\.(?:env(?:\.|$)|git$|ssh$|aws$|docker$|kube$|npmrc$|netrc$|pypirc$|redaction\.json$|process-tokenizer\.json$)"
     r"|^id_(?:rsa|dsa|ecdsa|ed25519)$",
     re.IGNORECASE,
 )
