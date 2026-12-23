@@ -737,7 +737,7 @@ def test_dataset_component_installs_archives_before_verifying():
 
     class StagingNode(FakeNode):
         def _norm(self, path):
-            return re.sub(r"\.autoeval-staging-[0-9a-f]+$", "", str(path))
+            return re.sub(r"\.autoeval-staging-[0-9a-f]+(?:/.*)?$", "", str(path))
 
         def remote_sha256(self, path):
             return super().remote_sha256(self._norm(path))
@@ -765,6 +765,35 @@ def test_dataset_component_installs_archives_before_verifying():
     assert source.calls[0]["object_name"] == "data.tar.zst"
     assert source.calls[0]["key_prefix"] == "images/root/assets/x"
     assert {"downloading", "transferring", "installing", "verifying"} <= set(stages)
+
+
+def test_dataset_component_installs_nested_bindings_parent_first():
+    root = "/home/yanhe/assets/llm_accuracy/mmmu_pro/smoke-v1"
+    images = root + "/img"
+    spec = dataset_spec(
+        bindings={"root": root, "images": images},
+        target_dir=root,
+        directories=(),
+        cases=(),
+        files=(
+            {"binding": "root", "path": "MMMU_Pro_10c.tsv", "sha256": FILE_SHA, "size": 10},
+            {"binding": "images", "path": "case1.png", "sha256": FILE_SHA, "size": 10},
+        ),
+        archives=(
+            {"binding": "root", "object": "root.tar.zst", "size": 16, "sha256": FILE_SHA},
+            {"binding": "images", "object": "images.tar.zst", "size": 16, "sha256": FILE_SHA},
+        ),
+    )
+    node = FakeNode(shas={}, counts={}, images={}, remote_sha256=FILE_SHA)
+    result = execute_dataset_component(spec, node=node, log=lambda *_: None, source=FakeSource(b"nested-archives"))
+    assert result["state"] == "succeeded"
+    moves = [cmd for cmd in node.commands if cmd[:1] == ["mv"] and ".autoeval-backup-" not in cmd[1]]
+    staged = [cmd for cmd in moves if ".autoeval-staging-" in cmd[1]]
+    assert [cmd[2] for cmd in staged] == [root, images]
+    # 子绑定的暂存目录必须位于父绑定目标之外，避免父目录切换时被一并移走
+    assert all(not cmd[1].startswith(root + "/") for cmd in staged)
+    assert staged[0][1].startswith(root + ".autoeval-staging-")
+    assert staged[1][1].startswith(root + ".autoeval-staging-")
 
 
 def test_dataset_component_restores_backup_when_staging_switch_fails():
@@ -796,7 +825,7 @@ def test_dataset_component_restores_backup_when_staging_switch_fails():
             self.entries = {PRIMARY: "old-asset-content"}
 
         def _norm(self, path):
-            return re.sub(r"\.autoeval-staging-[0-9a-f]+$", "", str(path))
+            return re.sub(r"\.autoeval-staging-[0-9a-f]+(?:/.*)?$", "", str(path))
 
         def remote_sha256(self, path):
             return super().remote_sha256(self._norm(path))

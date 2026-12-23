@@ -1154,6 +1154,7 @@ def execute_dataset_component(
 
     transferred = 0
     staging_by_binding: dict[str, str] = {}
+    staging_root = f"{primary}.autoeval-staging-{uuid.uuid4().hex[:12]}"
     try:
         if spec.archives:
             if source is None:
@@ -1164,8 +1165,7 @@ def execute_dataset_component(
                 )
             for archive in spec.archives:
                 binding = str(archive["binding"])
-                target = str(spec.bindings[binding]).rstrip("/")
-                staging = f"{target}.autoeval-staging-{uuid.uuid4().hex[:12]}"
+                staging = f"{staging_root}/{binding}"
                 if report is not None:
                     report("downloading", transferred)
                 fetched = source.fetch(
@@ -1231,11 +1231,16 @@ def execute_dataset_component(
         backups: dict[str, str] = {}
         committed: list[str] = []
         try:
-            for binding, staging in staging_by_binding.items():
+            # 嵌套绑定（如 root 与 root/img）必须先提交父目录再提交子目录
+            ordered_staging = sorted(
+                staging_by_binding.items(),
+                key=lambda item: str(spec.bindings[item[0]]).rstrip("/").count("/"),
+            )
+            for binding, staging in ordered_staging:
                 target = str(spec.bindings[binding]).rstrip("/")
                 parent = target.rsplit("/", 1)[0] if "/" in target else "."
                 node.run(["mkdir", "-p", parent], timeout=60)
-            for binding, staging in staging_by_binding.items():
+            for binding, staging in ordered_staging:
                 target = str(spec.bindings[binding]).rstrip("/")
                 backup = f"{target}.autoeval-backup-{uuid.uuid4().hex[:12]}"
                 exists = _remote_exists(node, target)
