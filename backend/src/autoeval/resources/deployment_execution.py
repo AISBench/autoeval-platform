@@ -1278,6 +1278,10 @@ def execute_dataset_component(
                 node.run(["rm", "-rf", staging], timeout=60)
             except Exception:
                 log.debug("清理数据集临时目录失败 staging=%s", staging, exc_info=True)
+        try:
+            node.run(["rm", "-rf", staging_root], timeout=60)
+        except Exception:
+            log.debug("清理数据集暂存根目录失败 staging=%s", staging_root, exc_info=True)
 
     if report is not None:
         report("installing", 0)

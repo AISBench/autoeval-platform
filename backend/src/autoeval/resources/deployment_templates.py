@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath
+
 DATASET_KEYS = {
     "GPQA": "gpqa",
     "MMMU-Pro": "mmmu_pro",
@@ -30,6 +32,10 @@ AISBENCH_DATASETS_TARGET = "/benchmark/ais_bench/datasets"
 # AE_HARBOR_NETWORK_CAPACITY 显式覆盖（兼容旧手工模板）。
 # 宿主机辅助资产在运行容器内的挂载点（Harbor 从此目录按 agent 名挑选离线包）
 HOST_ASSET_TARGETS = {"mini-swe-agent": "/opt/autoeval/agent-deps"}
+# 精度数据集附加绑定（如 MMMU-Pro smoke 夹具的图片目录）在容器内的挂载点
+DATASET_BINDING_TARGETS = {
+    ("mmmu_pro", "images"): "/smoke/img",
+}
 # Harbor 场景镜像内运行 AISBench/Harbor 的解释器（场景描述符声明，与节点无关）
 HARBOR_PYTHON = "/opt/venvs/harbor/bin/python"
 # BFCL 的 import 会在项目根下创建 result/score 目录，必须指向可写位置
@@ -102,11 +108,22 @@ def template_from_selection(
     if asset is None or not asset.get("node_path"):
         return None
     source = str(asset["node_path"])
-    target = str(
+    dataset_key = str(asset.get("dataset_key") or "")
+    dataset_dir = dataset_asset_key(dataset) if dataset else dataset_key
+    base_target = str(
         mount_target
         or (AISBENCH_DATASETS_TARGET if family == "aisbench" else None)
         or source
-    )
+    ).rstrip("/")
+    if family == "aisbench" and dataset_dir:
+        # 精度数据集资产根目录对应 datasets/<dataset_key>，而不是 datasets 根
+        target = (
+            base_target
+            if PurePosixPath(base_target).name == dataset_dir
+            else f"{base_target}/{dataset_dir}"
+        )
+    else:
+        target = base_target
     host_assets = []
     seen_host: set[str] = set()
     selected_host: dict[str, dict] = {}
@@ -139,6 +156,19 @@ def template_from_selection(
         )
     mounts = [{"source": source, "target": target}]
     seen_targets = {target}
+    dataset_bindings = (
+        asset.get("bindings") if isinstance(asset.get("bindings"), dict) else {}
+    )
+    for binding_name, binding_path in sorted(dataset_bindings.items()):
+        if binding_name == "root" or not binding_path:
+            continue
+        container_target = DATASET_BINDING_TARGETS.get(
+            (dataset_key, str(binding_name))
+        )
+        if not container_target or container_target in seen_targets:
+            continue
+        mounts.append({"source": str(binding_path), "target": container_target})
+        seen_targets.add(container_target)
     for item in host_assets:
         if item["target"] in seen_targets:
             continue
