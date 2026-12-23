@@ -84,3 +84,11 @@
 .process-round-scroll :is(th,td) { padding: 10px 8px; text-align: right; }
 .process-round-scroll :is(th,td):last-child { text-align: left; }
 .process-round-scroll th { position: sticky; top: 0; background: var(--accent-soft); }
+
+.verified-subtotal, .split-caption { color: var(--primary); font-weight: 600; }
+.verified-subtotal { cursor: help; font-variant-numeric: tabular-nums; }
+.split-coverage { display: inline-grid; gap: 3px; font-variant-numeric: tabular-nums; }
+.split-coverage small { color: var(--muted); font-size: 12px; white-space: normal; max-width: 23em; }
+.process-table .split-coverage small { max-width: 15em; }
+.split-legend { font-size: 13px; color: var(--muted); margin-top: -6px; }
+.split-caption { margin-bottom: 3px; }

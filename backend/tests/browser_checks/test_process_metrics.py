@@ -1,6 +1,7 @@
 """Verify the two entry points with an actual process projection and mock transport."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -228,3 +229,176 @@ def test_agent_usage_card_layout(browser_page):
     expect(dialog).to_contain_text("脱敏影响分词")
     select.select_option("split")
     expect(dialog.locator("tbody tr")).to_have_count(92)
+
+
+@pytest.mark.parametrize("command", ["pier_agent", "harbor_agent", "llm_accuracy"])
+def test_verified_subtotals_never_enter_distributions(browser_page, command):
+    page, url, _ = browser_page
+    agent = command != "llm_accuracy"
+    trial = {
+        "case_id": "example",
+        "status": "success",
+        "attempt": 2,
+        "input_tokens": 100,
+        "output_tokens": 20,
+        "process": {"reasoning_tokens": 12},
+    }
+    if agent:
+        trial["process"].update(
+            iterations_complete=True,
+            iterations=[
+                {
+                    "id": 1,
+                    "input_tokens": 30,
+                    "output_tokens": 10,
+                    "reasoning_tokens": 4,
+                    "think_verified": 4,
+                    "content_tokens": 0,
+                    "content_source": "estimated",
+                    "other_estimated": 6,
+                },
+                {
+                    "id": 2,
+                    "input_tokens": 70,
+                    "output_tokens": 10,
+                    "reasoning_tokens": 8,
+                    "split_reason": "redacted",
+                },
+            ],
+        )
+        previous = {**trial, "attempt": 1}
+        if command == "pier_agent":
+            previous["process"] = {}
+    else:
+        previous = {
+            **trial,
+            "attempt": 1,
+            "process": {"think_tokens": 8, "content_tokens": 0, "other_tokens": 12},
+        }
+    projection = project(
+        {"dataset": "TestDataset", "samples": [{"sample_id": "example"}]},
+        {"accuracy": 100, "scored_cases": 1},
+        {"cases": [trial], "subcommand": command},
+        [previous],
+    )
+    page.add_init_script(
+        Path(__file__).with_name("charts.js").read_text(encoding="utf8")
+        + "const metrics = "
+        + json.dumps(projection)
+        + ";"
+        + """
+        const report = window.chartReport;
+        report.dataset_results=[{dataset_key:"TestDataset", validity:"complete",
+          evidence_status:"verified",baseline_comparison:report.baseline_comparison,
+          summary:{...report.summary,expected_samples:1},
+          process_metrics:metrics.process_metrics}];
+        const original=window.fetch;
+        window.fetch=async url=>{
+          if(!String(url).includes("process-metrics/cases"))return original(url);
+          const scope=new URL(url,location.href).searchParams.get("scope");
+          const row=metrics.process_cases[0];
+          return new Response(JSON.stringify({data:{total:1,items:[{...row,usage:row[scope]}]}}));
+        };
+        """
+    )
+    page.goto(url + "/#report/chart-fixture?process=TestDataset")
+    table = page.locator(".process-table")
+    chart = page.get_by_role("region", name="每例 Token 构成")
+    if agent:
+        expect(table.locator(".verified-subtotal")).to_have_text(["4*", "0*", "6*"])
+        expect(table.locator(".verified-subtotal").first).to_have_attribute(
+            "title", re.compile("脱敏影响分词")
+        )
+        expect(table).to_contain_text("1/2 轮 · 50%")
+        expect(table).to_contain_text("脱敏影响分词 1 轮")
+        expect(chart.locator(".verified-subtotal")).to_have_text(["4*", "0*", "6*"])
+    else:
+        expect(table).to_contain_text("缺少完整分项证据")
+        expect(table.locator(".verified-subtotal")).to_have_count(0)
+    page.get_by_label("Token 范围").select_option("cumulative")
+    expected = ["4*", "0*", "6*"] if command == "pier_agent" else ["8*", "0*", "12*"]
+    expect(table.locator(".verified-subtotal")).to_have_text(expected)
+    expect(chart.locator(".verified-subtotal")).to_have_text(expected)
+    if command == "pier_agent":
+        expect(table).to_contain_text("另有 1 次尝试缺少轮次记录")
+        expect(table).not_to_contain_text("50%")
+    else:
+        expect(table).to_contain_text("2/4 轮" if agent else "1/2 次尝试")
+    expect(page.locator(".process-bins")).to_contain_text("1")
+    for name in ("思考", "正文", "其他"):
+        expect(page.get_by_role("button", name=name, exact=True)).to_have_count(0)
+    table.get_by_role("button", name="查看详情").click()
+    dialog = page.get_by_role("dialog", name="样本详情")
+    expect(dialog.locator(".verified-subtotal")).to_have_text(expected)
+    expect(dialog).to_contain_text("部分用量不计入逐例分布")
+    page.keyboard.press("Escape")
+    expect(table).to_contain_text(expected[0])
+
+
+def test_verified_subtotals_are_independent_of_pagination(browser_page):
+    page, url, _ = browser_page
+    cases = []
+    for i in range(6):
+        cases.append(
+            {
+                "case_id": str(i),
+                "attempt": 1,
+                "status": "success",
+                "input_tokens": 40,
+                "output_tokens": 10,
+                "process": {
+                    "iterations_complete": True,
+                    "iterations": [
+                        {
+                            "id": 1,
+                            "output_tokens": 6,
+                            "think_verified": 2,
+                            "content_tokens": 3,
+                            "content_source": "estimated",
+                            "other_estimated": 1,
+                        },
+                        {"id": 2, "output_tokens": 4, "split_reason": "token_mismatch"},
+                    ],
+                },
+            }
+        )
+    projection = project(
+        {"dataset": "TestDataset", "samples": [{"sample_id": t["case_id"]} for t in cases]},
+        {"accuracy": 100, "scored_cases": 6},
+        {"cases": cases, "subcommand": "harbor_agent"},
+    )
+    page.add_init_script(
+        Path(__file__).with_name("charts.js").read_text(encoding="utf8")
+        + "const metrics = "
+        + json.dumps(projection)
+        + ";"
+        + """
+        const report = window.chartReport;
+        report.dataset_results=[{dataset_key:"TestDataset", validity:"complete",
+          evidence_status:"verified",baseline_comparison:report.baseline_comparison,
+          summary:{...report.summary,expected_samples:6},
+          process_metrics:metrics.process_metrics}];
+        const original=window.fetch;
+        window.fetch=async url=>{
+          if(!String(url).includes("process-metrics/cases"))return original(url);
+          const params=new URL(url,location.href).searchParams;
+          const start=Number(params.get('offset'));
+          const items=metrics.process_cases.slice(start,start+Number(params.get('limit')))
+             .map(row=>({...row,usage:row.selected}));
+          return new Response(JSON.stringify({data:{total:6,items}}));
+        };
+        """
+    )
+    page.goto(url + "/#report/chart-fixture?process=TestDataset")
+    table = page.locator(".process-table")
+    chart = page.get_by_role("region", name="每例 Token 构成")
+    expect(table).to_contain_text("分词结果与原生计数不一致")
+    page.get_by_label("每页样本数").select_option("5")
+    expect(table.locator("tbody tr")).to_have_count(5)
+    expect(chart).to_contain_text("思考 12 · 正文 18 · 其他 6")
+    page.locator(".process-pages").get_by_role("button", name="下一页").click()
+    expect(table.locator("tbody tr")).to_have_count(1)
+    expect(table.locator(".verified-subtotal")).to_have_text(["2*", "3*", "1*"])
+    expect(chart).to_contain_text("6/12 轮 · 50%")
+    expect(chart).to_contain_text("思考 12 · 正文 18 · 其他 6")
+    expect(page.locator(".process-bins")).to_contain_text("6")

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { components } from "../../shared/types/api";
 import { apiGet } from "../../shared/api";
 import { measurementLabel } from "../../shared/measurements";
@@ -6,6 +6,8 @@ import type { Report } from "./ReportView";
 import type { DatasetChartResult } from "./ReportCharts";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { CaseHistory } from "./CaseHistory";
+import { caseCoverage, roundSplit, scopeCoverage, splitReason, splits,
+  type Counts, type Coverage, type Round, type Split } from "./verifiedUsage";
 import "./process.css";
 
 type Scope = "selected" | "cumulative";
@@ -16,14 +18,11 @@ type Metrics = Record<string, Metric>;
 export type ProcessData = { observation_rule?: string; tokenizer_status?: components["schemas"]["ProcessMetrics"]["tokenizer_status"]; agent: boolean; metrics: Metrics } & Record<Scope, {
   metrics: Metrics; case_token_distribution: Record<string, Distribution>;
 }>;
-type Counts = Partial<Record<"input" | "output" | "total" | "reasoning" | "think" | "content" | "other", number | null>>;
-type Round = Counts & {content_estimated?: number; think_verified?: number; other_estimated?: number;
-  split_reason?: string; finish_reason?: string; inference_seconds?: number};
 type Attempt = { attempt: number; status: string; usage: Counts; timeout: boolean | null; timeout_stage?: string;
   inference: number | null; judging: number | null; rounds: Round[]; source: string;
   sources?: Record<string,string>; generated?: number | null; truncated?: number;
   rule_version?: string; tokenizer_version?: string; events_sha256?: string };
-type Row = Pick<components["schemas"]["ProcessCase"], "score"> & { sample_id: string; failed: boolean | null; timeout: boolean | null; value: number | null;
+type Row = Pick<components["schemas"]["ProcessCase"], "score" | "round_coverage"> & { sample_id: string; failed: boolean | null; timeout: boolean | null; value: number | null;
   iterations: number | null; truncated: boolean | null;
   selection?: {n: number; selected: string; selector_version: string; correct: boolean; sequence_scores?: number[]} | null;
   usage: Counts & { sources?: Record<string,string>; attempts: Attempt[]; source: string; detail_unavailable?: boolean } };
@@ -120,25 +119,46 @@ export function TaskMetrics({ report, generated, fallback, jobs, showCases }: { 
   </section>;
 }
 
-type Split = "think" | "content" | "other";
-const splits: Split[] = ["think", "content", "other"];
 const status = (row: Row) => (row.failed == null ? "未知" : row.failed ? "失败" : "成功")
   + (row.timeout ? " · 超时" : "") + (row.truncated ? " · 截断" : "");
 
-function splitValue(usage: Row["usage"], key: Split, missing = "—") {
-  if (usage[key] == null) return missing;
+function coverageLabel(c: Coverage) {
+  if (c.unknownAttempts) return `已记录 ${c.observed}/${c.expected} 轮`;
+  return c.expected ? `${c.observed}/${c.expected} ${c.unit} · ${fmt(100 * c.observed / c.expected)}%` : "—";
+}
+
+function CoverageText({ coverage }: {coverage: Coverage}) {
+  return <span className="split-coverage">
+    {coverageLabel(coverage)}
+    {coverage.reason && <small>{coverage.reason}</small>}
+  </span>;
+}
+
+function partialValue(c: Coverage, key: Split) {
+  if (!c.totals) return null;
+  const source = c.estimated?.has(key) ? "估算" : "核验";
+  const hint = [dims[key] + "（" + source + "）", "仅含已核验部分", coverageLabel(c), c.reason].filter(Boolean).join(" · ");
+  return <span className="verified-subtotal" title={hint} aria-label={hint + " · " + fmt(c.totals[key])}>
+    {fmt(c.totals[key])}*
+  </span>;
+}
+
+function splitValue(usage: Row["usage"], key: Split, c: Coverage, missing = "—") {
+  if (usage[key] == null) return partialValue(c, key) ?? missing;
   const estimated = (usage.sources?.[key] ?? usage.source) === "estimated";
   return fmt(usage[key]) + (estimated ? "（估算）" : "");
 }
 
-function Composition({ values }: {values: Record<string, Distribution>}) {
+function Composition({ values, coverage }: {values: Record<string, Distribution>; coverage?: Coverage}) {
   const total = values.total;
   const rows = ["input", "output", ...splits.flatMap(key => {
     const estimated = key + "_estimated";
     if (!values[estimated]) return [key];
     return values[key] ? [key, estimated] : [estimated];
   })];
-  const max = Math.max(1, ...rows.map(k => values[k]?.value ?? 0));
+  const single = total.expected === 1 && coverage?.totals ? coverage : undefined;
+  const totals = coverage?.totals;
+  const max = Math.max(1, ...rows.map(k => values[k]?.value ?? 0), ...Object.values(single?.totals ?? {}));
   const partial = rows.some(k => values[k]?.observed !== total.expected);
   return <section className="process-chart" aria-label="每例 Token 构成">
     <h3>每例 Token 构成</h3>
@@ -146,23 +166,27 @@ function Composition({ values }: {values: Record<string, Distribution>}) {
       <small>覆盖 {total.observed}/{total.expected} 例</small></div>
     <div className="process-composition">{rows.map(key => {
       const metric = values[key];
-      const value = metric?.value;
       const kind = key.split("_")[0];
+      const split = splits.find(k => k === kind);
+      const fallback = split && metric?.value == null && single ? partialValue(single, split) : null;
+      const value = metric?.value ?? (split && single?.totals?.[split]);
       return <div key={key} data-kind={kind}>
-        <span>{key === "input" || key === "output" ? "" : "其中 · "}{dims[key]}</span>
+        <span>{split && "其中 · "}{dims[key]}{fallback && split && single?.estimated?.has(split) && "（估算）"}</span>
         <div className="process-track">{value != null && value > 0 && <i style={{width: value/max*100 + "%"}} />}</div>
-        <strong>{value == null ? "未采集" : fmt(value)}
-          {value != null && metric.observed !== metric.expected && <small>覆盖 {metric.observed}/{metric.expected}</small>}</strong>
+        <strong>{fallback ?? (value == null ? split && totals ? "无完整样本" : "未采集" : fmt(value))}
+          {metric?.value != null && metric.observed !== metric.expected && <small>覆盖 {metric.observed}/{metric.expected}</small>}</strong>
       </div>;
     })}</div>
-    <footer>{partial ? "仅统计各项有效观测，缺失用量不补零。" : "思考、正文和其他均属于输出，合计时只计一次。"}</footer>
+    <footer>{totals && coverage ? <>
+      <div className="split-caption">* 已核验部分 · {coverageLabel(coverage)}</div>
+      {!single && <div>全部样本已核验轮次合计　{splits.map(k => dims[k] + " " + fmt(totals[k])).join(" · ")}</div>}
+      {coverage.reason && <div>{coverage.reason}</div>}
+      部分用量不计入逐例分布，原生推理单独保留。
+    </> : coverage?.reason ? coverage.reason : partial ? "仅统计各项有效观测，缺失用量不补零。" : "思考、正文和其他均属于输出，合计时只计一次。"}</footer>
   </section>;
 }
 
 const explanations: Record<string,string> = {
-  redacted: "脱敏影响分词", token_mismatch: "分词结果与原生计数不一致",
-  missing_channel: "缺少可核验的回复边界", model_mismatch: "模型与分词器不匹配",
-  no_tokenizer: "未绑定分词器", tokenizer_error: "分词器不可用",
   no_request_timing: "缺少模型请求计时", no_judging_timing: "缺少判分计时",
   missing_finish_reason: "缺少完整的生成结束原因",
 };
@@ -171,13 +195,10 @@ function Rounds({ rounds }: {rounds: Round[]}) {
   const [filter, setFilter] = useState("all");
   if (!rounds.length) return null;
   const rows = rounds.map((r,i) => {
-    const think = r.think_verified ?? r.think;
-    const content = r.content_estimated ?? r.content;
-    const other = r.other_estimated ?? r.other;
-    const complete = think != null && content != null && other != null;
+    const { think, content, other, complete, reason } = roundSplit(r);
     const truncated = ["length","max_tokens","max_output_tokens"].includes(r.finish_reason ?? "");
     const missing = !complete || !r.finish_reason || [r.input,r.output,r.reasoning,r.inference_seconds].some(v => v == null);
-    return { r, index:i+1, complete, truncated, missing, think, content, other };
+    return { r, index:i+1, complete, reason, truncated, missing, think, content, other };
   });
   const count = rows.filter(row => row.complete).length;
   const matches = rows.filter(row => filter === "truncated" ? row.truncated : filter === "split" ? !row.complete : filter === "missing" ? row.missing : true);
@@ -190,16 +211,16 @@ function Rounds({ rounds }: {rounds: Round[]}) {
         <option value="split">拆分失败</option><option value="missing">缺失观测</option>
       </select>
     </div>
-    <p className="muted">推理为原生计数。经核验的思考与推理重合时只计一次。{count < rows.length && "拆分不完整，整例分项留空。"}</p>
+    <p className="muted">推理为原生计数。经核验的思考与推理重合时只计一次。{count < rows.length && "部分用量不计入逐例分布。"}</p>
     {!matches.length ? <p>没有符合条件的轮次</p> : <div className="process-round-scroll">
       <table aria-label="逐轮用量与结束原因">
         <thead><tr>{["轮次","输入","输出","推理","思考","正文","其他","结束原因","推理耗时","拆分来源或缺失原因"].map(s => <th key={s}>{s}</th>)}</tr></thead>
-        <tbody>{matches.map(({r,index,complete,truncated,think,content,other}) => <tr key={index}>
+        <tbody>{matches.map(({r,index,complete,reason,truncated,think,content,other}) => <tr key={index}>
           <td>{index}</td>{[r.input,r.output,r.reasoning,think,content,other].map((v,j) => <td key={j}>{fmt(v)}</td>)}
           <td>{truncated && "截断 · "}{r.finish_reason ?? "—"}</td>
           <td>{r.inference_seconds == null ? "—" : seconds(r.inference_seconds)}</td>
           <td>{complete ? r.content_estimated != null ? "正文与其他为估算" : "原生采集"
-            : explanations[r.split_reason ?? ""] ?? "缺少可核验的分项"}</td>
+            : splitReason(reason)}</td>
         </tr>)}</tbody>
       </table>
     </div>}
@@ -212,6 +233,7 @@ function CaseDetails({ row, report, selected, scope, close }: {
   const [history, showHistory] = useState(false);
   const version = report.versions?.find(v => v.id === report.id)?.version;
   const usage = row.usage;
+  const coverage = caseCoverage(usage, row.round_coverage);
   const tool = selected.context?.tool?.family;
   return <ManagementDrawer title="样本详情" hideTrigger open onDismiss={close}>
     <section className="process-case">
@@ -221,7 +243,10 @@ function CaseDetails({ row, report, selected, scope, close }: {
         输入 {fmt(usage.input)} · 输出 {fmt(usage.output)} · 总量 {fmt(usage.total)} Token
       </div>
       <h3>输出明细</h3>
-      <dl>{splits.map(k => <div key={k}><dt>{dims[k]}</dt><dd>{splitValue(usage, k, "未采集")}</dd></div>)}
+      <div className="process-tools">分项覆盖 <CoverageText coverage={coverage} /></div>
+      {coverage.totals && <span>* 仅含已核验部分。{coverage.estimated?.size
+        ? [...coverage.estimated].map(k => dims[k]).join("、") + "含分词器估算。" : ""}部分用量不计入逐例分布。</span>}
+      <dl>{splits.map(k => <div key={k}><dt>{dims[k]}</dt><dd>{splitValue(usage, k, coverage, "未采集")}</dd></div>)}
         {usage.reasoning != null && <div><dt>推理</dt><dd>{fmt(usage.reasoning)}</dd></div>}</dl>
       <h3>执行记录</h3>
       <dl>
@@ -264,7 +289,11 @@ function boundary(n: number) {
   return n > 0 && n % 1000 === 0 ? fmt(n / 1000) + "k" : fmt(n);
 }
 
-function DistributionPanel({ endpoint, values, report, selected, scope, agent, showSamples }: {showSamples: () => void; scope: Scope; agent: boolean; endpoint: string; report: Report; selected: DatasetChartResult; values: Record<string,Distribution>}) {
+function DistributionPanel({ endpoint, stats, report, selected, scope, agent, showSamples }: {
+  showSamples: () => void; scope: Scope; agent: boolean; endpoint: string;
+  report: Report; selected: DatasetChartResult; stats: ProcessData[Scope];
+}) {
+  const values = stats.case_token_distribution;
   const [sample, inspect] = useState<Row>();
   const [dimension, choose] = useState("total");
   const [bin, filter] = useState<Bin>();
@@ -273,6 +302,11 @@ function DistributionPanel({ endpoint, values, report, selected, scope, agent, s
   const [order, sort] = useState("desc");
   const [data, load] = useState<Page>();
   const [error, fail] = useState(false);
+  const rows = useMemo(() => data?.items.map(row => ({
+    row, coverage: caseCoverage(row.usage, row.round_coverage),
+  })), [data]);
+  const single = values.total.expected === 1 ? rows?.[0]?.coverage : undefined;
+  const coverage = single ?? scopeCoverage(stats.metrics);
   const dist = values[dimension];
   const max = Math.max(1, ...dist.bins.map(b => b.count));
   useEffect(() => {
@@ -305,22 +339,26 @@ function DistributionPanel({ endpoint, values, report, selected, scope, agent, s
         </button>)}</div> : <p>未采集该维度的完整用量</p>}
         <footer>{dist.bins.some(b => b.lower >= 1e6) ? "1M = 1,000,000" : "1k = 1,000"} Token · 含下限，不含上限<small>覆盖 {dist.observed}/{dist.expected} 例</small></footer>
       </section>
-      <Composition values={values} />
+      <Composition values={values} coverage={coverage} />
     </div>
     <div className="process-tools"><h3>Case 明细 {data && " · 共 " + data.total + " 例"}</h3>
       {bin && <button onClick={() => {filter(undefined); move(0);}}>清除区间 {range(bin)}</button>}
       <button onClick={() => {sort(order === "desc" ? "asc" : "desc"); move(0);}}>{dims[dimension]} {order === "desc" ? "↓" : "↑"}</button>
       <button className="link" onClick={showSamples}>查看样本明细 →</button></div>
+    {rows?.some(item => item.coverage.totals) && <div className="split-legend">
+      * 已核验部分用量，缺失值不补零。点击「查看详情」核对来源和缺失原因。
+    </div>}
     {data ? <><div className="process-table"><table><thead><tr>
       <th>样本 ID</th><th>执行状态</th><th>得分</th><th>输入</th><th>输出</th>
       {splits.map(k => <th key={k}>{dims[k]}</th>)}
       {values.reasoning?.observed > 0 && <th>推理</th>}
-      <th>总 Token</th>{agent && <th>迭代轮次</th>}<th>操作</th></tr></thead>
-      <tbody>{data.items.map(row => <tr key={row.sample_id}>
+      <th>分项覆盖</th><th>总 Token</th>{agent && <th>迭代轮次</th>}<th>操作</th></tr></thead>
+      <tbody>{rows?.map(({row, coverage}) => <tr key={row.sample_id}>
         <td>{row.sample_id}</td><td>{status(row)}</td><td>{fmt(row.score, 4)}</td>
         <td>{fmt(row.usage.input)}</td><td>{fmt(row.usage.output)}</td>
-        {splits.map(k => <td key={k}>{splitValue(row.usage, k)}</td>)}
+        {splits.map(k => <td key={k}>{splitValue(row.usage, k, coverage)}</td>)}
         {values.reasoning?.observed > 0 && <td>{fmt(row.usage.reasoning)}</td>}
+        <td><CoverageText coverage={coverage} /></td>
         <td>{fmt(row.usage.total)}</td>{agent && <td>{fmt(row.iterations)}</td>}
         <td><button className="link" onClick={() => inspect(row)}>查看详情</button></td>
       </tr>)}</tbody></table></div>
@@ -349,7 +387,6 @@ export function ProcessPanel({ report, selected, select, showSamples }: { showSa
   const data = selected.process_metrics;
   const version = report.versions?.find(v => v.id === report.id)?.version;
   if (!data) return <p>该版本没有过程指标</p>;
-  const estimate = data[scope].metrics.mean_content_tokens_per_iteration_estimated;
   const query = new URLSearchParams({ dataset_key: selected.dataset_key, repeat_index: String(selected.repeat_index ?? 1), scope });
   const endpoint = "/reports/" + report.id + "/process-metrics/cases?" + query;
   return <div className="stack">
@@ -367,10 +404,7 @@ export function ProcessPanel({ report, selected, select, showSamples }: { showSa
       })[data.tokenizer_status]}
       <small style={{display: "block", overflowWrap: "anywhere"}}>SHA-256 {report.process_tokenizer.sha256}</small>
     </div>}
-    {data.agent && estimate && estimate.observed < estimate.expected && <div className="notice">
-      正文估算覆盖 {estimate.observed}/{estimate.expected} 轮。整例拆分不完整时分项留空，原生推理单独保留。可在 Case 详情查看缺失原因。
-    </div>}
-    <DistributionPanel showSamples={showSamples} key={endpoint} scope={scope} agent={data.agent} report={report} selected={selected} endpoint={endpoint} values={data[scope].case_token_distribution} />
+    <DistributionPanel showSamples={showSamples} key={endpoint} scope={scope} agent={data.agent} report={report} selected={selected} endpoint={endpoint} stats={data[scope]} />
     <div className="process-quality-heading"><h3>执行质量与评分</h3>
       {!data.metrics.best_of_n_accuracy && <span>未启用 Best-of-N · 不适用</span>}
       {data.observation_rule && <span>历史补充规则 {data.observation_rule}</span>}
