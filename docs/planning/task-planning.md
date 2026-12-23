@@ -76,7 +76,7 @@ AISBench 的独立预检容器和正式作业容器都在 `/benchmark/tmp` 挂�
 
 GPQA 和 MMMU-Pro 精度测评的环境检查会根据 AISBench 配置解析数据文件并核对样本范围。使用未声明独立数据挂载的旧镜像时，检查范围为配置中的 `datasets_dir`。父目录存在但缺少所选 CSV 或 TSV 文件时，预检会返回 `dataset_mount_content_mismatch`。
 
-Harbor 配置声明 `params.deps_path` 时，预检以执行账号确认依赖包是可读的非空文件。旧 Runner 未内置依赖包时，可通过已登记的只读文件挂载提供。该检查不运行安装脚本，也不能验证安装后的运行效果。预检与执行都按容器中实际安装的适配器版本决定是否添加 `--local`。
+Harbor 配置声明 `params.deps_path` 时，预检以执行账号确认依赖包是可读的非空文件，或平台部署的宿主机辅助资产目录中存在非空依赖包。旧 Runner 未内置依赖包时，可通过已登记的只读文件挂载或平台部署的 `mini-swe-agent` 宿主机辅助资产提供。该检查不运行安装脚本，也不能验证安装后的运行效果。预检与执行都按容器中实际安装的适配器版本决定是否添加 `--local`。
 
 AutomationBench 官方 Agent 使用带请求限制的 DeepSeek 验收镜像时，预检核对模型、输出 Token 上限和推理参数。执行时通过 `sampling_args.extra_body` 传递同值的 `max_tokens`，避免 Verifiers 将字段改名。镜像内的请求次数和参数检查继续生效。
 

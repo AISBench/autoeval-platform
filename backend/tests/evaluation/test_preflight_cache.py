@@ -307,6 +307,19 @@ def test_harbor_preflight_warns_on_revision_drift_and_blocks_missing_scorer(tmp_
         checked = planning_runtime.inspect_dataset(task, networks=1, validated={"DeepSWE"})
         assert checked["blocking_reasons"] == ([] if data else ["harbor_agent_bundle_unavailable"])
 
+    # 平台部署的宿主机辅助资产是依赖包目录
+    deps_dir = tmp_path / "agent-deps"
+    task["compilation"]["config"]["params"]["deps_path"] = str(deps_dir)
+    checked = planning_runtime.inspect_dataset(task, networks=1, validated={"DeepSWE"})
+    assert checked["blocking_reasons"] == ["harbor_agent_bundle_unavailable"]
+    deps_dir.mkdir()
+    (deps_dir / "empty.tar.gz").write_bytes(b"")
+    checked = planning_runtime.inspect_dataset(task, networks=1, validated={"DeepSWE"})
+    assert checked["blocking_reasons"] == ["harbor_agent_bundle_unavailable"]
+    (deps_dir / "mini-swe-agent-debian-12-x86_64.tar.gz").write_bytes(b"bundle")
+    checked = planning_runtime.inspect_dataset(task, networks=1, validated={"DeepSWE"})
+    assert checked["blocking_reasons"] == []
+
     scorer.unlink()
     blocked = planning_runtime.inspect_dataset(task, networks=1, validated={"DeepSWE"})
     assert blocked["blocking_reasons"] == ["scorer_unavailable"]

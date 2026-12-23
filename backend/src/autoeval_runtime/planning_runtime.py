@@ -354,10 +354,16 @@ def agent_bundle_available(path):
         return True
     try:
         bundle = Path(path)
-        if not bundle.is_file():
-            return False
-        with bundle.open("rb") as source:
-            return bool(source.read(1))
+        if bundle.is_file():
+            with bundle.open("rb") as source:
+                return bool(source.read(1))
+        if bundle.is_dir():
+            # 平台部署的宿主机辅助资产是按基础镜像拆分的依赖包目录
+            return any(
+                entry.is_file() and entry.stat().st_size > 0
+                for entry in bundle.iterdir()
+            )
+        return False
     except (OSError, TypeError, ValueError):
         return False
 
