@@ -742,7 +742,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
             options={availableManifests.map(m => ({ id: m.id, label: `${m.scope === "full" ? "全量" : "Lite"} · ${m.sample_count} 个样本${availableManifests.filter(other => other.scope === m.scope && other.sample_count === m.sample_count).length > 1 ? " · " + m.id.slice(0, 8) : ""}` }))}
             onChange={manifest => setSelection(rows => ({ ...rows, [d]: { ...rows[d], manifest, requestedManifest: manifest } }))} />
           {active && chosenConfig && availableManifests.length === 0 &&
-            <small className="dataset-issue" role="status">当前执行镜像未关联该数据集的样本范围，请先部署匹配的数据集资产或导入对应版本清单。</small>}
+            <small className="dataset-issue" role="status">请先部署匹配的数据集资产或导入对应版本清单。</small>}
           {active && chosenConfig && row.requestedManifest && !row.manifest && availableManifests.length > 0 &&
             <small className="dataset-issue" role="status">原清单不适用于当前配置，请重新选择范围。</small>}
         </td>
