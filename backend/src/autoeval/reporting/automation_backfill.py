@@ -34,7 +34,11 @@ INVALID = (
 def _read_file(store, prefix, entry, limit=MAX_BYTES):
     if "content" in entry:
         raw = entry["content"].encode()
-        require(entry.get("state") is None and entry["end"] == entry["size"] == len(raw) <= limit)
+        require(entry.get("state") is None and entry["end"] == entry["size"] and len(raw) <= limit)
+        if entry.get("redaction_rule") == "json-v1":
+            require(hashlib.sha256(raw).hexdigest() == entry["redacted_sha256"])
+        else:
+            require(entry["size"] == len(raw))
         return raw
     digest = entry["file_sha256"]
     require(entry["state"] == "stored" and entry["file_binary"] is False)
@@ -132,7 +136,10 @@ def _recover(store, case, bundle, binding):
     digest = hashlib.sha256(payload).hexdigest()
     redacted = digest != original
     if redacted:
-        require(entry.get("state") == "stored" and entry["size"] != len(payload))
+        if entry.get("redaction_rule") == "json-v1":
+            require(entry["original_sha256"] == original)
+        else:
+            require(entry.get("state") == "stored" and entry["size"] != len(payload))
         require(MASK.encode() in payload)
         for line in payload.split(b"\n"):
             if MASK.encode() in line:
@@ -168,13 +175,42 @@ def _recover(store, case, bundle, binding):
 def enrich(store, case, matches, proofs, binding=None):
     """An unsupported or damaged optional log must not invalidate the original report."""
     name = case.get("trial_name") or case.get("trial_dir")
-    if not isinstance(name, str) or not name or (case.get("process") or {}).get("events_sha256"):
+    prior = case.get("process") or {}
+    if not isinstance(name, str) or not name or not isinstance(prior, dict):
+        return case
+    digest = prior.get("events_sha256")
+    if digest and (not binding or prior.get("tokenizer_version")):
         return case
     candidates = matches.get(name, [])
     if len(candidates) != 1:
         return case
     try:
         updated, proof = _recover(store, case, candidates[0], binding)
+        if digest:
+            # Re-encode a native-only executor observation only from the same sealed log.
+            require(digest in (proof["original_events_sha256"], proof["events_sha256"]))
+            proc = updated["process"]
+            require(proc.get("tokenizer_version") == binding[1])
+            for old, new in zip(prior["iterations"], proc["iterations"], strict=True):
+                require(
+                    all(
+                        old.get(k) == new.get(k)
+                        for k in ("id", "input_tokens", "output_tokens", "reasoning_tokens")
+                    )
+                )
+                for k in ("finish_reason", "inference_seconds"):
+                    if old.get(k) is not None:
+                        new[k] = old[k]
+            fields = (
+                "iterations",
+                "estimated_fields",
+                "reasoning_is_thinking",
+                "content_tokens",
+                "other_tokens",
+                "tokenizer_version",
+                "rule_version",
+            )
+            updated = dict(case, process={**prior, **{k: proc[k] for k in fields if k in proc}})
     except INVALID:
         return case
     proofs.append(proof)

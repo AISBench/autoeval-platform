@@ -99,6 +99,7 @@ if subcommand == 'pier_agent':
                 aliases.setdefault(short, case_id)
                 aliases.setdefault('datacurve/' + short, case_id)
 states = {}
+inferred = []
 judged = []
 output = Path(os.environ.get('AE_JOB_OUTPUT_DIR', root / 'output'))
 for path in output.rglob('result.json'):
@@ -126,8 +127,11 @@ for path in output.rglob('result.json'):
         case_id = aliases.get(name, aliases.get(bare, bare))
     if expected and case_id not in expected:
         continue
-    if subcommand == 'harbor_agent':
+    if subcommand in ('harbor_agent','pier_agent'):
         verifier = result.get('verifier_result')
+        agent = result.get('agent_status')
+        if subcommand=='pier_agent' and agent in ('succeeded','success','failed','timeout','cancelled'):
+            inferred.append({'sample_id':case_id,'status':'succeeded' if agent=='success' else agent})
         error = result.get('exception_info')
         code = error.get('exception_type') if isinstance(error, dict) else None
         if code == 'VerifierTimeoutError':
@@ -140,7 +144,10 @@ for path in output.rglob('result.json'):
 print(json.dumps({
     'job_id': root.name,
     'source': 'harbor_result_files' if subcommand == 'harbor_agent' else 'pier_result_files',
-    **({'stages':{'judging':{'events':judged}}} if judged else {}),
+    **({'stages':phases} if (phases := {
+        **({'judging':{'events':judged}} if judged else {}),
+        **({'inference':{'events':inferred,'planned_ids':sorted(expected)}} if inferred and expected else {})
+    }) else {}),
     'finish_count': len(states), 'total_count': len(expected) or None,
     'observed_at': datetime.now(timezone.utc).isoformat(), 'snapshot_kind': 'live',
     'cases': [
@@ -183,6 +190,7 @@ def runtime_files():
         "planning_contract.py": contract.encode(),
         "native_predictions.py": RUNTIME.with_name("native_predictions.py").read_bytes(),
         "aisbench_native.py": RUNTIME.with_name("aisbench_native.py").read_bytes(),
+        "mini_events.py": RUNTIME.with_name("mini_events.py").read_bytes(),
         "automation_events.py": RUNTIME.with_name("automation_events.py").read_bytes(),
         "process_counts.py": RUNTIME.with_name("process_counts.py").read_bytes(),
         "process_observer.py": RUNTIME.with_name("process_observer.py").read_bytes(),

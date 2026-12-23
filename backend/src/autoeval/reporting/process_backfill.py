@@ -15,6 +15,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import defer
 
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, storage
+from autoeval.catalog.tokenizers import POINTER, load_frozen
 from autoeval.evaluation.models import EvaluationReport
 from autoeval.evaluation.repetitions import section_key
 from autoeval.infrastructure.config import Settings
@@ -29,6 +30,12 @@ from autoeval.reporting.legacy_process import (
     prediction_timings,
 )
 from autoeval.reporting.models import CaseExecutionRecord, UnifiedArtifact
+from autoeval.reporting.native_observations import (
+    mini_case,
+    prediction_case,
+    prediction_index,
+    trial_index,
+)
 from autoeval.reporting.process_metrics import project
 from autoeval.reporting.process_supplements import LEGACY, reference
 from autoeval.reporting.report_integrity import verify_report_body_sync
@@ -86,13 +93,13 @@ def historical_attempts(task, raw, records, read):
     return history
 
 
-def sections(frozen, body, records, read):
+def sections(frozen, body, records, read, *, existing=False):
     if body["schema_version"] in LEGACY:
         yield from legacy_section(frozen, body, records, read)
         return
     tasks = {section_key(t): t for t in frozen["inputs"]["tasks"]}
     for d in body["datasets"]:
-        if d.get("process_metrics") or not d.get("archive"):
+        if (d.get("process_metrics") and not existing) or not d.get("archive"):
             continue
         task = tasks[section_key(d)]
         raw = read(SimpleNamespace(**d["archive"]))
@@ -101,13 +108,15 @@ def sections(frozen, body, records, read):
         history = []
         if d["archive"].get("kind") == "follow_up":
             history = historical_attempts(task, raw, records, read)
-        if raw["subcommand"] == "harbor_agent":
+        if raw["subcommand"] in ("harbor_agent", "pier_agent"):
             raw = dict(raw, cases=[legacy_harbor(c, task["dataset"]) for c in raw["cases"]])
             history = [legacy_harbor(c, task["dataset"]) for c in history]
         yield task, d["summary"], raw, history
 
 
-def build(store, row, records, artifacts=(), *, tokenizer=None):
+def build(store, row, records, artifacts=(), *, tokenizer=None, existing=False):
+    from autoeval.reporting.automation_projection import _pinned_case, _pinned_history
+
     snapshot = row[2]
     frozen = snapshot.canonical_body
     if frozen.get("task_type") == "performance":
@@ -124,8 +133,16 @@ def build(store, row, records, artifacts=(), *, tokenizer=None):
     timings = None
     jobs = [a for a in artifacts if a.collection_key.startswith("job-outputs:")]
     predictions = [a for a in artifacts if not a.collection_key.startswith("job-outputs:")]
+    index = None
     matches = None
-    for task, summary, raw, history in sections(frozen, body, records, read):
+    minis = None
+    if POINTER in frozen:
+        tokenizer = load_frozen(store.settings, frozen) if frozen[POINTER] else None
+    for task, summary, raw, history in sections(frozen, body, records, read, existing=existing):
+        if POINTER in frozen:
+            expected = "sha256-" + frozen[POINTER]["sha256"] if frozen[POINTER] else None
+            raw = dict(raw, cases=[_pinned_case(c, expected) for c in raw["cases"]])
+            history = [_pinned_history(_pinned_case(c, expected), expected) for c in history]
         proofs = []
         if task["dataset"] == "AutomationBench" and raw["subcommand"] == "harbor_agent":
             if matches is None:
@@ -134,6 +151,13 @@ def build(store, row, records, artifacts=(), *, tokenizer=None):
                 raw, cases=[enrich(store, c, matches, proofs, tokenizer) for c in raw["cases"]]
             )
             history = [enrich(store, c, matches, proofs, tokenizer) for c in history]
+        elif raw["subcommand"] in ("harbor_agent", "pier_agent"):
+            if minis is None:
+                minis = trial_index(row[0], jobs, read)
+            raw = dict(
+                raw, cases=[mini_case(store, c, minis, proofs, tokenizer) for c in raw["cases"]]
+            )
+            history = [mini_case(store, c, minis, proofs, tokenizer) for c in history]
         if raw["subcommand"] == "llm_accuracy":
             if timings is None:
                 # Native timing is optional. A damaged prediction file must not
@@ -143,6 +167,10 @@ def build(store, row, records, artifacts=(), *, tokenizer=None):
                 except (ValueError, KeyError, TypeError, AttributeError):
                     timings = {}
             raw = llm_timings(task, raw, timings)
+            if index is None:
+                index = prediction_index(predictions, read, tokenizer, frozen.get("remote_model"))
+            raw = dict(raw, cases=[prediction_case(task, c, index) for c in raw["cases"]])
+            history = [prediction_case(task, c, index) for c in history]
         data = project(task, summary, raw, history)
         if not data:
             continue
@@ -161,8 +189,46 @@ def build(store, row, records, artifacts=(), *, tokenizer=None):
             process_archives=[store.save(chunk) for chunk in process_chunks(cases)],
         )
         if proofs:
-            entries[key]["automation_evidence"] = proofs
+            entries[key][
+                "automation_evidence" if dataset == "AutomationBench" else "agent_evidence"
+            ] = proofs
     return ("projected" if entries else "no_eligible_cases"), entries
+
+
+async def evidence(session, report):
+    records = (
+        await session.scalars(
+            select(CaseExecutionRecord)
+            .options(defer(CaseExecutionRecord.tool_metadata))
+            .where(
+                CaseExecutionRecord.run_id == report.run_id,
+                CaseExecutionRecord.created_at <= report.created_at,
+                CaseExecutionRecord.finished_at <= report.created_at,
+            )
+            .order_by(CaseExecutionRecord.sample_id, CaseExecutionRecord.attempt_no)
+        )
+    ).all()
+    # Legacy CLI files are sealed just after report publication.
+    # Match only exact frozen prediction observations in those files.
+    artifacts = (
+        await session.scalars(
+            select(UnifiedArtifact)
+            .order_by(UnifiedArtifact.id)
+            .options(defer(UnifiedArtifact.manifest))
+            .where(
+                UnifiedArtifact.run_id == report.run_id,
+                (UnifiedArtifact.collection_key == "cli-native-v1")
+                | (
+                    (
+                        UnifiedArtifact.collection_key.startswith("planning-native:")
+                        | UnifiedArtifact.collection_key.startswith("job-outputs:")
+                    )
+                    & (UnifiedArtifact.created_at <= report.created_at)
+                ),
+            )
+        )
+    ).all()
+    return records, artifacts
 
 
 async def generate(settings, apply=False, report_ids=(), *, tokenizer=None):
@@ -197,39 +263,7 @@ async def generate(settings, apply=False, report_ids=(), *, tokenizer=None):
                 rows = await session.stream(query.execution_options(yield_per=20))
                 async for row in rows:
                     report = row[0]
-                    records = (
-                        await session.scalars(
-                            select(CaseExecutionRecord)
-                            .options(defer(CaseExecutionRecord.tool_metadata))
-                            .where(
-                                CaseExecutionRecord.run_id == report.run_id,
-                                CaseExecutionRecord.created_at <= report.created_at,
-                                CaseExecutionRecord.finished_at <= report.created_at,
-                            )
-                            .order_by(CaseExecutionRecord.sample_id, CaseExecutionRecord.attempt_no)
-                        )
-                    ).all()
-                    # Legacy CLI files are sealed just after report publication.
-                    # Match only exact frozen prediction observations in those files.
-                    artifacts = (
-                        await session.scalars(
-                            select(UnifiedArtifact)
-                            .options(defer(UnifiedArtifact.manifest))
-                            .where(
-                                UnifiedArtifact.run_id == report.run_id,
-                                (UnifiedArtifact.collection_key == "cli-native-v1")
-                                | (
-                                    (
-                                        UnifiedArtifact.collection_key.startswith(
-                                            "planning-native:"
-                                        )
-                                        | UnifiedArtifact.collection_key.startswith("job-outputs:")
-                                    )
-                                    & (UnifiedArtifact.created_at <= report.created_at)
-                                ),
-                            )
-                        )
-                    ).all()
+                    records, artifacts = await evidence(session, report)
                     try:
                         reason, entries = build(store, row, records, artifacts, tokenizer=tokenizer)
                     except ClientError as exc:
@@ -295,6 +329,12 @@ def main():
         type=uuid.UUID,
         help="Limit the new index to these report versions",
     )
+    parser.add_argument("--scan-all", action="store_true")
+    parser.add_argument("--enrich-existing", action="store_true")
+    parser.add_argument("--base-index")
+    parser.add_argument("--verify-index")
+    parser.add_argument("--tokenizer-map")
+    parser.add_argument("--audit-output")
     args = parser.parse_args()
     settings = Settings()
     if settings.environment == "production":
@@ -303,6 +343,16 @@ def main():
         tokenizer = tokenizer_for(*args.automation_tokenizer) if args.automation_tokenizer else None
     except (ImportError, OSError, ValueError) as exc:
         parser.error(str(exc))
+    if args.scan_all or args.verify_index:
+        from autoeval.reporting.backfill_audit import scan
+
+        if args.report_id or tokenizer or (args.apply and args.verify_index):
+            parser.error("Use one mode only. Verification is read-only.")
+        if not asyncio.run(scan(settings, args)):
+            parser.exit(1, "Index not approved. Check audit.\n")
+        return
+    if args.enrich_existing or args.base_index or args.tokenizer_map or args.audit_output:
+        parser.error("Audit options require --scan-all or --verify-index")
     if not asyncio.run(generate(settings, args.apply, args.report_id, tokenizer=tokenizer)):
         parser.exit(1, "No eligible reports\n")
 

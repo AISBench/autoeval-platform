@@ -69,6 +69,20 @@ AISBench LLM 预测行的 `data_abbr`、`uuid`、布尔 `success` 与 `predictio
 - AutomationBench 对同一试次内 completion.json 和 events.jsonl 验证身份、冻结点、摘要与请求配对。单次模型调用采用 duration_ms 或成对的请求响应时间差。正文估算优先使用[模型版本绑定的分词器](../catalog/tokenizers.md)。未托管的旧部署也可在采集进程配置 AE_PROCESS_TOKENIZER_MODEL、AE_PROCESS_TOKENIZER_JSON 和 AE_PROCESS_TOKENIZER_VERSION。版本值为 `sha256-` 加本地只读文件的完整小写摘要，模型版本需与执行记录一致。原生 reasoning 与对应通道分词数量对齐后，正文及剩余输出按 estimated_fields 标明估算来源。仅传递计数和来源。
 - 选择器 `transformers-4.57.6-beam-search-lp1` 要求零起始候选编号、sequence_scores 和排名首位的 selected。只接受首位分数最高的结果。其他原生选择器沿用已声明的候选契约。平台不会自动生成候选。
 
+### 全数据集原生过程采集
+
+[候选适配器](../../backend/tool-locks/process-adaptor.json) 固定为 `5d78e6b5eac8ce652b4477459858c08c8082a1d6`。已冻结的 `3b9d0b0` 和 `dab837b` 仍可使用。平台运行时随执行任务分发独立解析器，读取统一结果时先提取计数，再处理作业文件预览。无需在当前绑定缺失时下载其他模型或分词器。
+
+|命令|证据与边界|
+|---|---|
+|llm_accuracy|使用冻结清单及工具样本 ID 关联 predictions 目录的 JSON、JSONL 和评估结果。保留请求边界计时和原生结束原因。多模态输入用原生计数。已有预测缺少可核验时间或身份时不能跨尝试推断。|
+|harbor_agent|优先读官方事件或同试次的 Mini 响应、ATIF 轨迹及 verifier 时间。同步且非流式的 LiteLLM 调用可按响应 ID 摘要关联单调时钟耗时。工具等待、整场执行时长都不能代替模型耗时。|
+|pier_agent|复用兼容的 result、verifier、ATIF 和 Mini 响应。阶段状态仅来自实际结果中的 agent_status、奖励或明确超时。未提供判断分母时只报告已知数量。|
+
+Mini 的两份文件分别为 `agent/mini-swe-agent.trajectory.json` 和 `agent/trajectory.json`。逐轮核对试次、步数、模型、唯一响应、工具 ID、消息与原生计数。历史文件只有出现脱敏标记且能逐条独立解析并与 ATIF 交叉验证时才可恢复。单份 JSON 解析上限为 64 MiB。作业 JSON/JSONL 按解码后的字段脱敏并校验，失败时保护文件。补充对象只含诊断所需的身份、摘要和计数，不复制提示、思考原文或参数。
+
+阶段事件和结束原因缺失时保留缺项。仅确认整批结束不能推断逐例判分耗时。分词器来源和缺项规则见[指标字典](../reporting/process-metrics.md)与[验收记录](../acceptance/issue-14-all.md)。
+
 ### AutomationBench 新任务自动采集
 
 新任务使用更新后的 [Planning execution Worker](../../backend/README.md#后台进程) 和运行时包。更新 API 和负责该队列的执行 Worker 后再提交任务，保留资源已登记的镜像、数据集及其工具身份。**无需设置历史补充索引，也无需对每份新报告运行回填命令。**

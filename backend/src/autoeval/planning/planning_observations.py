@@ -11,17 +11,17 @@ from autoeval.catalog.standard_inputs import digest
 from autoeval.evaluation.output_downloads import collect_file, save_file
 from autoeval.evaluation.task_monitor import MonitorBinding, save_observation
 from autoeval.reporting.models import UnifiedArtifact
-from autoeval_runtime.debug_files import LIMIT, OUTPUT_ROOTS, binary_preview, permitted
+from autoeval_runtime.debug_files import LIMIT, OUTPUT_ROOTS, binary_preview, permitted, redact_json
 from autoeval_runtime.native_predictions import selected
 
 
 def case_contract(task):
     aliases = {"GPQA": "GPQA_diamond", "MMMU-Pro": "mmmu_pro"}
-    if task["dataset"] not in aliases:
+    if task["dataset"] not in aliases and task.get("compilation",{}).get("config",{}).get("subcommand")!="llm_accuracy":
         return None
     params = task["compilation"]["config"]["params"]
     abbr = params["abbr"]
-    dataset = params.get("dataset_abbr") or aliases[task["dataset"]]
+    dataset = params.get("dataset_abbr") or aliases.get(task["dataset"],task["dataset"])
     if any(
         not isinstance(x, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", x)
         for x in (abbr, dataset)
@@ -45,9 +45,9 @@ def case_contract(task):
 
 
 def harbor_dispatch_contract(task):
-    if task["dataset"] not in {"DeepSWE", "AutomationBench"}:
+    if task["dataset"] not in {"DeepSWE", "AutomationBench"} and task.get("compilation",{}).get("config",{}).get("subcommand") not in ("harbor_agent","pier_agent"):
         return None
-    namespace = {"DeepSWE": "datacurve/", "AutomationBench": "automationbench/"}[task["dataset"]]
+    namespace = {"DeepSWE": "datacurve/", "AutomationBench": "automationbench/"}.get(task["dataset"],"")
     cases = {sample["tool_case_id"]: sample["sample_id"] for sample in task["samples"]}
     names = {**{tool_id: tool_id for tool_id in cases}}
     for tool_id in cases:
@@ -176,7 +176,16 @@ async def archive_output_previews(settings, adapter, run_id, child_id, entries, 
         if any(secret and secret in item["path"] for secret in secrets):
             continue
         entry = dict(item)
-        if "content" in entry:
+        if ("content" in entry and entry["path"].lower().endswith((".json",".jsonl"))
+                and entry.get("end")==entry["size"]):
+            try:
+                content=entry.pop("content").encode()
+                masked=redact_json(content,entry["path"],secrets)
+                entry.update(content=masked.decode(),redaction_rule="json-v1",
+                             redacted_sha256=hashlib.sha256(masked).hexdigest())
+            except (ValueError,RecursionError,OverflowError):
+                entry.update(state="protected",preview_error="invalid_json")
+        elif "content" in entry:
             for secret in secrets:
                 if secret:
                     entry["content"] = entry["content"].replace(secret, "[REDACTED]")
@@ -204,9 +213,11 @@ async def archive_output_previews(settings, adapter, run_id, child_id, entries, 
             return await asyncio.to_thread(read_store, adapter, payload, owned_root=root)
 
         if full:
-            file = await collect_file(read, binary, secrets)
+            file = await collect_file(read, binary, secrets,name=entry["path"])
             entry.pop("content", None)
             entry.pop("end", None)
+            if file.get("preview_error"):
+                entry["preview_error"]=file["preview_error"]
             if file["state"] in {"binary", "protected", "forbidden"}:
                 entry["state"] = "protected" if file["state"] == "forbidden" else file["state"]
                 continue

@@ -1,6 +1,6 @@
 # Issue 14 精度测评过程指标验收记录
 
-AutomationBench 历史报告的最新覆盖和缺失原因见[作业事件回填复验](issue-14-automationbench.md)。
+最新覆盖、增量差异和未验证项见[全数据集验收](issue-14-all.md)。AutomationBench 此前的验收见[作业事件回填复验](issue-14-automationbench.md)。
 
 复验见 [v1.2.4 的 28 项历史观测与原型对照](issue-14-audit.md) 和[第二轮本机实测与上游归档复核](issue-14-cpu-recheck.md)。下文保留分阶段验收时的版本和测试结果。
 

@@ -54,3 +54,10 @@
 每页默认 20 例，可选 5、20、50、100 例。更换页大小后回到当前区间的第一页，保留排序。样本抽屉按尝试显示已知的输出分项和来源，独立标明估算值。
 
 对缺少过程指标的既有报告，可在开发或测试环境执行[离线回填](process-backfill.md)，按报告版本读取独立补充归档。
+
+## 逐轮诊断与缺失解释
+
+- `process_metrics.observation_rule` 标识历史补充规则。Case 接口可返回 `round_coverage`，包括核验轮次 observed、应观测轮次 expected 及 missing 原因计数。所选范围内每个试次的 rounds 保留逐轮计数、finish_reason、inference_seconds 及 split_reason。
+- `mean_think_tokens_per_iteration_verified` 为通过通道核验的原生思考均值，`mean_content_tokens_per_iteration_estimated` 和 `mean_other_tokens_per_iteration_estimated` 为正文和其他估算均值。输出中三项互斥，原生 reasoning 单列，不重复加到输出。分母仅取有效轮次，同时展示覆盖。分项覆盖不全时不产生整例分项和对应分布。
+- 缺失原因包括 redacted（脱敏）、token_mismatch（计数不一致）、missing_channel（回复边界不足）、no_tokenizer（无绑定）、model_mismatch（模型不匹配）、tokenizer_error（分词失败）。无结束原因或计时显示具体缺项。未启用原生选优时不计算 Best-of-N。普通 LLM 没有 Agent 迭代指标。
+- 示例与实际验收范围见[全数据集验收](../acceptance/issue-14-all.md)。新版只读补充可通过[增量核验](process-backfill.md#全版本扫描与增量核验)更新。

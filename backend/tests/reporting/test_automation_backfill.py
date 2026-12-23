@@ -476,8 +476,8 @@ def test_official_observer_does_not_require_candidate_image():
         },
     }
     assert rt.observe_process(rt.ADAPTOR_REVISION, config)
-    assert not rt.observe_process(rt.ADAPTOR_REVISION, dict(config, params={}))
-    assert not rt.observe_process(rt.PIER_ADAPTOR, dict(config, subcommand="pier_agent"))
+    assert rt.observe_process(rt.ADAPTOR_REVISION, dict(config, params={}))
+    assert rt.observe_process(rt.PIER_ADAPTOR, dict(config, subcommand="pier_agent"))
     assert all(rt.observe_process(r, dict(config, params={})) for r in rt.PROCESS_ADAPTORS)
 
 

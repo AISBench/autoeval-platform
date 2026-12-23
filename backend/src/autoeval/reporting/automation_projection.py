@@ -1,4 +1,4 @@
-"""Freeze AutomationBench observations during publication, independent of the local supplement."""
+"""Freeze native observations during publication, independent of the local supplement."""
 
 import asyncio
 from contextlib import closing
@@ -13,6 +13,12 @@ from autoeval.catalog.tokenizers import POINTER, load_frozen
 from autoeval.reporting.automation_backfill import INVALID, enrich, trial_files
 from autoeval.reporting.legacy_process import archived_attempt, legacy_harbor
 from autoeval.reporting.models import UnifiedArtifact
+from autoeval.reporting.native_observations import (
+    mini_case,
+    prediction_case,
+    prediction_index,
+    trial_index,
+)
 from autoeval.reporting.process_metrics import SPLITS, project
 from autoeval_runtime.automation_events import configured_tokenizer
 
@@ -32,53 +38,28 @@ def _normalize(case):
         return case
 
 
-def _collect(settings, cutoff, jobs, cases, history, records, binding, frozen):
+def _collect(settings, cutoff, jobs, cases, history, records, binding, frozen, task, command):
     with closing(storage(settings)) as client:
         store = SimpleNamespace(settings=settings, client=client)
         read = partial(read_manifest, settings, client=client)
-        matches = trial_files(cutoff, jobs, read)
+        predictions = command == "llm_accuracy"
+        automation = task["dataset"] == "AutomationBench" and command == "harbor_agent"
+        if predictions:
+            matches = prediction_index(jobs, read, binding, (frozen or {}).get("remote_model"))
+        elif automation:
+            matches = trial_files(cutoff, jobs, read)
+        else:
+            matches = trial_index(cutoff, jobs, read)
 
         def observe(case):
+            if predictions:
+                return prediction_case(task, case, matches)
+            if not automation:
+                return mini_case(store, case, matches, [], binding)
             prior = case.get("process") or {}
             if not _missing(prior, binding):
                 return case
             try:
-                # A worker-local tokenizer may complete a native-only executor record.
-                # Require the very same sealed log before adding channel estimates.
-                if digest := prior.get("events_sha256"):
-                    candidate = dict(prior)
-                    candidate.pop("events_sha256")
-                    proofs = []
-                    updated = enrich(store, dict(case, process=candidate), matches, proofs, binding)
-                    proc = updated.get("process") or {}
-                    if (
-                        not proofs
-                        or not proc.get("tokenizer_version")
-                        or digest
-                        not in (proofs[0]["original_events_sha256"], proofs[0]["events_sha256"])
-                    ):
-                        return case
-                    # Keep the executor's timing, generation IDs and native observations.
-                    old_steps, new_steps = prior.get("iterations") or [], proc["iterations"]
-                    keys = ("id", "input_tokens", "output_tokens", "reasoning_tokens")
-                    if len(old_steps) != len(new_steps) or any(
-                        a.get(k) != b.get(k)
-                        for a, b in zip(old_steps, new_steps, strict=True)
-                        for k in keys
-                    ):
-                        return case
-                    fields = (
-                        "iterations",
-                        "estimated_fields",
-                        "reasoning_is_thinking",
-                        "content_tokens",
-                        "other_tokens",
-                        "tokenizer_version",
-                        "rule_version",
-                    )
-                    return dict(
-                        case, process={**prior, **{k: proc[k] for k in fields if k in proc}}
-                    )
                 return enrich(store, _normalize(case), matches, [], binding)
             except INVALID:
                 return case
@@ -116,7 +97,12 @@ def _pinned_case(case, expected):
             proc.pop(name + "_tokens", None)
     if isinstance(proc.get("iterations"), list):
         proc["iterations"] = [
-            {k: v for k, v in step.items() if k not in ("content_tokens", "content_source")}
+            {
+                k: v
+                for k, v in step.items()
+                if k
+                not in ("content_tokens", "content_source", "think_verified", "other_estimated")
+            }
             if isinstance(step, dict) and step.get("content_source") == "estimated"
             else step
             for step in proc["iterations"]
@@ -138,7 +124,10 @@ def _pinned_history(row, expected):
             usage[name] = None
     trial = dict(prior, usage=usage)
     trial.pop("tokenizer_version")
-    trial["rounds"] = [dict(step, content_estimated=None) for step in prior["rounds"]]
+    trial["rounds"] = [
+        dict(step, content_estimated=None, think_verified=None, other_estimated=None)
+        for step in prior["rounds"]
+    ]
     return dict(row, archived_trial=trial)
 
 
@@ -147,8 +136,9 @@ async def project_for_report(
 ):
     if (
         session is None
-        or task["dataset"] != "AutomationBench"
-        or body.get("subcommand") != "harbor_agent"
+        or (settings is None and task["dataset"] != "AutomationBench")
+        or body.get("subcommand") not in ("harbor_agent", "pier_agent", "llm_accuracy")
+        or (not frozen and task["dataset"] != "AutomationBench")
     ):
         return project(task, summary, body, history)
     cases = body.get("cases", [])
@@ -183,13 +173,18 @@ async def project_for_report(
         await session.scalars(
             select(UnifiedArtifact).where(
                 UnifiedArtifact.run_id == run_id,
-                UnifiedArtifact.collection_key.startswith("job-outputs:"),
+                UnifiedArtifact.collection_key.startswith(
+                    "planning-native:" if body["subcommand"] == "llm_accuracy" else "job-outputs:"
+                ),
                 UnifiedArtifact.created_at <= cutoff.created_at,
             )
         )
     )
     if not jobs:
-        return publish([_normalize(c) for c in cases], history)
+        return publish(
+            [_normalize(c) for c in cases] if task["dataset"] == "AutomationBench" else cases,
+            history,
+        )
     scoped = [
         r
         for r in records
@@ -197,7 +192,17 @@ async def project_for_report(
     ]
     try:
         cases, history = await asyncio.to_thread(
-            _collect, settings, cutoff, jobs, cases, history, scoped, binding, frozen
+            _collect,
+            settings,
+            cutoff,
+            jobs,
+            cases,
+            history,
+            scoped,
+            binding,
+            frozen,
+            task,
+            body["subcommand"],
         )
     except INVALID:
         pass

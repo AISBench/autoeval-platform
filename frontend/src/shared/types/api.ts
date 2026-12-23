@@ -4200,6 +4200,7 @@ export interface components {
         };
         /** ProcessCase */
         ProcessCase: {
+            round_coverage?: components["schemas"]["RoundCoverage"] | null;
             /** Score */
             score?: number | null;
             /** Sample Id */
@@ -4246,6 +4247,8 @@ export interface components {
         };
         /** ProcessMetrics */
         ProcessMetrics: {
+            /** Observation Rule */
+            observation_rule?: string | null;
             /** Tokenizer Status */
             tokenizer_status?: ("used" | "insufficient_evidence" | "unavailable") | null;
             /** Version */
@@ -4462,6 +4465,17 @@ export interface components {
             decision: "approve" | "revoke";
             /** Note */
             note?: string | null;
+        };
+        /** RoundCoverage */
+        RoundCoverage: {
+            /** Observed */
+            observed: number;
+            /** Expected */
+            expected: number;
+            /** Missing */
+            missing: {
+                [key: string]: number;
+            };
         };
         /** RunListItem */
         RunListItem: {

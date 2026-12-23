@@ -35,6 +35,7 @@ class TokenScope(BaseModel):
 
 
 class ProcessMetrics(BaseModel):
+    observation_rule: str | None = Field(default=None, exclude_if=lambda v: v is None)
     tokenizer_status: Literal["used", "insufficient_evidence", "unavailable"] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
@@ -46,11 +47,11 @@ class ProcessMetrics(BaseModel):
 
 
 def _attach(section, entries):
-    if section.get("process_metrics"):
-        return section
     dataset = section["dataset_key"]
     entry = entries.get(f"{section.get('repeat_index', 1)}:{dataset}")
     if not entry or entry["dataset_key"] != dataset:
+        return section
+    if section.get("process_metrics") and entry.get("enrich_existing") is not True:
         return section
     refs = entry["process_archives"]
     if not refs or any(ref != reference(ref["sha256"]) for ref in refs):

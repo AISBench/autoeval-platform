@@ -169,6 +169,8 @@ def test_agent_usage_card_layout(browser_page):
                     "input_tokens": 1587 if i == 0 else 129173 + int(i <= 31),
                     "output_tokens": 1305 + int(i < 52),
                     "reasoning_tokens": 1038 + int(i < 67),
+                    "finish_reason": "length" if i == 0 else "tool_calls",
+                    "split_reason": "redacted" if i == 0 else "missing_channel",
                 }
                 for i in range(92)
             ],
@@ -215,3 +217,14 @@ def test_agent_usage_card_layout(browser_page):
         assert len({y for y, *_ in bounds}) == rows
         assert len({tuple(row[:3]) for row in bounds}) == rows
         assert all(row[3:] == [1, True] for row in bounds)
+
+    page.set_viewport_size({"width": 1440, "height": 1000})
+    page.locator(".process-table").get_by_role("button", name="查看详情").click()
+    dialog = page.get_by_role("dialog", name="样本详情")
+    expect(dialog).to_contain_text("拆分覆盖 0/92 轮")
+    select = dialog.get_by_label("筛选轮次")
+    select.select_option("truncated")
+    expect(dialog.locator("tbody tr")).to_have_count(1)
+    expect(dialog).to_contain_text("脱敏影响分词")
+    select.select_option("split")
+    expect(dialog.locator("tbody tr")).to_have_count(92)

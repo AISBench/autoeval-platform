@@ -19,8 +19,8 @@ PLANNER_REVISION = "0ee9abf49a57c5accc62df8900693cdcea88ea9a"
 ADAPTOR_REVISION = "955089ab32ef696c231d628f5ad0d9da28f430c4"
 DEEPSWE_ADAPTOR = "db6bf10c61d28d37da32b1b122ba2c216bc8c3b7"
 PIER_ADAPTOR = "e5fc4f8f8f08bc06c933b2d0b95c34db02f26e32"
-PROCESS_ADAPTOR = "3b9d0b0686a47e3e8292d4a97757525271b20876"
-PROCESS_ADAPTORS = ("dab837b8d14c4c71944478563616dbdcb7f15a72", PROCESS_ADAPTOR)
+PROCESS_ADAPTOR = "5d78e6b5eac8ce652b4477459858c08c8082a1d6"
+PROCESS_ADAPTORS = ("dab837b8d14c4c71944478563616dbdcb7f15a72", "3b9d0b0686a47e3e8292d4a97757525271b20876", PROCESS_ADAPTOR)
 LOCAL_CLI_ADAPTORS = (DEEPSWE_ADAPTOR, *PROCESS_ADAPTORS, PIER_ADAPTOR)
 EXECUTION_ADAPTORS = (ADAPTOR_REVISION, *LOCAL_CLI_ADAPTORS)
 PACKAGE_MODULES = {
@@ -1237,9 +1237,9 @@ def job_outputs(folder, credential):
     import stat
 
     if __package__:
-        from .debug_files import AUTH, LIMIT, OUTPUT_ROOTS, permitted, text_preview
+        from .debug_files import AUTH, LIMIT, OUTPUT_ROOTS, permitted, redact_json, text_preview
     else:
-        from debug_files import AUTH, LIMIT, OUTPUT_ROOTS, permitted, text_preview
+        from debug_files import AUTH, LIMIT, OUTPUT_ROOTS, permitted, redact_json, text_preview
 
     entries = []
     budget = 1024 * 1024
@@ -1294,7 +1294,20 @@ def job_outputs(folder, credential):
                 decoder = codecs.getincrementaldecoder("utf8")()
                 text = decoder.decode(visible, final=limit == opened.st_size)
                 end = limit - len(decoder.getstate()[0])
-                preview = text_preview(text, 0, end, opened.st_size)
+                if name.lower().endswith((".json",".jsonl")):
+                    if limit!=opened.st_size:
+                        entry["state"]="separate"
+                        continue
+                    try:
+                        masked=redact_json(raw[:limit],name,(credential,))
+                    except (ValueError,RecursionError,OverflowError):
+                        entry.update(state="protected",preview_error="invalid_json")
+                        continue
+                    preview={"state":"text","content":masked.decode()}
+                    entry.update(original_sha256=hashlib.sha256(raw[:limit]).hexdigest(),
+                                 redacted_sha256=hashlib.sha256(masked).hexdigest(),redaction_rule="json-v1")
+                else:
+                    preview = text_preview(text, 0, end, opened.st_size)
                 if preview["state"] == "text":
                     cost = len(json.dumps(preview["content"]).encode())
                     if cost <= budget:
@@ -1313,11 +1326,7 @@ def job_outputs(folder, credential):
 
 
 def observe_process(revision, config):
-    return revision in PROCESS_ADAPTORS or (
-        config.get("subcommand") == "harbor_agent"
-        and config["params"].get("agent_import_path")
-        == "automationbench_adapter.agent:AutomationBenchOfficialAgent"
-    )
+    return config.get("subcommand") in ("llm_accuracy","harbor_agent","pier_agent")
 
 
 def attach_harbor_evidence(output, result, budget, credential=None, *, include_trajectories=True):
@@ -1365,18 +1374,22 @@ def attach_harbor_evidence(output, result, budget, credential=None, *, include_t
             raise ValueError("Scoring evidence exceeds collection budget; preserve remote output")
         budget -= size
         case["harbor_artifact"] = artifact
-        if len(paths) == 1 and "result.json" in files and result.get("subcommand") != "pier_agent":
+        if len(paths) == 1 and "result.json" in files:
             trials.append((case, paths[0], files["result.json"]))
         if len(paths) == 1 and include_trajectories:
             trails.append((case, paths[0] / "agent/trajectory.json"))
     # Reserve space for every score first, then counts, then optional trajectories.
     if trials:
         if __package__:
-            from .automation_events import live_fields
+            from .automation_events import configured_tokenizer, live_fields
+            from .mini_events import live_mini
         else:
-            from automation_events import live_fields
+            from automation_events import configured_tokenizer, live_fields
+            from mini_events import live_mini
         for case, directory, text in trials:
-            fields = live_fields(directory, case, text)
+            fields = live_mini(directory, case, configured_tokenizer())
+            if not fields and result.get("subcommand") != "pier_agent":
+                fields = live_fields(directory, case, text)
             if not fields:
                 continue
             target = case if "case_id" in case else case["harbor_artifact"]
@@ -1914,6 +1927,15 @@ def execute(folder, spec):
                             "    from process_observer import observe_harbor\n"
                             f"    observe_harbor(Trial, {str(folder)!r}, {harbor_contract['aliases']!r})\n"
                         )
+                    if observe and params.get("agent_name")=="mini-swe-agent":
+                        stream.write(
+                            "    try:\n"
+                            "        import litellm\n"
+                            "        from process_observer import observe_completions\n"
+                            f"        observe_completions(litellm, {str(folder)!r})\n"
+                            "    except Exception:\n"
+                            "        pass\n"
+                        )
             scope_harbor_compose(folder, environment)
         if config.get("subcommand") == "pier_agent":
             # Pier 同样用 docker compose 起 trial/verifier，限定项目名后再做 Docker I/O
@@ -2062,7 +2084,19 @@ def execute(folder, spec):
                 pass
         if config.get("subcommand") in {"harbor_agent", "pier_agent"}:
             attach_harbor_evidence(output, result, max(0, 12 * 1024 * 1024 - size), key)
+            if observe:
+                try:
+                    process_observer.attach_timings(folder,result)
+                except (OSError, ValueError, TypeError,AttributeError):
+                    pass
         native_files = collect(output, contract) if contract else []
+        if contract and native_files:
+            from automation_events import configured_tokenizer
+            from native_predictions import supplement_cases
+            try:
+                supplement_cases(result,native_files,contract,configured_tokenizer(),config["params"].get("model") or config["params"].get("path"))
+            except (ValueError, KeyError, TypeError, AttributeError, OSError):
+                pass
         if completed.returncode:
             result_diagnostic = diagnostic
         elif contract and contract["case_ids"] and not result.get("cases") and not native_files:

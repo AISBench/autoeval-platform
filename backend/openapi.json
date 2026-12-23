@@ -13342,6 +13342,16 @@
       },
       "ProcessCase": {
         "properties": {
+          "round_coverage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoundCoverage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "score": {
             "anyOf": [
               {
@@ -13509,6 +13519,17 @@
       },
       "ProcessMetrics": {
         "properties": {
+          "observation_rule": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observation Rule"
+          },
           "tokenizer_status": {
             "anyOf": [
               {
@@ -14153,6 +14174,32 @@
           "decision"
         ],
         "title": "ReviewInput"
+      },
+      "RoundCoverage": {
+        "properties": {
+          "observed": {
+            "type": "integer",
+            "title": "Observed"
+          },
+          "expected": {
+            "type": "integer",
+            "title": "Expected"
+          },
+          "missing": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Missing"
+          }
+        },
+        "type": "object",
+        "required": [
+          "observed",
+          "expected",
+          "missing"
+        ],
+        "title": "RoundCoverage"
       },
       "RunListItem": {
         "properties": {

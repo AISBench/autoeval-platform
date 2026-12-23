@@ -262,3 +262,48 @@ def harbor_stages(folder, ids, attempts):
         stage["status"] = _status(events, len(ids)) if rows else "waiting"
         stages[phase] = stage
     return stages
+
+
+def observe_completions(provider, folder):
+    """Time synchronous, non-streaming Mini-SWE-Agent API calls only."""
+    original = provider.completion
+
+    @wraps(original)
+    def timed(*args, **kwargs):
+        start = time.perf_counter()
+        response = original(*args, **kwargs)
+        elapsed = time.perf_counter() - start
+        with suppress(Exception):
+            rid = response.get("id")
+            if isinstance(rid, str) and rid and not kwargs.get("stream"):
+                key = "call-" + hashlib.sha256(rid.encode()).hexdigest()
+                root = Path(folder) / "phase-progress"
+                root.mkdir(exist_ok=True, mode=0o700)
+                try:
+                    with (root / key).open("x") as f:
+                        json.dump({"seconds": elapsed}, f)
+                except FileExistsError:
+                    _write(folder, key, {"ambiguous": True})
+        return response
+
+    provider.completion = timed
+
+
+def attach_timings(folder, result):
+    for case in result.get("cases", []):
+        proc = case.get("process") or {}
+        steps = proc.get("iterations") or []
+        if not steps or not proc.get("iterations_complete"):
+            continue
+        for step in steps:
+            key = step.get("generation_sha256")
+            if (
+                isinstance(key, str)
+                and len(key) == 64
+                and all(c in "0123456789abcdef" for c in key)
+            ):
+                elapsed = _read(Path(folder) / "phase-progress" / ("call-" + key)).get("seconds")
+                if type(elapsed) in (float, int) and 0 <= elapsed < 1e12:
+                    step.setdefault("inference_seconds", elapsed)
+        if all(type(s.get("inference_seconds")) in (int, float) for s in steps):
+            proc.setdefault("inference_seconds", sum(s["inference_seconds"] for s in steps))

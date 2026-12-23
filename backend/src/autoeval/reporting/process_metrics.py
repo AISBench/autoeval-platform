@@ -5,6 +5,7 @@ from collections import defaultdict
 from math import ceil, floor, log10
 
 from autoeval.reporting.result_identity import deepswe_apply_failed
+from autoeval_runtime.mini_events import REASONS
 from autoeval_runtime.process_counts import complete, number
 
 DIMENSIONS = ("total", "input", "output", "reasoning", "think", "content", "other")
@@ -98,6 +99,23 @@ def trial(raw, dataset):
         if item.get("content_source") == "estimated":
             observation["content_estimated"] = observation["content"]
             observation["content"] = None
+        if "finish_reason" in item:
+            reason = item.get("finish_reason")
+            observation["finish_reason"] = reason if reason in REASONS else None
+        if number(item.get("inference_seconds"), False) is not None:
+            observation["inference_seconds"] = item["inference_seconds"]
+        for field in ("think_verified", "other_estimated"):
+            if number(item.get(field)) is not None:
+                observation[field] = item[field]
+        if item.get("split_reason") in (
+            "redacted",
+            "token_mismatch",
+            "missing_channel",
+            "model_mismatch",
+            "no_tokenizer",
+            "tokenizer_error",
+        ):
+            observation["split_reason"] = item["split_reason"]
         if rounds.setdefault(key, observation) != observation:
             valid_entries = False
     rows = list(rounds.values())
@@ -268,7 +286,7 @@ def project(task, summary, body, history=()):
     if "cases" not in body or not task.get("samples"):
         return {}
     dataset = task["dataset"]
-    agent = body.get("subcommand") == "harbor_agent"
+    agent = body.get("subcommand") in ("harbor_agent", "pier_agent")
     required = task.get("attempts", 1) if agent else 1
     selected = defaultdict(dict)
     consumed = defaultdict(dict)
@@ -389,6 +407,14 @@ def project(task, summary, body, history=()):
         if len(scores) != n:
             observed.update(value=None, missing_reason="incomplete_selection")
         metrics["best_of_n_accuracy"] = observed
+    for key, reason in (
+        ("mean_inference_seconds", "no_request_timing"),
+        ("mean_judging_seconds", "no_judging_timing"),
+        ("mean_case_truncation_rate", "missing_finish_reason"),
+        ("truncated_case_rate", "missing_finish_reason"),
+    ):
+        if not metrics[key]["observed"]:
+            metrics[key]["missing_reason"] = reason
     result = {"version": 2, "agent": agent, "metrics": metrics}
     for scope in ("selected", "cumulative"):
         attempts = [t for r in rows for t in r[scope]["attempts"]]
@@ -417,6 +443,15 @@ def project(task, summary, body, history=()):
                     "Token",
                     "estimated",
                 )
+            for field, label, source in (
+                ("think_verified", "think_verified", "native"),
+                ("other_estimated", "other_estimated", "estimated"),
+            ):
+                if any(field in it for it in rounds):
+                    name, qualifier = label.split("_")
+                    tokens[f"mean_{name}_tokens_per_iteration_{qualifier}"] = observe(
+                        [it.get(field) for it in rounds], len(rounds), "Token", source
+                    )
             first = []
             for row in rows:
                 group = row[scope]["attempts"]

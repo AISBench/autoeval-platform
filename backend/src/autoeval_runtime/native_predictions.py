@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 
@@ -153,3 +154,137 @@ def prediction_stages(output, contract, found):
     if judged:
         result["judging"] = {"events": judged}
     return result
+
+
+TAG = re.compile(r"<(/?)(think|thinking)>", re.IGNORECASE)
+
+
+def split_usage(text, offsets):
+    """Offsets are from one full-response encoding without added special tokens."""
+    if not text or not offsets:
+        return None
+    spans = []
+    opened = None
+    last = 0
+    for tag in TAG.finditer(text):
+        if tag[1]:
+            if opened != tag[2].lower():
+                return None
+            spans.append((last, tag.start(), "think"))
+            opened = None
+        else:
+            if opened:
+                return None
+            spans.append((last, tag.start(), "content"))
+            opened = tag[2].lower()
+        spans.append((tag.start(), tag.end(), "other"))
+        last = tag.end()
+    if opened or not spans:
+        return None
+    spans.append((last, len(text), "content"))
+    counts = {"think_tokens": 0, "content_tokens": 0, "other_tokens": 0}
+    pos = index = 0
+    for pair in offsets:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            return None
+        start, end = pair
+        if (
+            type(start) != int
+            or type(end) != int
+            or start != pos
+            or end <= start
+            or end > len(text)
+        ):
+            return None
+        while spans[index][1] <= start:
+            index += 1
+        if end > spans[index][1]:
+            return None
+        counts[spans[index][2] + "_tokens"] += 1
+        pos = end
+    return counts if pos == len(text) else None
+
+
+def prediction_process(item, binding, remote):
+    if __package__:
+        from .mini_events import REASONS
+        from .process_counts import number
+    else:
+        from mini_events import REASONS
+        from process_counts import number
+    proc = {}
+    for k in ("inference_seconds", "judging_seconds"):
+        if number(item.get(k), False) is not None:
+            proc[k] = item[k]
+    usage = item.get("usage") or {}
+    reasons = {
+        v
+        for source in (
+            item,
+            usage,
+            usage.get("completion_tokens_details") or {},
+            usage.get("output_tokens_details") or {},
+        )
+        if (v := number(source.get("reasoning_tokens"))) is not None
+    }
+    output = number(item.get("output_tokens"))
+    if len(reasons) == 1 and output is not None and max(reasons) <= output:
+        proc["reasoning_tokens"] = max(reasons)
+    if item.get("finish_reason") in REASONS and item.get("uuid"):
+        proc.update(
+            generations=[{"id": 1, "finish_reason": item["finish_reason"]}],
+            generations_complete=True,
+        )
+    if not binding or remote != binding[0] or item.get("model", remote) != remote or output is None:
+        return proc
+    text = item.get("prediction")
+    chunks = item.get("answer_fragments")
+    if isinstance(chunks, list) and all(isinstance(c, str) for c in chunks):
+        text = "".join(chunks)
+    if not isinstance(text, str) or "[REDACTED]" in text or item.get("tool_calls"):
+        return proc
+    if (
+        not text.lstrip().lower().startswith(("<think>", "<thinking>"))
+        and item.get("template") != "think-v1"
+    ):
+        return proc
+    try:
+        enc = binding[2].encode(text, add_special_tokens=False)
+        parts = split_usage(text, enc.offsets)
+    except Exception:  # noqa: BLE001 - optional tokenizer
+        return proc
+    if (
+        parts
+        and sum(parts.values()) == output
+        and (not reasons or reasons == {parts["think_tokens"]})
+    ):
+        proc.update(
+            parts,
+            tokenizer_version=binding[1],
+            rule_version="think-v1",
+            estimated_fields=["think", "content", "other"],
+        )
+    return proc
+
+
+def supplement_cases(result, files, contract, binding, remote):
+    """This dispatch contains one generation per frozen tool case."""
+    found = selected(files, contract)
+    cases = result.get("cases") or []
+    ids = [str(c["case_id"]) for c in cases]
+    if len(ids) != len(set(ids)):
+        return
+    for case, key in zip(cases, ids, strict=True):
+        if key not in found:
+            continue
+        item = found[key][0]
+        if any(
+            case.get(k) is not None and case[k] != item.get(k)
+            for k in ("input_tokens", "output_tokens")
+        ):
+            continue
+        if (case.get("status") == "success") != item["success"]:
+            continue
+        proc = prediction_process(item, binding, remote)
+        if proc:
+            case["process"] = {**proc, **(case.get("process") or {})}

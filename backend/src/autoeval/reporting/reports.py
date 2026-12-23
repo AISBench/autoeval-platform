@@ -217,23 +217,33 @@ async def catalog(
                 catalog_query = catalog_query.where(
                     task_type_expression(RunSnapshot.canonical_body) == task_type
                 )
-            options = (await session.execute(
-                catalog_query.with_only_columns(model_name, status).distinct()
-            )).all()
+            options = (
+                await session.execute(
+                    catalog_query.with_only_columns(model_name, status).distinct()
+                )
+            ).all()
             if model:
                 catalog_query = catalog_query.where(model_name == model)
             if analysis_status:
                 catalog_query = catalog_query.where(status == analysis_status)
             if query:
                 searchable = func.concat_ws(
-                    " ", cast(EvaluationReport.id, String), cast(EvaluationRun.id, String), model_name
+                    " ",
+                    cast(EvaluationReport.id, String),
+                    cast(EvaluationRun.id, String),
+                    model_name,
                 )
                 catalog_query = catalog_query.where(searchable.icontains(query, autoescape=True))
             total = await session.scalar(catalog_query.with_only_columns(func.count()))
-            selected = (await session.execute(
-                catalog_query.order_by(EvaluationReport.created_at.desc(), EvaluationReport.id.desc())
-                .offset(offset).limit(limit)
-            )).all()
+            selected = (
+                await session.execute(
+                    catalog_query.order_by(
+                        EvaluationReport.created_at.desc(), EvaluationReport.id.desc()
+                    )
+                    .offset(offset)
+                    .limit(limit)
+                )
+            ).all()
             baselines = (await session.scalars(select(BenchmarkBaseline))).all()
 
         if evidence_check == "deferred":
@@ -403,9 +413,13 @@ async def performance_csv(report_id: uuid.UUID, path: str, request: Request):
                 yield chunk
 
     name = quote(PurePosixPath(path).name, safe="")
-    return StreamingResponse(chunks(), media_type="text/csv", headers={
-        "Content-Disposition": "attachment; filename*=UTF-8''" + name,
-    })
+    return StreamingResponse(
+        chunks(),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": "attachment; filename*=UTF-8''" + name,
+        },
+    )
 
 
 @router.post("/{report_id}/review", response_model=Envelope[dict])
@@ -582,7 +596,14 @@ def attach_datasets(data, body, baselines, *, summary_only=False):
     ]
 
 
+class RoundCoverage(BaseModel):
+    observed: int
+    expected: int
+    missing: dict[str, int]
+
+
 class ProcessCase(BaseModel, extra="allow"):
+    round_coverage: RoundCoverage | None = Field(default=None, exclude_if=lambda v: v is None)
     score: float | None = None
     sample_id: str
     failed: bool | None
@@ -671,8 +692,27 @@ def case_page(records, scope, dimension, order, lower, upper):
             continue
         if upper is not None and (value is None or value >= upper):
             continue
+        rounds = [s for t in usage.get("attempts", []) for s in t.get("rounds", [])]
+        missing = Counter(
+            s.get("split_reason", "missing_channel")
+            for s in rounds
+            if any(
+                s.get(k) is None for k in ("content_estimated", "think_verified", "other_estimated")
+            )
+        )
         rows.append(
             {
+                **(
+                    {
+                        "round_coverage": {
+                            "observed": len(rounds) - sum(missing.values()),
+                            "expected": len(rounds),
+                            "missing": missing,
+                        }
+                    }
+                    if rounds
+                    else {}
+                ),
                 **{k: v for k, v in record.items() if k not in ("selected", "cumulative")},
                 "usage": usage,
                 "value": value,

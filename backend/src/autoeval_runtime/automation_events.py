@@ -128,7 +128,12 @@ def parse_events(payload, completion, binding):
             }
             estimate = _estimate(binding, model, msg, reasoning, output)
             if estimate is not None:
-                row.update(content_tokens=estimate, content_source="estimated")
+                row.update(
+                    content_tokens=estimate,
+                    content_source="estimated",
+                    think_verified=reasoning,
+                    other_estimated=output - reasoning - estimate,
+                )
             rounds.append(row)
             reason = msg.get("finish_reason")
             flag = msg.get("is_truncated")
@@ -147,6 +152,9 @@ def parse_events(payload, completion, binding):
                 "max_output_tokens",
             ):
                 reason = None
+            row["finish_reason"] = reason
+            if times[-1] is not None:
+                row["inference_seconds"] = times[-1]
             generations.append(
                 {"id": sequence, "finish_reason": reason if isinstance(reason, str) else None}
             )

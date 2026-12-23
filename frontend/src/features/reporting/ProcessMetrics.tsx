@@ -13,12 +13,14 @@ type Bin = { lower: number; upper: number | null; count: number };
 type Metric = components["schemas"]["ProcessMetric"];
 type Distribution = Metric & { bins: Bin[]; p50?: number; p90?: number; p95?: number };
 type Metrics = Record<string, Metric>;
-export type ProcessData = { tokenizer_status?: components["schemas"]["ProcessMetrics"]["tokenizer_status"]; agent: boolean; metrics: Metrics } & Record<Scope, {
+export type ProcessData = { observation_rule?: string; tokenizer_status?: components["schemas"]["ProcessMetrics"]["tokenizer_status"]; agent: boolean; metrics: Metrics } & Record<Scope, {
   metrics: Metrics; case_token_distribution: Record<string, Distribution>;
 }>;
 type Counts = Partial<Record<"input" | "output" | "total" | "reasoning" | "think" | "content" | "other", number | null>>;
+type Round = Counts & {content_estimated?: number; think_verified?: number; other_estimated?: number;
+  split_reason?: string; finish_reason?: string; inference_seconds?: number};
 type Attempt = { attempt: number; status: string; usage: Counts; timeout: boolean | null; timeout_stage?: string;
-  inference: number | null; judging: number | null; rounds: (Counts & {content_estimated?: number})[]; source: string;
+  inference: number | null; judging: number | null; rounds: Round[]; source: string;
   sources?: Record<string,string>; generated?: number | null; truncated?: number;
   rule_version?: string; tokenizer_version?: string; events_sha256?: string };
 type Row = Pick<components["schemas"]["ProcessCase"], "score"> & { sample_id: string; failed: boolean | null; timeout: boolean | null; value: number | null;
@@ -38,6 +40,7 @@ const labels: Record<string, string> = {
   mean_think_tokens_per_attempt: "每次尝试思考", mean_think_tokens_per_attempt_estimated: "每次尝试思考（估算）",
   mean_reasoning_tokens_per_case: "每例推理", mean_first_prompt_tokens_per_case: "首轮输入",
   mean_output_tokens_per_iteration: "每轮输出", mean_reasoning_tokens_per_iteration: "每轮推理",
+  mean_think_tokens_per_iteration_verified: "每轮思考（核验）", mean_other_tokens_per_iteration_estimated: "每轮其他（估算）",
   mean_content_tokens_per_iteration: "每轮正文", mean_content_tokens_per_iteration_estimated: "每轮正文（估算）",
   mean_judging_seconds: "平均判分耗时",
   mean_inference_seconds: "平均推理耗时", mean_iterations_per_case: "每例平均轮次",
@@ -59,7 +62,11 @@ function Cards({ keys, metrics, pending }: {keys: string[]; metrics?: Metrics; p
       <strong>{m?.value == null ? pending || (m?.missing_reason === "unverified" ? "未核验" : m?.missing_reason === "incomplete_selection" ? "选优证据不全" : "未采集")
         : m.unit === "s" ? seconds(m.value) : fmt(m.value, key === "mean_score" ? 4 : 2) + unit}</strong>
       {m && <small>{m.unit === "%" && m.numerator != null && key !== "mean_case_truncation_rate" && <>命中 {m.numerator}/{m.denominator} · </>}
-        覆盖 {m.observed}/{m.expected}</small>}</div>;
+        覆盖 {m.observed}/{m.expected}{key.includes("per_iteration") && " 轮"}
+        {m.missing_reason && explanations[m.missing_reason] && <> · {explanations[m.missing_reason]}</>}
+        {m.value == null && key === "mean_content_tokens_per_iteration" && " · 缺少原生正文计数"}
+        {m.value == null && key === "mean_think_tokens_per_attempt" && " · 缺少完整思考计数"}
+        {m.source === "estimated" && m.observed > 0 && " · 分词器估算"}</small>}</div>;
   })}</div>;
 }
 
@@ -152,6 +159,53 @@ function Composition({ values }: {values: Record<string, Distribution>}) {
   </section>;
 }
 
+const explanations: Record<string,string> = {
+  redacted: "脱敏影响分词", token_mismatch: "分词结果与原生计数不一致",
+  missing_channel: "缺少可核验的回复边界", model_mismatch: "模型与分词器不匹配",
+  no_tokenizer: "未绑定分词器", tokenizer_error: "分词器不可用",
+  no_request_timing: "缺少模型请求计时", no_judging_timing: "缺少判分计时",
+  missing_finish_reason: "缺少完整的生成结束原因",
+};
+
+function Rounds({ rounds }: {rounds: Round[]}) {
+  const [filter, setFilter] = useState("all");
+  if (!rounds.length) return null;
+  const rows = rounds.map((r,i) => {
+    const think = r.think_verified ?? r.think;
+    const content = r.content_estimated ?? r.content;
+    const other = r.other_estimated ?? r.other;
+    const complete = think != null && content != null && other != null;
+    const truncated = ["length","max_tokens","max_output_tokens"].includes(r.finish_reason ?? "");
+    const missing = !complete || !r.finish_reason || [r.input,r.output,r.reasoning,r.inference_seconds].some(v => v == null);
+    return { r, index:i+1, complete, truncated, missing, think, content, other };
+  });
+  const count = rows.filter(row => row.complete).length;
+  const matches = rows.filter(row => filter === "truncated" ? row.truncated : filter === "split" ? !row.complete : filter === "missing" ? row.missing : true);
+  return <section className="process-rounds">
+    <div className="process-tools">
+      <h3>逐轮诊断</h3>
+      <span>拆分覆盖 {count}/{rows.length} 轮 · {fmt(count * 100 / rows.length)}%</span>
+      <select aria-label="筛选轮次" value={filter} onChange={e => setFilter(e.target.value)}>
+        <option value="all">全部轮次</option><option value="truncated">截断轮次</option>
+        <option value="split">拆分失败</option><option value="missing">缺失观测</option>
+      </select>
+    </div>
+    <p className="muted">推理为原生计数。经核验的思考与推理重合时只计一次。{count < rows.length && "拆分不完整，整例分项留空。"}</p>
+    {!matches.length ? <p>没有符合条件的轮次</p> : <div className="process-round-scroll">
+      <table aria-label="逐轮用量与结束原因">
+        <thead><tr>{["轮次","输入","输出","推理","思考","正文","其他","结束原因","推理耗时","拆分来源或缺失原因"].map(s => <th key={s}>{s}</th>)}</tr></thead>
+        <tbody>{matches.map(({r,index,complete,truncated,think,content,other}) => <tr key={index}>
+          <td>{index}</td>{[r.input,r.output,r.reasoning,think,content,other].map((v,j) => <td key={j}>{fmt(v)}</td>)}
+          <td>{truncated && "截断 · "}{r.finish_reason ?? "—"}</td>
+          <td>{r.inference_seconds == null ? "—" : seconds(r.inference_seconds)}</td>
+          <td>{complete ? r.content_estimated != null ? "正文与其他为估算" : "原生采集"
+            : explanations[r.split_reason ?? ""] ?? "缺少可核验的分项"}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>}
+  </section>;
+}
+
 function CaseDetails({ row, report, selected, scope, close }: {
   row: Row; report: Report; selected: DatasetChartResult; scope: Scope; close: () => void;
 }) {
@@ -197,9 +251,9 @@ function CaseDetails({ row, report, selected, scope, close }: {
           dims[k] + " " + fmt(t.usage[k]) + (t.usage[k] != null && (t.sources?.[k] ?? t.source) === "estimated" ? "（估算）" : "")
         ).join(" · ")}</p>}
         {t.generated != null && <p>生成 {t.generated} 次 · 截断 {fmt(t.truncated)} 次</p>}
-        {t.rule_version && <p>拆分规则 {t.rule_version} · 分词器 <code>{t.tokenizer_version}</code></p>}
+        {t.rule_version && <p>拆分规则 {t.rule_version}{t.tokenizer_version && <> · 分词器 <code>{t.tokenizer_version}</code></>}</p>}
         {t.events_sha256 && <p>事件 SHA-256 <code>{t.events_sha256}</code></p>}
-        {t.rounds.map((r,i) => <p key={i}>第 {i+1} 轮 · 输入 {fmt(r.input)} · 输出 {fmt(r.output)} · 推理 {fmt(r.reasoning)} · 正文 {fmt(r.content ?? r.content_estimated)}{r.content_estimated != null && "（估算）"}</p>)}
+        <Rounds rounds={t.rounds} />
       </div>)}
     </section>
   </ManagementDrawer>;
@@ -295,6 +349,7 @@ export function ProcessPanel({ report, selected, select, showSamples }: { showSa
   const data = selected.process_metrics;
   const version = report.versions?.find(v => v.id === report.id)?.version;
   if (!data) return <p>该版本没有过程指标</p>;
+  const estimate = data[scope].metrics.mean_content_tokens_per_iteration_estimated;
   const query = new URLSearchParams({ dataset_key: selected.dataset_key, repeat_index: String(selected.repeat_index ?? 1), scope });
   const endpoint = "/reports/" + report.id + "/process-metrics/cases?" + query;
   return <div className="stack">
@@ -312,8 +367,14 @@ export function ProcessPanel({ report, selected, select, showSamples }: { showSa
       })[data.tokenizer_status]}
       <small style={{display: "block", overflowWrap: "anywhere"}}>SHA-256 {report.process_tokenizer.sha256}</small>
     </div>}
+    {data.agent && estimate && estimate.observed < estimate.expected && <div className="notice">
+      正文估算覆盖 {estimate.observed}/{estimate.expected} 轮。整例拆分不完整时分项留空，原生推理单独保留。可在 Case 详情查看缺失原因。
+    </div>}
     <DistributionPanel showSamples={showSamples} key={endpoint} scope={scope} agent={data.agent} report={report} selected={selected} endpoint={endpoint} values={data[scope].case_token_distribution} />
-    <h3>执行质量与评分</h3><Cards keys={Object.keys(data.metrics).filter(k => !overview.includes(k) && !k.includes("seconds") && !k.includes("iterations"))} metrics={data.metrics} />
+    <div className="process-quality-heading"><h3>执行质量与评分</h3>
+      {!data.metrics.best_of_n_accuracy && <span>未启用 Best-of-N · 不适用</span>}
+      {data.observation_rule && <span>历史补充规则 {data.observation_rule}</span>}
+    </div><Cards keys={Object.keys(data.metrics).filter(k => !overview.includes(k) && !k.includes("seconds") && !k.includes("iterations"))} metrics={data.metrics} />
     <div className="process-usage-heading"><h3>尝试与轮次用量</h3><span>单位为 Token</span></div>
     <Cards keys={Object.keys(labels).filter(k => k in data[scope].metrics && !overview.includes(k))} metrics={data[scope].metrics} />
     <h3>推理与判分时延</h3><Cards keys={["mean_inference_seconds","mean_judging_seconds"]} metrics={data.metrics} />
