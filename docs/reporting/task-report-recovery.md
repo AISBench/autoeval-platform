@@ -4,7 +4,7 @@
 
 一次任务保留追加式报告版本，只有一份当前报告；`evaluation_report.version` 是报告版本，`execution_round` 是成绩所属的真实执行轮次。task-report.v2 内的 datasets 分别保存各数据集冻结参数、成绩、标准基线来源和证据引用；顶层 accuracy 仅在单数据集时按各 repeat 的预期样本数加权汇总，多数据集仍为 null。原 gpqa-report.v1、planned-report.v1 继续可读。
 
-已观测到的失败 Case 在预期样本完整（`missing_cases = 0`）且为单次尝试汇总时按 0 分计入准确性，使用“成功 Case 得分总和 / 预期样本数”计算，并标记 `metric_conversion = failed_as_zero_case_accuracy` 与 `failed_samples_scored_zero = true`；`validity` 仍为 partial，失败 / 成功 / 预期样本数与 `upstream_total_score` 保留。缺测样本不补零，多 trial、attempt-group 与 DeepSWE `apply_failed` 保持原口径。可核验的 AISBench 原生汇总优先使用 `verified_native_summary`。报告完整性校验按同一口径重放并核对顶层加权总分。
+已观测到的失败 Case 在预期样本完整（`missing_cases = 0`）且所有工具均为单次尝试（每个冻结样本恰好一条 `attempt = 1`）时按 0 分计入准确性，包括全部样本失败的 `validity = failed` 场景；使用“成功 Case 得分总和 / 预期样本数”计算，并标记 `metric_conversion = failed_as_zero_case_accuracy` 与 `failed_samples_scored_zero = true`。`validity` 保留 partial / failed，失败 / 成功 / 预期样本数与 `upstream_total_score` 保留。缺测样本不补零，多 trial、同一样本多次尝试、attempt-group 与 DeepSWE `apply_failed` 保持原口径。可核验的 AISBench 原生汇总优先使用 `verified_native_summary`。报告完整性校验只信任带归档且重放成功的分组，按同一口径重放并核对顶层加权总分，同时兼容旧报告顶层空分；无修订重投沿用旧报告口径并返回原报告。
 
 原始状态事件、Case 尝试、UnifiedCollection 不改写。明确执行恢复完成操作时，追加 results_recovered 事件保存旧状态和旧数据集摘要，再更新当前状态与监控投影。result_archive_revision 追加保存恢复结果，记录父归档 UUID / SHA-256、原快照哈希、恢复原因、操作者、方法版本以及每份评分源文件的 SHA-256。修订表示对同一次执行的证据恢复，不新增测评尝试。
 

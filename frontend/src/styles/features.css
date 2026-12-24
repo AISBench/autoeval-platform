@@ -2001,6 +2001,7 @@ textarea { font: inherit; }
   display: grid; grid-template-columns: minmax(130px, 1.4fr) repeat(4, minmax(0, 1fr));
   padding: 16px 0; border-block: 1px solid var(--border); margin-bottom: 8px;
 }
+.report-score-strip.report-weighted-total { grid-template-columns: minmax(150px, 1.2fr) minmax(0, 2fr) minmax(0, 1fr); }
 .report-score-strip > div { min-width: 0; padding: 0 16px; }
 .report-score-strip > div + div { border-left: 1px solid var(--border); }
 .report-score-strip > div > span { display: block; font-size: 13px; color: var(--muted); }

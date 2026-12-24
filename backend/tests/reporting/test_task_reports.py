@@ -179,14 +179,36 @@ def test_observed_failed_cases_count_as_zero_only_for_complete_manifest():
     assert multi_trial_summary["accuracy"] is None
     assert multi_trial_summary["metric_conversion"] == "not_verified"
 
+    all_failed = copy.deepcopy(body)
+    for case in all_failed["cases"]:
+        case.update(status="failed", score=None)
+    all_failed["total_score"] = 0
+    all_failed_summary = tr.scored_summary(canonical_manifest(all_failed), task)
+    assert all_failed_summary["validity"] == "failed"
+    assert all_failed_summary["accuracy"] == 0
+    assert all_failed_summary["scoring_status"] == "succeeded"
+    assert all_failed_summary["metric_conversion"] == "failed_as_zero_case_accuracy"
+    assert all_failed_summary["failed_samples"] == 4
+    assert all_failed_summary["missing_samples"] == 0
+
     llm = copy.deepcopy(body)
     llm["subcommand"] = "llm_accuracy"
     llm["tool"] = "ais_bench"
+    llm["cases"] = [
+        {"case_id": "a", "attempt": 1, "status": "success", "score": 1},
+        {"case_id": "a", "attempt": 2, "status": "failed", "score": None},
+        {"case_id": "b", "attempt": 1, "status": "success", "score": 1},
+        {"case_id": "c", "attempt": 1, "status": "success", "score": 0},
+        {"case_id": "d", "attempt": 1, "status": "success", "score": 1},
+    ]
+    llm["case_count"] = 5
     llm_summary = tr.scored_summary(
         canonical_manifest(llm),
         {**task, "compilation": {"config": {"subcommand": "llm_accuracy"}}},
     )
     assert llm_summary["accuracy"] is None
+    assert llm_summary["metric_conversion"] == "not_verified"
+    assert llm_summary["attempt_count"] == 5 and llm_summary["failed_cases"] == 1
 
 
 async def test_multi_repeat_report_outputs_weighted_total_and_verifies(monkeypatch):
@@ -194,7 +216,7 @@ async def test_multi_repeat_report_outputs_weighted_total_and_verifies(monkeypat
     first_task.update(
         task_id="job-1",
         repeat_index=1,
-        repeat_count=2,
+        repeat_count=3,
         samples=[{"sample_id": name} for name in ("a", "b")],
     )
     second_task = {
@@ -204,6 +226,7 @@ async def test_multi_repeat_report_outputs_weighted_total_and_verifies(monkeypat
         "samples": first_task["samples"]
         + [{"sample_id": "c"}, {"sample_id": "d"}],
     }
+    third_task = {**second_task, "task_id": "job-3", "repeat_index": 3}
     first_body = {
         "schema_version": 1,
         "tool": "ais_bench",
@@ -224,18 +247,26 @@ async def test_multi_repeat_report_outputs_weighted_total_and_verifies(monkeypat
             {"case_id": "d", "attempt": 1, "status": "failed", "score": None},
         ],
     }
+    third_body = {
+        **second_body,
+        "cases": [
+            {"case_id": name, "attempt": 1, "status": "failed", "score": None}
+            for name in ("a", "b", "c", "d")
+        ],
+    }
     run = SimpleNamespace(id=uuid.uuid4(), state="completed")
     frozen = {
         "remote_model": "model",
         "execution_origin": "real",
-        "inputs": {"tasks": [first_task, second_task]},
+        "inputs": {"tasks": [first_task, second_task, third_task]},
     }
     snap = SimpleNamespace(canonical_body=frozen, sha256=tr.checksum(frozen))
+    payloads = {"first": first_body, "second": second_body, "third": third_body}
     rows = [
         SimpleNamespace(id=uuid.uuid4(), object_key=key, sha256=tr.checksum(value), provenance=None)
-        for key, value in (("first", first_body), ("second", second_body))
+        for key, value in payloads.items()
     ]
-    objects = {"first": first_body, "second": second_body}
+    objects = dict(payloads)
     added = []
     monkeypatch.setattr(tr, "read_manifest", lambda settings, row: objects[row.object_key])
     monkeypatch.setattr(
@@ -250,27 +281,143 @@ async def test_multi_repeat_report_outputs_weighted_total_and_verifies(monkeypat
     )
     report = await tr.publish_task_report(session, None, run.id)
     body = objects[report.object_key]
-    assert [d["summary"]["accuracy"] for d in body["datasets"]] == [100, 50]
+    assert [d["summary"]["accuracy"] for d in body["datasets"]] == [100, 50, 0]
+    assert [d["validity"] for d in body["datasets"]] == ["complete", "partial", "failed"]
     assert body["validity"] == "partial"
-    assert body["summary"]["accuracy"] == pytest.approx((100 * 2 + 50 * 4) / 6)
+    assert body["summary"]["accuracy"] == pytest.approx(40)
     assert body["summary"]["scoring_status"] == "partial"
     assert body["summary"]["metric_scope"] == "selected_manifest"
     assert body["summary"]["failed_samples_scored_zero"] is True
-    assert body["summary"]["expected_samples"] == 6
-    assert body["summary"]["failed_samples"] == 2
+    assert body["summary"]["expected_samples"] == 10
+    assert body["summary"]["failed_samples"] == 6
     assert body["summary"]["successful_samples"] == 4
     assert body["datasets"][1]["summary"]["metric_conversion"] == "failed_as_zero_case_accuracy"
+    assert body["datasets"][2]["summary"]["metric_conversion"] == "failed_as_zero_case_accuracy"
 
     monkeypatch.setattr("autoeval.reporting.report_integrity.read_manifest", tr.read_manifest)
     assert await report_evidence_status(None, report, run, snap) == "verified"
 
-    report.summary["accuracy"] = 99
-    body["summary"]["accuracy"] = 99
+    original_body = copy.deepcopy(body)
+    original_summary = copy.deepcopy(report.summary)
+
+    def reset():
+        objects[report.object_key].clear()
+        objects[report.object_key].update(copy.deepcopy(original_body))
+        report.summary.clear()
+        report.summary.update(copy.deepcopy(original_summary))
+
+    body = objects[report.object_key]
+    report.summary["accuracy"] = body["summary"]["accuracy"] = 99
     assert await report_evidence_status(None, report, run, snap) == "invalid"
-    report.summary["accuracy"] = body["summary"]["accuracy"] = (100 * 2 + 50 * 4) / 6
+    reset()
+
+    body = objects[report.object_key]
     body["summary"].pop("failed_samples_scored_zero")
     report.summary.pop("failed_samples_scored_zero")
     assert await report_evidence_status(None, report, run, snap) == "invalid"
+    reset()
+
+    body = objects[report.object_key]
+    body["summary"]["accuracy"] = None
+    report.summary["accuracy"] = None
+    assert await report_evidence_status(None, report, run, snap) == "invalid"
+    reset()
+
+    body = objects[report.object_key]
+    body["datasets"][1].pop("archive")
+    body["datasets"][1]["summary"]["accuracy"] = 25
+    body["summary"]["dataset_results"][1]["summary"] = body["datasets"][1]["summary"]
+    body["summary"]["accuracy"] = 30
+    report.summary["dataset_results"][1]["summary"] = body["datasets"][1]["summary"]
+    report.summary["accuracy"] = 30
+    assert await report_evidence_status(None, report, run, snap) == "invalid"
+
+
+async def test_legacy_report_republish_is_idempotent(monkeypatch):
+    raw_body, task = partial_agent()
+    for index, case in enumerate(raw_body["cases"]):
+        case.update(status="success", score=1 if index % 2 == 0 else 0)
+    raw_body["total_score"] = 0.5
+    frozen = {"remote_model": "model", "execution_origin": "real", "inputs": {"tasks": [task]}}
+    snap = SimpleNamespace(canonical_body=frozen, sha256=tr.checksum(frozen))
+    section_summary = tr.scored_summary(
+        canonical_manifest(raw_body), task, allow_failed_as_zero=False
+    )
+    archive = {
+        "id": str(uuid.uuid4()),
+        "object_key": "raw",
+        "sha256": tr.checksum(raw_body),
+        "kind": "original",
+    }
+    section = {
+        "dataset_key": task["dataset"],
+        "summary": section_summary,
+        "validity": "complete",
+        "context": tr.dataset_context(frozen, task),
+        "archive": archive,
+        "provenance": None,
+    }
+    old_summary = {
+        "accuracy": None,
+        "dataset_count": 1,
+        "scoring_status": "succeeded",
+        "dataset_results": [{"dataset_key": task["dataset"], "summary": section_summary}],
+        **{
+            key: section_summary[key]
+            for key in (
+                "expected_samples",
+                "executed_attempts",
+                "successful_samples",
+                "failed_samples",
+                "missing_samples",
+            )
+        },
+    }
+    run = SimpleNamespace(id=uuid.uuid4(), state="completed")
+    old_body = {
+        "schema_version": "task-report.v2",
+        "run_id": str(run.id),
+        "snapshot_sha256": snap.sha256,
+        "execution_origin": "real",
+        "validity": "complete",
+        "summary": old_summary,
+        "datasets": [section],
+        "historical_task_state": "completed",
+    }
+    row = SimpleNamespace(
+        id=uuid.UUID(archive["id"]), object_key="raw", sha256=archive["sha256"], provenance=None
+    )
+    old = SimpleNamespace(
+        id=uuid.uuid4(),
+        version=1,
+        execution_round=1,
+        is_current=True,
+        validity="complete",
+        snapshot_sha256=snap.sha256,
+        summary=old_summary,
+        object_key="old",
+        sha256=tr.checksum(old_body),
+        execution_origin="real",
+        execution_outcome=None,
+    )
+    objects = {"raw": raw_body, "old": old_body}
+    writes, added = [], []
+    monkeypatch.setattr(tr, "read_manifest", lambda settings, item: objects[item.object_key])
+    monkeypatch.setattr(
+        tr,
+        "write_manifest",
+        lambda settings, key, data: writes.append(key) or objects.__setitem__(key, json.loads(data)),
+    )
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=run),
+        scalar=AsyncMock(side_effect=[snap, old, row]),
+        add=added.append,
+        flush=AsyncMock(),
+    )
+    assert await tr.publish_task_report(session, None, run.id) is old
+    assert not writes and not added
+    monkeypatch.setattr("autoeval.reporting.report_integrity.read_manifest", tr.read_manifest)
+    assert await report_evidence_status(None, old, run, snap) == "verified"
 
 
 def test_follow_up_requires_all_frozen_attempts():

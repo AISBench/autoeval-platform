@@ -189,3 +189,63 @@ def test_independent_scores_and_report_drilldown(browser_page):
     page.get_by_role("button", name="返回数据集结果").click()
     page.get_by_role("tab", name="Badcase 分析").click()
     page.wait_for_function("window.comparisonUrl?.includes('report_id=chart-fixture')")
+
+
+def test_multi_repeat_weighted_total_matches_catalog_and_detail(browser_page):
+    page, url, artifacts = browser_page
+    page.add_init_script(
+        Path(__file__).with_name("charts.js").read_text(encoding="utf-8")
+        + """
+        const report = window.chartReport;
+        const base = report.baseline_comparison;
+        const summary = report.summary;
+        report.task_type = "accuracy";
+        report.dataset_key = "AutomationBench";
+        report.validity = "partial";
+        report.review_status = "pending";
+        report.created_by_name = "Fixture";
+        report.updated_at = report.created_at;
+        report.dataset_results = [
+          { dataset_key: "AutomationBench", repeat_index: 1, repeat_count: 2,
+            actual_duration_sec: 10, validity: "complete", evidence_status: "verified",
+            baseline_comparison: base,
+            summary: { ...summary, accuracy: 100, expected_samples: 2,
+              successful_samples: 2, failed_samples: 0, missing_samples: 0,
+              metric_conversion: "verified_case_accuracy", scoring_status: "succeeded" } },
+          { dataset_key: "AutomationBench", repeat_index: 2, repeat_count: 2,
+            actual_duration_sec: 20, validity: "partial", evidence_status: "verified",
+            baseline_comparison: base,
+            summary: { ...summary, accuracy: 50, expected_samples: 4,
+              successful_samples: 4, failed_samples: 2, missing_samples: 0,
+              failed_samples_scored_zero: true,
+              metric_conversion: "failed_as_zero_case_accuracy", scoring_status: "succeeded" } }
+        ];
+        report.summary = { ...summary, accuracy: (100 * 2 + 50 * 4) / 6,
+          expected_samples: 6, successful_samples: 6, failed_samples: 2, missing_samples: 0,
+          metric_scope: "selected_manifest", failed_samples_scored_zero: true };
+        const chartFetch = window.fetch;
+        window.fetch = async (requestUrl, ...args) => {
+          if (String(requestUrl).includes("/reports?")) {
+            return new Response(JSON.stringify({
+              data: [report], total: 1, next_offset: null,
+              filters: { models: [], analysis_statuses: [] }
+            }), { headers: { "Content-Type": "application/json" } });
+          }
+          return chartFetch(requestUrl, ...args);
+        };
+        """
+    )
+    page.goto(url + "/#reports")
+    row = page.locator(".reports-table tbody tr").filter(has_text="测试模型")
+    expect(row).to_contain_text("66.67%")
+    expect(row).to_contain_text("失败样本按 0 分计入")
+    page.get_by_role("button", name="查看报告").click()
+    expect(page).to_have_url(url + "/#report/chart-fixture")
+    total = page.get_by_test_id("report-weighted-total")
+    expect(total).to_contain_text("任务加权总分")
+    expect(total).to_contain_text("66.67%")
+    expect(total).to_contain_text("失败样本按 0 分计入")
+    table = page.locator(".report-score-table")
+    expect(table).to_contain_text("100.00%")
+    expect(table).to_contain_text("50.00%")
+    page.screenshot(path=artifacts / "weighted-total.png", full_page=True)

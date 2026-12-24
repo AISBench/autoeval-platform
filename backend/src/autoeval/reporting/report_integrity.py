@@ -145,11 +145,22 @@ def verify_report_body_sync(
                         return "invalid", None
                 elif d["validity"] == "complete":
                     return "invalid", None
-            summary_accuracy = body["summary"].get("accuracy")
-            if (
-                summary_accuracy is not None
-                and summary_accuracy != aggregate_accuracy(datasets)
-            ) or bool(body["summary"].get("failed_samples_scored_zero")) != (
+            summary = body["summary"]
+            summary_accuracy = summary.get("accuracy")
+            expected_accuracy = aggregate_accuracy(datasets)
+            new_scoring_format = (
+                "metric_scope" in summary
+                or "failed_samples_scored_zero" in summary
+                or any_failed_samples_scored_zero(datasets)
+            )
+            if expected_accuracy is None:
+                if summary_accuracy is not None:
+                    return "invalid", None
+            elif summary_accuracy != expected_accuracy and not (
+                summary_accuracy is None and not new_scoring_format
+            ):
+                return "invalid", None
+            if bool(summary.get("failed_samples_scored_zero")) != (
                 any_failed_samples_scored_zero(datasets)
             ):
                 return "invalid", None

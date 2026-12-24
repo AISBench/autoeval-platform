@@ -102,7 +102,8 @@ def aggregate_accuracy(datasets):
         accuracy = summary.get("accuracy")
         expected = summary.get("expected_samples")
         if (
-            type(accuracy) not in (int, float)
+            not dataset.get("archive")
+            or type(accuracy) not in (int, float)
             or not math.isfinite(accuracy)
             or type(expected) is not int
             or expected <= 0
@@ -282,13 +283,16 @@ def scored_summary(
         and not verified
         and native_accuracy is None
         and not require_attempt_group
+        and required == 1
         and not multi_trial
-        and summary["validity"] == "partial"
+        and summary["validity"] in {"partial", "failed"}
         and summary["failed_cases"] > 0
         and summary["missing_cases"] == 0
         and not summary.get("verifier_apply_failed_attempts")
         and summary["expected_cases"] > 0
         and len(latest) == summary["expected_cases"]
+        and summary["attempt_count"] == summary["expected_cases"]
+        and all(case["attempt_no"] == 1 for case in latest.values())
     ):
         binary = not harbor
         total_score = 0.0
@@ -512,6 +516,8 @@ async def publish_task_report(
     )
     previous = await asyncio.to_thread(read_manifest, settings, old) if old else None
     prior_sections = {section_key(d): d for d in (previous or {}).get("datasets", [])}
+    replay_prior = old is not None and not revisions
+    prior_summary = (previous or {}).get("summary") or {}
     if expected_report_sha256 and not old:
         raise ValueError("No current report matches the expected SHA-256")
     if old and revisions:
@@ -564,6 +570,11 @@ async def publish_task_report(
                 legacy_deepswe_scores=(
                     prior is not None and "verifier_apply_failed_attempts" not in prior
                 ),
+                allow_failed_as_zero=not replay_prior
+                or (
+                    prior is not None
+                    and prior.get("metric_conversion") == "failed_as_zero_case_accuracy"
+                ),
             )
             ref = {
                 "id": str(row.id),
@@ -584,7 +595,8 @@ async def publish_task_report(
         )
     await attach_measurement_times(session, run_id, datasets)
     complete = all(d["validity"] == "complete" for d in datasets)
-    accuracy = aggregate_accuracy(datasets)
+    legacy_top = replay_prior and prior_summary.get("accuracy") is None
+    accuracy = None if legacy_top else aggregate_accuracy(datasets)
     summary = {
         "accuracy": accuracy,
         "dataset_count": len({d["dataset_key"] for d in datasets}),
