@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
+import zipfile
 from io import BytesIO
 from types import SimpleNamespace as NS
 from uuid import uuid4
@@ -12,13 +14,89 @@ import pytest
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from autoeval.catalog import tokenizers as catalog
-from autoeval.planning.planning_transport import PlanningSSH, runtime_files
+from autoeval.planning.planning_transport import (
+    PlanningDocker,
+    PlanningRemoteContainer,
+    PlanningSSH,
+    runtime_files,
+)
 from autoeval_runtime import job_tokenizer as job
 from autoeval_runtime import native_predictions as native
 from autoeval_runtime import planning_runtime as runtime
 from autoeval_runtime import process_observer
 from autoeval_runtime.automation_events import configured_tokenizer
 from autoeval_runtime.debug_files import permitted, redact_json
+
+
+def test_offline_worker_dependency_is_pinned_and_scoped(tmp_path, monkeypatch):
+    wheel = tmp_path / job.WHEEL
+    monkeypatch.delenv("AE_EXECUTOR_TOKENIZERS_WHEEL", raising=False)
+    assert job.WHEEL not in runtime_files()
+    original_dir = PlanningDocker("docker", "test", "image").remote_dir
+    monkeypatch.setenv("AE_EXECUTOR_TOKENIZERS_WHEEL", str(wheel))
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("tokenizers/__init__.py", "")
+    raw = buf.getvalue()
+    wheel.write_bytes(raw)
+    with pytest.raises(ValueError, match="uv.lock"):
+        runtime_files()
+    monkeypatch.setattr(job, "WHEEL_SHA256", hashlib.sha256(raw).hexdigest())
+    docker = PlanningDocker("docker", "test", "image")
+    assert docker.files[job.WHEEL] == raw and docker.remote_dir != original_dir
+    monkeypatch.delenv("AE_EXECUTOR_TOKENIZERS_WHEEL")
+    assert PlanningDocker("docker", "test", "image").remote_dir == original_dir
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(job.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(job.platform, "libc_ver", lambda: ("glibc", "2.36"))
+    original = sys.path.copy()
+    monkeypatch.setenv("PYTHONPATH", "existing")
+    with pytest.raises(InterruptedError), job.offline_dependency(tmp_path, wheel):
+        path = sys.path[0]
+        assert os.path.isfile(os.path.join(path, "tokenizers", "__init__.py"))
+        assert os.environ["PYTHONPATH"] == path + os.pathsep + "existing"
+        raise InterruptedError()
+    assert not os.path.exists(path) and sys.path == original
+    assert os.environ["PYTHONPATH"] == "existing"
+    wheel.write_bytes(raw + b"changed")
+    with pytest.raises(ValueError, match="uv.lock"), job.offline_dependency(tmp_path, wheel):
+        pytest.fail("Tampered wheel was accepted")
+    monkeypatch.setattr(job.platform, "libc_ver", lambda: ("glibc", "2.9"))
+    with job.offline_dependency(tmp_path, wheel):
+        assert sys.path == original
+    monkeypatch.setattr(job.platform, "libc_ver", lambda: ("glibc", "2.36"))
+    monkeypatch.setattr(job.platform, "machine", lambda: "aarch64")
+    with job.offline_dependency(tmp_path, wheel):
+        assert sys.path == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remote", [False, True])
+async def test_runtime_installer_uses_stdin_and_verifies_readback(tmp_path, monkeypatch, remote):
+    monkeypatch.delenv("AE_EXECUTOR_TOKENIZERS_WHEEL", raising=False)
+    worker = (
+        PlanningRemoteContainer(NS(workdir="/tmp/jobs", owner_id="test"), "test", "image")
+        if remote
+        else PlanningDocker("docker", "test", "image")
+    )
+    worker.remote_dir = str(tmp_path / "runtime")
+    worker.files = {job.WHEEL: b"wheel bytes", "deps/pkg/example.py": b"pass"}
+
+    def command(args, payload):
+        assert args[:5] == ["exec", "-i", "test", "python3" if remote else "python", "-c"]
+        assert b"wheel bytes" not in str(args).encode()
+        return subprocess.run(
+            [sys.executable, *args[4:]], input=payload, capture_output=True, check=True
+        ).stdout
+
+    monkeypatch.setattr(worker, "command", command)
+    await worker.install_runtime()
+    await worker.install_runtime()
+    assert (tmp_path / "runtime" / job.WHEEL).read_bytes() == b"wheel bytes"
+    assert (tmp_path / "runtime/deps/pkg/example.py").read_bytes() == b"pass"
+    monkeypatch.setattr(worker, "command", lambda *_: b"{}")
+    with pytest.raises(ValueError, match="readback mismatch"):
+        await worker.install_runtime()
 
 
 @pytest.fixture

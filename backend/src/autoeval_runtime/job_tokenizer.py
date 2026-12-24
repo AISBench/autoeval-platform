@@ -2,13 +2,62 @@
 
 import base64
 import hashlib
+import io
 import os
+import platform
 import re
+import sys
+import tempfile
+import zipfile
 from contextlib import contextmanager
+from pathlib import Path
 
 FILE = ".process-tokenizer.json"
 PREFIX = "AE_PROCESS_TOKENIZER_"
 LIMIT = 20 * 1024 * 1024
+WHEEL = "tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+WHEEL_SHA256 = "376851d22bcf9d650a5c3090bb83e6cf9e895fbf0595369fa4cd43c1f69b5f87"
+
+
+def verified_wheel(path):
+    with Path(path).open("rb") as stream:
+        data = stream.read(4 * 1024 * 1024)
+    if hashlib.sha256(data).hexdigest() != WHEEL_SHA256:
+        raise ValueError("Executor tokenizer wheel differs from uv.lock")
+    return data
+
+
+@contextmanager
+def offline_dependency(private, wheel):
+    """Keep the pinned wheel private to this job and its child interpreters."""
+    if (
+        not wheel.is_file()
+        or sys.platform != "linux"
+        or platform.machine() != "x86_64"
+        or sys.implementation.name != "cpython"
+        or sys.version_info < (3, 10)
+    ):
+        yield
+        return
+    libc, version = platform.libc_ver()
+    match = re.match(r"^(\d+)\.(\d+)", version)
+    if libc != "glibc" or not match or tuple(map(int, match.groups())) < (2, 17):
+        yield
+        return
+    with tempfile.TemporaryDirectory(dir=private, prefix=".tokenizers-") as directory:
+        with zipfile.ZipFile(io.BytesIO(verified_wheel(wheel))) as archive:
+            archive.extractall(directory)
+        previous = os.environ.get("PYTHONPATH")
+        sys.path.insert(0, directory)
+        os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, (directory, previous)))
+        try:
+            yield
+        finally:
+            sys.path.remove(directory)
+            if previous is None:
+                os.environ.pop("PYTHONPATH", None)
+            else:
+                os.environ["PYTHONPATH"] = previous
 
 
 def unpack(spec):
@@ -72,15 +121,18 @@ def activate(private, spec):
                     strict=True,
                 )
             )
-            if configured_tokenizer() is None:
-                # Never let a different global binding supply counts for a managed job.
-                for key in keys:
-                    os.environ.pop(key, None)
-                print(
-                    "Frozen tokenizer unavailable in executor, retaining native observations",
-                    flush=True,
-                )
-        yield
+            with offline_dependency(private, Path(__file__).with_name(WHEEL)):
+                if configured_tokenizer() is None:
+                    # Never let a different global binding supply counts for a managed job.
+                    for key in keys:
+                        os.environ.pop(key, None)
+                    print(
+                        "Frozen tokenizer unavailable in executor, retaining native observations",
+                        flush=True,
+                    )
+                yield
+        else:
+            yield
     finally:
         for key, value in previous.items():
             if value is None:

@@ -8,6 +8,7 @@ import hashlib
 import importlib.metadata
 import ipaddress
 import json
+import os
 import re
 import shlex
 import stat
@@ -23,6 +24,7 @@ from autoeval.resources.models import SSHResourceBinding
 from autoeval.resources.node_inventory import planning_config, shared_node
 from autoeval.resources.ssh_executor import DockerBindSourceMissing, SSHExecutor
 from autoeval.resources.ssh_resources import connection_for
+from autoeval_runtime.job_tokenizer import WHEEL, verified_wheel
 from autoeval_runtime.planning_runtime import blocking_detail, validate_spec
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
@@ -160,6 +162,7 @@ print(json.dumps({
 
 def runtime_files():
     """Ship exact calculation and validation source without importing the API in containers."""
+    wheel = os.getenv("AE_EXECUTOR_TOKENIZERS_WHEEL")
     source = (PACKAGE_ROOT / "catalog" / "standard_compilation.py").read_text(encoding="utf-8")
     names = {"COMMON", "ACCURACY", "AGENT", "digest", "leaves", "validate_config", "reject_secrets"}
     pieces = []
@@ -178,6 +181,7 @@ def runtime_files():
         .replace("from autoeval.evaluation.repetitions import", "from repetitions import")
     )
     return {
+        **({WHEEL: verified_wheel(wheel)} if wheel else {}),
         "planning_runtime.py": RUNTIME.read_bytes(),
         "debug_files.py": RUNTIME.with_name("debug_files.py").read_bytes(),
         "performance_model.py": RUNTIME.with_name("performance_model.py").read_bytes(),
@@ -238,6 +242,44 @@ async def read_container_progress(adapter, job):
 
 class ArtifactExecutor(DockerExecutor):
     debug_storage = None
+    runtime_python = "python3"
+
+    async def install_runtime(self):
+        # docker cp cannot see a container's tmpfs. Install inside its mount namespace.
+        script = """
+import base64, hashlib, json, pathlib, sys, tempfile
+
+root = pathlib.Path(sys.argv[1])
+files = json.load(sys.stdin)
+root.mkdir(parents=True, exist_ok=True)
+for name, encoded in files.items():
+    path = root / name
+    if not path.resolve().is_relative_to(root.resolve()) or path.is_symlink():
+        raise ValueError("Invalid runtime path")
+    data = base64.b64decode(encoded, validate=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        if path.read_bytes() != data:
+            raise ValueError("Runtime file conflict")
+        continue
+    # Another job sharing the runtime may be installing the same file concurrently.
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        stream.write(data)
+    pathlib.Path(stream.name).replace(path)
+print(json.dumps({n: hashlib.sha256((root/n).read_bytes()).hexdigest() for n in files}))
+"""
+        payload = json.dumps(
+            {k: base64.b64encode(v).decode() for k, v in self.files.items()}
+        ).encode()
+        actual = json.loads(
+            await asyncio.to_thread(
+                self.command,
+                ["exec", "-i", self.container_id, self.runtime_python, "-c", script, self.remote_dir],
+                payload,
+            )
+        )
+        if actual != {k: hashlib.sha256(v).hexdigest() for k, v in self.files.items()}:
+            raise ValueError("Runtime readback mismatch")
 
     async def submit(self, spec, submission_key):
         if self.debug_storage:
@@ -312,21 +354,6 @@ class PlanningRemoteContainer(ArtifactExecutor):
             or not row["State"]["Running"]
         ):
             raise ValueError("Pinned planning container changed or stopped")
-
-    async def install_runtime(self):
-        script = "import pathlib,sys,json,base64,hashlib; root=pathlib.Path(sys.argv[1]); files=json.load(sys.stdin); root.mkdir(parents=True,exist_ok=True);\nfor name,encoded in files.items():\n p=root/name; assert p.resolve().is_relative_to(root.resolve()) and not p.is_symlink(); data=base64.b64decode(encoded); p.parent.mkdir(parents=True,exist_ok=True); assert not p.exists() or p.read_bytes()==data; p.write_bytes(data); p.chmod(0o600)\nprint(json.dumps({name:hashlib.sha256((root/name).read_bytes()).hexdigest() for name in files}))"
-        payload = json.dumps(
-            {k: base64.b64encode(v).decode() for k, v in self.files.items()}
-        ).encode()
-        actual = json.loads(
-            await asyncio.to_thread(
-                self.command,
-                ["exec", "-i", self.container_id, "python3", "-c", script, self.remote_dir],
-                payload,
-            )
-        )
-        if actual != {k: hashlib.sha256(v).hexdigest() for k, v in self.files.items()}:
-            raise ValueError("Runtime readback mismatch")
 
     async def job_root(self, submission_key):
         if root := getattr(self, "retained_root", None):
@@ -506,15 +533,20 @@ print(json.dumps({'content': raw.decode('utf-8', errors='replace'), 'truncated':
 
 
 class PlanningDocker(ArtifactExecutor):
+    runtime_python = "python"
+
     async def job_root(self, submission_key):
         return ARTIFACT_ROOT if self.debug_storage else "/work/autoeval-jobs"
 
     def __init__(self, executable, container_id, image_id):
         super().__init__(executable, container_id, image_id)
-        self.remote_dir = (
-            "/work/autoeval-runtime/"
-            + hashlib.sha256(self.runtime.read_bytes() + RUNTIME.read_bytes()).hexdigest()
-        )
+        # A reused container must not see the previous wheel after an operator disables it.
+        self.files = {"job_runtime.py": self.runtime.read_bytes(), **runtime_files()}
+        digest = hashlib.sha256()
+        for name, data in sorted(self.files.items()):
+            digest.update(name.encode())
+            digest.update(hashlib.sha256(data).digest())
+        self.remote_dir = "/work/autoeval-runtime/" + digest.hexdigest()
 
     def command(self, arguments, payload=None):
         import subprocess
@@ -543,23 +575,6 @@ class PlanningDocker(ArtifactExecutor):
         if spec.get("kind") != "framework_smoke":
             validate_spec(spec)
         await super().validate({"kind": "framework_smoke", "duration_seconds": 0})
-
-    async def install_runtime(self):
-        await super().install_runtime()
-        for name, data in runtime_files().items():
-            await asyncio.to_thread(
-                self.command,
-                [
-                    "exec",
-                    "-i",
-                    self.container_id,
-                    "python",
-                    "-c",
-                    "import pathlib,sys;p=pathlib.Path(sys.argv[1]);p.write_bytes(sys.stdin.buffer.read());p.chmod(0o600)",
-                    self.remote_dir + "/" + name,
-                ],
-                data,
-            )
 
     async def progress(self, job):
         return await read_container_progress(self, job)
