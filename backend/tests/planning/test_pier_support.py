@@ -57,10 +57,7 @@ def test_plan_pier_config_reads_n_concurrent(tmp_path: Path):
     assert planned.attempts == 1
 
 
-def test_pier_concurrency_field_and_apply(monkeypatch):
-    from autoeval.planning import planning_engine
-
-    monkeypatch.setattr(planning_engine, "validate_config", lambda config: None)
+def test_pier_concurrency_field_and_apply():
     config = {
         "tool": "pier",
         "subcommand": "pier_agent",

@@ -156,12 +156,14 @@ type ListedConfig = Options["compilations"][number] & { name: string };
 function ConfigActions({ config: c, model, manifests, refresh }: {
   config: ListedConfig; model: string; manifests: Options["manifests"]; refresh: () => Promise<void>;
 }) {
-  const agent = c.config.subcommand === "harbor_agent";
+  const pier = c.config.subcommand === "pier_agent";
+  const agent = c.config.subcommand === "harbor_agent" || pier;
+  const parallelField = pier ? "n_concurrent" : agent ? "n_concurrent_trials" : "batch_size";
   const values = { ...c.config.params, ...c.runtime_config };
   const defaults = () => ({
     name: `${c.name} · 副本`, execution: String(values.execution || "local"),
     tool_root: String(values.ais_bench_root || ""), directory: String((agent ? values.path : values.datasets_dir) || ""),
-    concurrency: String(values[agent ? "n_concurrent_trials" : "batch_size"] ?? 1),
+    concurrency: String(values[parallelField] ?? 1),
   });
   const [draft, setDraft] = useState(defaults);
   const [open, setOpen] = useState(false);
@@ -174,8 +176,8 @@ function ConfigActions({ config: c, model, manifests, refresh }: {
     <ManagementDrawer title="查看详情"><dl className="stack">
       {Object.entries({配置名称: c.name, 数据集: c.dataset, 模型服务: model,
         执行环境: values.execution === "docker" ? "Docker" : values.execution === "local" ? "执行服务器本机" : "未记录",
-        "AISBench 源码目录": values.ais_bench_root, [agent ? "任务目录" : "数据集目录"]: agent ? values.path : values.datasets_dir,
-        默认并发: values[agent ? "n_concurrent_trials" : "batch_size"] ?? 1,
+        ...(pier ? {} : {"AISBench 源码目录": values.ais_bench_root}), [agent ? "任务目录" : "数据集目录"]: agent ? values.path : values.datasets_dir,
+        默认并发: values[parallelField] ?? 1,
         工具版本: c.tool_revisions?.join("、"), 适配器版本: c.adaptor_revision, 配置指纹: c.sha256,
         [Array.isArray(bindings) ? "绑定样本清单" : "可选样本清单"]: available.map(m => `${m.scope === "full" ? "全量" : "Lite"} · ${m.sample_count} 个样本 · ${m.id.slice(0, 8)}`).join("、") || "暂无",
       }).map(([label, value]) => <div key={label}><dt>{label}</dt><dd style={{overflowWrap:"anywhere"}}>{String(value ?? "未记录")}</dd></div>)}
@@ -187,14 +189,14 @@ function ConfigActions({ config: c, model, manifests, refresh }: {
         e.preventDefault(); if (busy) return;
         setBusy(true); setError("");
         try {
-          await apiPost(`/planning/compilations/${c.id}/copy`, {...draft, name: draft.name.trim(), concurrency: Number(draft.concurrency)});
+          await apiPost(`/planning/compilations/${c.id}/copy`, {...draft, tool_root: pier ? "" : draft.tool_root, name: draft.name.trim(), concurrency: Number(draft.concurrency)});
           await refresh(); setOpen(false);
         } catch (err) { setError(err instanceof Error ? err.message : "保存失败"); }
         finally { setBusy(false); }
       }}>
         <label>新配置名称<input required maxLength={128} value={draft.name} onChange={e => set("name", e.target.value)} /></label>
         <label>执行环境<select value={draft.execution} onChange={e => set("execution", e.target.value)}><option value="local">执行服务器本机</option><option value="docker">Docker</option></select></label>
-        <label>AISBench 源码目录<input required value={draft.tool_root} onChange={e => set("tool_root", e.target.value)} /></label>
+        {!pier && <label>AISBench 源码目录<input required value={draft.tool_root} onChange={e => set("tool_root", e.target.value)} /></label>}
         <label>{agent ? "任务目录" : "数据集目录"}<input required={!agent} value={draft.directory} onChange={e => set("directory", e.target.value)} /></label>
         <label>默认并发<input required type="number" min={1} max={256} value={draft.concurrency} onChange={e => set("concurrency", e.target.value)} /></label>
         {error && <p role="alert">{error}</p>}
@@ -814,7 +816,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
 
   const currentConcurrency = (d: string) => {
     const params = options.compilations.find(c => c.id === selection[d]?.compilation)?.config.params;
-    return concurrency[d] ?? Number(params?.batch_size ?? params?.n_concurrent_trials ?? 1);
+    return concurrency[d] ?? Number(params?.batch_size ?? params?.n_concurrent_trials ?? params?.n_concurrent ?? 1);
   };
   const sampleCount = payload.tasks.reduce((sum, t) => sum + (t.repeat_count ?? 1) * (options.manifests.find(m => m.id === t.manifest_id)?.sample_count || 0), 0);
   useEffect(() => {

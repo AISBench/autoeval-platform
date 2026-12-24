@@ -182,6 +182,7 @@ def apply_concurrency(compilation, concurrency):
     field = policy.field if policy is not None else concurrency_field(config)
     config["params"][field] = concurrency
     # Each isolated child owns exactly one dataset; the platform owns outer concurrency.
+    # Pier 不消费 AISBench 的工作进程参数。
     runtime_fields = {f"params.{field}": concurrency}
     write_max_num_workers = (
         policy.write_max_num_workers

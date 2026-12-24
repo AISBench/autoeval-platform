@@ -17,6 +17,7 @@ FastAPI 提供接口，Temporal 执行工作流与活动，PostgreSQL 保存业�
 | `AE_S3_ENDPOINT` / `AE_S3_BUCKET` | 持久化证据端点与桶 |
 | `AE_S3_ACCESS_KEY` / `AE_S3_SECRET_KEY` | 对象存储凭据 |
 | `AE_PLANNING_CONTAINER_CONFIG` | 客户 SSH 执行资源到固定容器、镜像及可选共享 runtime_root 的保护映射 |
+| `AE_PLANNING_DNS_SERVERS` / `AE_PLANNING_ADD_HOSTS` | 可选，显式覆盖作业容器 DNS 与静态 hosts（逗号分隔；默认沿用节点 Docker DNS） |
 | `AE_LANGFUSE_*` | 内部导入地址、浏览器地址、项目与后端项目密钥 |
 
 配置示例中的 S3 9000 端口不代表持久化保证。真实证据使用[恢复指南](../docs/operations/development-recovery.md)中的持久化配置；Moto 仅用于协议测试，不保存正式历史产物。
@@ -110,7 +111,7 @@ SSH 隔离预检使用 `GET /api/autoeval/v1/planning/probes/{job_id}` 查询进
 
 ## 远程执行与结果
 
-统一测评使用冻结的配置、工具版本、清单及资源身份。SSH 校验固定主机指纹；受控 runtime 独立下发到执行环境，不回退到任意宿主命令。工具依赖与工具镜像需要单独安装，修改本机源代码不等于远端已发布。
+统一测评使用冻结的配置、工具版本、清单及资源身份。SSH 校验固定主机指纹；受控 runtime 独立下发到执行环境，不回退到任意宿主命令。工具依赖与工具镜像需要单独安装，修改本机源代码不等于远端已发布。平台部署数据集资产成功后，会按资产 case 清单自动登记对应的全量/Lite 样本范围与默认 Profile，任务规划可直接选择。
 
 Harbor 通过宿主 Docker socket 执行时，日志与任务目录需要宿主机和 runner 的同绝对路径共享挂载。`planning-container.json` 的可选 `runtime_root` 只存在于后端受保护配置中。详情见 [Langfuse / AutomationBench 环境说明](../docs/integrations/langfuse/langfuse-integration.md)。
 

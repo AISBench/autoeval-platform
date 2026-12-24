@@ -26,7 +26,7 @@ from autoeval.planning.models import (
 from autoeval.planning.planning_transport import (
     HarborDaemonUnavailable,
     NodeEnvironmentUnavailable,
-    execution_template,
+    current_template_matches,
     isolated_transport,
     transport,
 )
@@ -126,7 +126,9 @@ async def preflight_isolated_task(
 ):
     resource_id = item["assigned_resource_id"]
     frozen = item["execution_template"]
-    if execution_template(settings, resource_id, item) != frozen:
+    async with sessions() as session:
+        unchanged = await current_template_matches(session, settings, item)
+    if not unchanged:
         return blocked_dataset(item, "ssh_execution_template_changed")
 
     async with sessions() as session:
@@ -219,7 +221,11 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
         await set_job(sessions, identifier, state="running")
     if kind == "preflight":
         checks = [
-            {key: item[key] for key in ("task_id", "dataset", "compilation", "tool")}
+            {
+                key: item[key]
+                for key in ("task_id", "dataset", "compilation", "tool", "execution_template")
+                if key in item
+            }
             for item in inputs["tasks"]
         ]
         if isolated_preflight:

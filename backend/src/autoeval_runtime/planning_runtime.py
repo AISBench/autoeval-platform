@@ -3,6 +3,7 @@
 import hashlib
 import importlib.metadata
 import importlib.util
+import ipaddress
 import json
 import os
 import shlex
@@ -16,7 +17,8 @@ from pathlib import Path
 
 ADAPTOR_REVISION = "955089ab32ef696c231d628f5ad0d9da28f430c4"
 DEEPSWE_ADAPTOR = "db6bf10c61d28d37da32b1b122ba2c216bc8c3b7"
-EXECUTION_ADAPTORS = (ADAPTOR_REVISION, DEEPSWE_ADAPTOR)
+PIER_ADAPTOR = "e5fc4f8f8f08bc06c933b2d0b95c34db02f26e32"
+EXECUTION_ADAPTORS = (ADAPTOR_REVISION, DEEPSWE_ADAPTOR, PIER_ADAPTOR)
 PACKAGE_MODULES = {
     "autoeval-benchmark-adaptor": "autoeval_adaptor",
 }
@@ -153,6 +155,32 @@ else:
     return revision if completed.returncode == 0 and revision else None
 
 
+def pier_available(params):
+    """Pier 场景镜像内 datacurve-pier 可导入且控制器脚本存在。"""
+    return _module_importable(params, "pier")
+
+
+def pier_actual_version(params):
+    script = """
+import importlib.metadata as md
+print(md.version("datacurve-pier"))
+"""
+    try:
+        completed = subprocess.run(
+            [params.get("python_executable") or sys.executable, "-c", script],
+            capture_output=True,
+            timeout=10,
+            check=False,
+            text=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    version = next(
+        (line.strip() for line in reversed(completed.stdout.splitlines()) if line.strip()), ""
+    )
+    return version if completed.returncode == 0 and version else None
+
+
 def scorer_path(spec):
     params = spec["compilation"]["config"].get("params", {})
     reference = spec.get("tool", {}).get("scorer_reference")
@@ -179,11 +207,20 @@ def tool_available(spec):
     params = config.get("params", {})
     tool = spec.get("tool", {})
     reasons, warnings = [], []
+    expected = tool.get("revision")
+    if config.get("subcommand") == "pier_agent":
+        # Pier 场景不依赖 AISBench 源码根：只核对镜像内 Pier 与控制端可用
+        if not pier_available(params):
+            return None, ["pier_unavailable"], warnings
+        revision = pier_actual_version(params)
+        expected_pier = spec.get("pier_version") or expected
+        if revision and expected_pier and revision != expected_pier:
+            warnings.append("pier_version_differs")
+        return revision, reasons, warnings
     root_value = params.get("ais_bench_root")
     root = Path(root_value) if isinstance(root_value, str) and root_value else None
     if root is None or not root.is_dir():
         return None, ["tool_root_unavailable"], warnings
-    expected = tool.get("revision")
     if config.get("subcommand") == "harbor_agent":
         if not harbor_available(params):
             return None, ["harbor_unavailable"], warnings
@@ -229,7 +266,11 @@ def _check_scorer(spec, tool, reasons, warnings):
 
 def adaptor_options():
     # The installed CLI parses the flags, even for a snapshot compiled elsewhere.
-    return ["--local"] if installed_revision("autoeval-benchmark-adaptor") == DEEPSWE_ADAPTOR else []
+    return (
+        ["--local"]
+        if installed_revision("autoeval-benchmark-adaptor") in {DEEPSWE_ADAPTOR, PIER_ADAPTOR}
+        else []
+    )
 
 
 class AutomationSamplingMismatch(ValueError):
@@ -265,7 +306,7 @@ def prepare_automation_sampling(params):
     sampling["extra_body"] = {**extra, "max_tokens": limit}
 
 
-def check_tool_environment(config):
+def check_tool_environment(config, *, local=False, python_executable=None):
     """Run the pinned adaptor's dependency checks without inference or real credentials."""
     value = json.loads(json.dumps(config))
     prepare_automation_sampling(value["params"])
@@ -275,6 +316,18 @@ def check_tool_environment(config):
         path = Path(directory) / "config.json"
         path.write_text(json.dumps(value), encoding="utf-8")
         path.chmod(0o600)
+        if local:
+            # 部署合成模板的执行环境就是当前容器，适配器直接在本机检查依赖
+            extra = ["--local"]
+            if python_executable:
+                extra += ["--python", python_executable]
+        else:
+            extra = (
+                ["--local"]
+                if installed_revision("autoeval-benchmark-adaptor")
+                in {DEEPSWE_ADAPTOR, PIER_ADAPTOR}
+                else []
+            )
         result = subprocess.run(
             [
                 sys.executable,
@@ -283,7 +336,7 @@ def check_tool_environment(config):
                 "--config",
                 str(path),
                 "--preflight-only",
-                *adaptor_options(),
+                *extra,
             ],
             capture_output=True,
             check=False,
@@ -376,6 +429,46 @@ for module, variable in refs:
         [params.get("python_executable") or sys.executable, "-c", code, json.dumps(inputs)],
         capture_output=True, check=False, timeout=40,
     ).returncode == 0
+
+
+def scenario_python(tool, scenario):
+    """场景运行镜像声明的 Python 解释器（由 Adaptor 场景描述符提供）。"""
+    try:
+        from autoeval_adaptor.environment.scenarios import get_scenario
+
+        return get_scenario(tool, scenario).python or None
+    except (ImportError, AttributeError, ValueError, OSError):
+        return None
+
+
+# Agent 子命令到 Adaptor 场景的映射（场景描述符登记在 Adaptor 包内）
+AGENT_SCENARIOS = {
+    "harbor_agent": ("ais_bench", "harbor_agent"),
+    "pier_agent": ("pier", "pier_agent"),
+}
+
+
+def deployed_template(task):
+    """冻结模板是否由平台部署结果合成（决定适配器在本机执行并指定镜像内解释器）。"""
+    return bool((task.get("execution_template") or {}).get("deployed_runtime"))
+
+
+def aisbench_url(base_url):
+    """AISBench 会自行拼接 ``v1/chat/completions``；登记地址自带的 ``/v1`` 需要去掉。"""
+    text = str(base_url or "").rstrip("/")
+    return text.removesuffix("/v1")
+
+
+def adaptor_command():
+    """适配器入口：优先控制台脚本，镜像只装了源码时退回模块入口。"""
+    executable = shutil.which("autoeval-adaptor")
+    if executable:
+        return [executable]
+    return [
+        sys.executable,
+        "-c",
+        "from autoeval_adaptor.cli import main; raise SystemExit(main())",
+    ]
 
 
 def harbor_revision_matches(params, expected):
@@ -591,6 +684,13 @@ def blocking_detail(code, context):
             "detail": f"数据集 {dataset} 的私有 Docker 守护进程未就绪（资源 {resource_id}）。",
             "action": "检查私有 Docker 服务与 socket 权限后重新预检。",
         }
+    if code == "host_docker_socket_unavailable":
+        return {
+            "code": code,
+            "title": "节点 Docker 不可用",
+            "detail": f"资源 {resource_id} 上找不到可用的 Docker socket（/var/run/docker.sock）。",
+            "action": "在节点启动 Docker 守护进程，或改用带私有 Docker 的场景后再重新预检。",
+        }
     if code in {
         "deepswe_host_images_unavailable",
         "harbor_private_daemon_image_import_failed",
@@ -696,13 +796,25 @@ def inspect_dataset(task, *, networks, validated):
                 reasons.append("dataset_mount_content_mismatch")
         except (ImportError, KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             reasons.append("dataset_mount_content_mismatch")
-    if not reasons and config.get("subcommand") == "harbor_agent":
+    if not reasons and config.get("subcommand") in {"harbor_agent", "pier_agent"}:
+        deployed = deployed_template(task)
+        subcommand = config["subcommand"]
+        agent_python = (
+            params.get("python_executable")
+            or scenario_python(*AGENT_SCENARIOS[subcommand])
+            if deployed
+            else None
+        )
         try:
             if not agent_bundle_available(params.get("deps_path")):
                 reasons.append("harbor_agent_bundle_unavailable")
-            elif not check_tool_environment(config):
+            elif not check_tool_environment(
+                config, local=deployed, python_executable=agent_python
+            ):
                 reasons.append("tool_environment_preflight_failed")
-            elif not check_task_selection(config, task.get("harbor_mounts", ())):
+            elif subcommand == "harbor_agent" and not check_task_selection(
+                config, task.get("harbor_mounts", ())
+            ):
                 reasons.append("task_selection_preflight_failed")
         except AutomationSamplingMismatch:
             reasons.append("automationbench_sampling_mismatch")
@@ -727,6 +839,68 @@ def inspect_dataset(task, *, networks, validated):
 
 
 
+DEFAULT_NETWORK_CAPACITY = 16
+PREDEFINED_DOCKER_NETWORKS = {"bridge", "host", "none"}
+
+
+def network_capacity_from_pools(pools) -> int:
+    """计算 Docker 默认地址池可划分的网络数量。"""
+    total = 0
+    for pool in pools or []:
+        if not isinstance(pool, dict):
+            continue
+        try:
+            network = ipaddress.ip_network(str(pool.get("Base") or ""), strict=False)
+            size = int(pool.get("Size") or 0)
+        except (ValueError, TypeError):
+            continue
+        if size < network.prefixlen:
+            continue
+        total += 1 << (size - network.prefixlen)
+    return total
+
+
+def docker_network_capacity() -> int:
+    """读取 Docker 默认地址池容量；未知时回退默认预算，显式环境变量优先。"""
+    configured = str(os.environ.get("AE_HARBOR_NETWORK_CAPACITY") or "").strip()
+    if configured:
+        try:
+            value = int(configured)
+            if value >= 0:
+                return value
+        except ValueError:
+            pass
+    try:
+        response = subprocess.run(
+            ["docker", "info", "--format", "{{json .}}"],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return DEFAULT_NETWORK_CAPACITY
+    if response.returncode != 0:
+        return DEFAULT_NETWORK_CAPACITY
+    try:
+        info = json.loads(response.stdout.decode("utf-8", "replace"))
+    except ValueError:
+        return DEFAULT_NETWORK_CAPACITY
+    pools = info.get("DefaultAddressPools") if isinstance(info, dict) else None
+    total = network_capacity_from_pools(pools)
+    return total if total > 0 else DEFAULT_NETWORK_CAPACITY
+
+
+def external_network_count(names) -> int:
+    """统计已占用网络数时排除 Docker 预置网络。"""
+    return len(
+        {
+            str(name).strip()
+            for name in names
+            if str(name).strip() and str(name).strip() not in PREDEFINED_DOCKER_NETWORKS
+        }
+    )
+
+
 def preflight(tasks=None):
     import resource
 
@@ -736,14 +910,22 @@ def preflight(tasks=None):
         mem[key] = int(value.strip().split()[0])
     networks = None
     if shutil.which("docker"):
-        response = subprocess.run(
-            ["docker", "network", "ls", "-q"], capture_output=True, timeout=10, check=False
-        )
-        if response.returncode == 0:
-            # Exhaustion cannot be inferred from network count; explicit pool budget required.
-            configured = os.environ.get("AE_HARBOR_NETWORK_CAPACITY")
-            if configured:
-                networks = max(0, int(configured) - len(response.stdout.splitlines()))
+        capacity = docker_network_capacity()
+        used = 0
+        try:
+            response = subprocess.run(
+                ["docker", "network", "ls", "--format", "{{.Name}}"],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+            if response.returncode == 0:
+                used = external_network_count(
+                    response.stdout.decode("utf-8", "replace").splitlines()
+                )
+        except (OSError, subprocess.SubprocessError):
+            used = 0
+        networks = max(0, capacity - used)
     cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
     versions = installed_tool_versions()
     planner_ready = planner_available()
@@ -1545,6 +1727,11 @@ def execute(folder, spec):
         identity = tool_identity(spec, revision, warnings)
         config = json.loads(json.dumps(spec["compilation"]["config"]))
         config["params"]["api_key"] = key
+        if config.get("subcommand") == "llm_accuracy" and isinstance(
+            config["params"].get("url"), str
+        ):
+            # 已冻结的旧配置可能把带 /v1 的登记地址直接写进了 url
+            config["params"]["url"] = aisbench_url(config["params"]["url"])
         if spec.get("skip_aisbench_warmup"):
             executable = config["params"].get("python_executable") or sys.executable
             config["params"]["python_executable"] = aisbench_without_warmup(folder, executable)
@@ -1552,8 +1739,20 @@ def execute(folder, spec):
         output.mkdir(exist_ok=True)
         config["params"]["work_dir"] = str(output)
         config_path = private / "private-config.json"
-        command = ["autoeval-adaptor", "--config", str(config_path)]
-        command.extend(adaptor_options())
+        command = adaptor_command()
+        command += ["--config", str(config_path)]
+        if spec["compilation"]["adaptor_revision"] in {DEEPSWE_ADAPTOR, PIER_ADAPTOR}:
+            command.append("--local")
+        if deployed_template(spec):
+            # 部署合成模板的镜像解释器未必带场景工具，按场景声明指定
+            subcommand = config.get("subcommand")
+            scenario = AGENT_SCENARIOS.get(subcommand)
+            agent_python = config["params"].get("python_executable") or (
+                scenario_python(*scenario) if scenario else None
+            )
+            if agent_python:
+                config["params"]["python_executable"] = agent_python
+                command += ["--python", agent_python]
         runtime = spec["compilation"].get("runtime_config", {})
         if set(runtime) - {"execution", "datasets_dir", "container_name"}:
             raise ValueError("Unsupported nested runtime settings")
@@ -1575,8 +1774,14 @@ def execute(folder, spec):
             "Config.dump = _safe_dump\n"
         )
         environment = dict(os.environ)
+        if config.get("subcommand") == "pier_agent":
+            # Pier 在进程内用 tempfile 生成额外的 compose 资源覆盖文件（含 Node CPU clamp 挂载）。
+            # 容器内 /tmp 对宿主机 Docker daemon 不可见，改到宿主与容器同路径挂载的输出目录。
+            pier_tmp = output / ".autoeval-tmp"
+            pier_tmp.mkdir(exist_ok=True)
+            environment["TMPDIR"] = str(pier_tmp)
         contract = spec.get("case_contract")
-        tool_root = config["params"]["ais_bench_root"]
+        tool_root = config["params"].get("ais_bench_root")
         if config.get("subcommand") == "llm_accuracy" and contract:
             with (compatibility / "sitecustomize.py").open("a", encoding="utf-8") as stream:
                 stream.write(
@@ -1637,11 +1842,14 @@ def execute(folder, spec):
                         f"{harbor_contract['aliases']!r})\n"
                     )
             scope_harbor_compose(folder, environment)
+        if config.get("subcommand") == "pier_agent":
+            # Pier 同样用 docker compose 起 trial/verifier，限定项目名后再做 Docker I/O
+            scope_harbor_compose(folder, environment)
         from urllib.parse import urlsplit
 
         endpoint = config["params"].get("url") or config["params"].get("api_base") or ""
+        hostname = urlsplit(endpoint).hostname if endpoint else None
         if endpoint.startswith("http://"):
-            hostname = urlsplit(endpoint).hostname
             import ipaddress
 
             try:
@@ -1650,6 +1858,9 @@ def execute(folder, spec):
                 private_address = False
             if not hostname or not (private_address or endpoint.rstrip("/") == spec.get("http_endpoint")):
                 raise ValueError("Plain HTTP requires the approved local model endpoint or a private proxy")
+        if hostname:
+            # 评测容器会继承节点 Docker 客户端的代理配置；模型端点已在目标登记中核准，
+            # 这里为其设置直连，避免节点侧代理故障或未覆盖该域名导致整批请求失败。
             bypass = ",".join(filter(None, [environment.get("NO_PROXY", ""), hostname]))
             environment["NO_PROXY"] = environment["no_proxy"] = bypass
             if config.get("subcommand") == "harbor_agent":
@@ -1712,6 +1923,16 @@ def execute(folder, spec):
                             process_id=proc.pid,
                             start_time=start,
                             snapshot_kind="final" if final else "live",
+                            # 运行中逐样本可见：只暴露样本标识与执行状态，不含证据
+                            cases=[
+                                {
+                                    "sample_id": str(case_id),
+                                    "state": "succeeded" if row.get("success") else "failed",
+                                    "input_tokens": row.get("input_tokens"),
+                                    "output_tokens": row.get("output_tokens"),
+                                }
+                                for case_id, (row, _file) in sorted(found.items())[:1000]
+                            ],
                         )
                         if final:
                             value["tool_exit_code"] = proc.returncode
@@ -1736,7 +1957,7 @@ def execute(folder, spec):
             diagnostic = diagnostic.replace(key, "[REDACTED]")
         result, size = read_unified_result(output, key)
         restore_accuracy_indices(result, contract)
-        if config.get("subcommand") == "harbor_agent":
+        if config.get("subcommand") in {"harbor_agent", "pier_agent"}:
             attach_harbor_evidence(output, result, max(0, 12 * 1024 * 1024 - size), key)
         native_files = collect(output, contract) if contract else []
         if completed.returncode:

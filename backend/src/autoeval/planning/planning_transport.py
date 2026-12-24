@@ -5,7 +5,9 @@ import asyncio
 import base64
 import errno
 import hashlib
+import ipaddress
 import json
+import re
 import shlex
 import stat
 import uuid
@@ -71,6 +73,71 @@ with tempfile.NamedTemporaryFile(dir='tmp', suffix='_params.py') as f:
     f.seek(0)
     if f.read() != b'check':
         raise OSError('readback failed')
+"""
+
+# Harbor/Pier 作业的运行中观测脚本：按 result.json 统计完成数，并给出逐 case 状态
+HARBOR_PROGRESS_SCRIPT = """import json, os, sys
+from pathlib import Path
+from datetime import datetime, timezone
+
+root = Path(sys.argv[1])
+spec = json.loads((root / 'spec.json').read_text())
+config = spec.get('compilation', {}).get('config', {})
+subcommand = config.get('subcommand')
+if subcommand not in ('harbor_agent', 'pier_agent'):
+    print((root / 'progress.json').read_text())
+    raise SystemExit(0)
+
+contract = spec.get('harbor_dispatch_contract') or {}
+expected = set(contract.get('case_ids', []))
+aliases = dict(contract.get('aliases', {}))
+if subcommand == 'pier_agent':
+    for case_id in expected:
+        aliases.setdefault('datacurve/' + case_id, case_id)
+        if len(case_id) > 32:
+            for short in (case_id[:32], case_id[:32].rstrip('_-')):
+                aliases.setdefault(short, case_id)
+                aliases.setdefault('datacurve/' + short, case_id)
+states = {}
+output = Path(os.environ.get('AE_JOB_OUTPUT_DIR', root / 'output'))
+for path in output.rglob('result.json'):
+    if path.is_symlink() or not path.resolve().is_relative_to(output.resolve()):
+        continue
+    try:
+        if not path.is_file() or path.stat().st_size > 2097152:
+            continue
+        result = json.loads(path.read_bytes())
+    except (ValueError, OSError):
+        continue
+    if not isinstance(result, dict) or not result.get('finished_at'):
+        continue
+    if subcommand == 'harbor_agent':
+        if 'agent_execution' not in result or 'verifier_result' not in result:
+            continue
+    elif not any(key in result for key in ('verifier_result', 'exception_info', 'agent_status')):
+        continue
+    name = result.get('task_name')
+    if not isinstance(name, str) or not name:
+        continue
+    case_id = aliases.get(name, name)
+    if subcommand == 'pier_agent' and '/' in name:
+        bare = name.split('/', 1)[1]
+        case_id = aliases.get(name, aliases.get(bare, bare))
+    if expected and case_id not in expected:
+        continue
+    failed = bool(result.get('exception_info'))
+    states[case_id] = 'failed' if failed or states.get(case_id) == 'failed' else 'succeeded'
+
+print(json.dumps({
+    'job_id': root.name,
+    'source': 'harbor_result_files' if subcommand == 'harbor_agent' else 'pier_result_files',
+    'finish_count': len(states), 'total_count': len(expected) or None,
+    'observed_at': datetime.now(timezone.utc).isoformat(), 'snapshot_kind': 'live',
+    'cases': [
+        {'sample_id': case_id, 'state': states[case_id]}
+        for case_id in sorted(states)[:1000]
+    ],
+}))
 """
 
 
@@ -139,47 +206,7 @@ async def read_container_progress(adapter, job):
     )
     value = json.loads(raw)
     if value.get("stage") == "tool_running" and not value.get("source"):
-        script = """import json, os, sys
-from pathlib import Path
-from datetime import datetime, timezone
-
-root = Path(sys.argv[1])
-spec = json.loads((root / 'spec.json').read_text())
-if spec.get('compilation', {}).get('config', {}).get('subcommand') != 'harbor_agent':
-    print((root / 'progress.json').read_text())
-    raise SystemExit(0)
-
-contract = spec.get('harbor_dispatch_contract') or {}
-expected = set(contract.get('case_ids', []))
-aliases = contract.get('aliases', {})
-done = set()
-output = Path(os.environ.get('AE_JOB_OUTPUT_DIR', root / 'output'))
-for path in output.rglob('result.json'):
-    if path.is_symlink() or not path.resolve().is_relative_to(output.resolve()):
-        continue
-    try:
-        if not path.is_file() or path.stat().st_size > 2097152:
-            continue
-        result = json.loads(path.read_bytes())
-    except (ValueError, OSError):
-        continue
-    if not isinstance(result, dict) or not result.get('finished_at'):
-        continue
-    if 'agent_execution' not in result or 'verifier_result' not in result:
-        continue
-    name = result.get('task_name')
-    if not isinstance(name, str) or not name:
-        continue
-    case_id = aliases.get(name, name)
-    if not expected or case_id in expected:
-        done.add(case_id)
-
-print(json.dumps({
-    'job_id': root.name, 'source': 'harbor_result_files',
-    'finish_count': len(done), 'total_count': len(expected) or None,
-    'observed_at': datetime.now(timezone.utc).isoformat(), 'snapshot_kind': 'live',
-}))
-"""
+        script = HARBOR_PROGRESS_SCRIPT
         extra = await asyncio.to_thread(
             adapter.command,
             ["exec", adapter.container_id, "python3", "-c", script, root + "/" + key],
@@ -243,7 +270,7 @@ class PlanningRemoteContainer(ArtifactExecutor):
                 for t in (json.loads(payload) or [])
             ):
                 return self.control.command(client, ["docker", *arguments], payload, timeout=300)
-            return self.control.command(client, ["docker", *arguments], payload)
+            return self.control.command(client, ["docker", *arguments], payload, timeout=120)
 
     async def validate(self, spec):
         if spec.get("kind") != "framework_smoke":
@@ -674,6 +701,56 @@ class RecordedContainerMissing(ValueError):
     """Docker confirmed the recorded execution container no longer exists."""
 
 
+def _validated_dns_servers(values) -> list[str]:
+    servers: list[str] = []
+    for value in values or []:
+        text = str(value).strip()
+        try:
+            ipaddress.ip_address(text)
+        except ValueError as exc:
+            raise ValueError(f"Invalid DNS server: {text!r}") from exc
+        servers.append(text)
+    return servers
+
+
+def _validated_add_hosts(values) -> list[str]:
+    mappings: list[str] = []
+    for value in values or []:
+        text = str(value).strip()
+        host, separator, address = text.partition(":")
+        if (
+            not separator
+            or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?", host)
+        ):
+            raise ValueError(f"Invalid add-host mapping: {text!r}")
+        try:
+            ipaddress.ip_address(address)
+        except ValueError as exc:
+            raise ValueError(f"Invalid add-host address: {text!r}") from exc
+        mappings.append(f"{host}:{address}")
+    return mappings
+
+
+def container_network_args(template: dict) -> list[str]:
+    """仅当模板或显式配置声明时注入 DNS 与 hosts；默认沿用节点 Docker DNS。"""
+    args: list[str] = []
+    for server in _validated_dns_servers(template.get("dns_servers")):
+        args += ["--dns", server]
+    for mapping in _validated_add_hosts(template.get("add_hosts")):
+        args += ["--add-host", mapping]
+    return args
+
+
+def template_with_network_defaults(template: dict, settings) -> dict:
+    """模板显式字段优先；未声明时才使用 AE_PLANNING_DNS_SERVERS/ADD_HOSTS。"""
+    merged = dict(template)
+    if "dns_servers" not in merged and getattr(settings, "planning_dns_servers", None):
+        merged["dns_servers"] = list(settings.planning_dns_servers)
+    if "add_hosts" not in merged and getattr(settings, "planning_add_hosts", None):
+        merged["add_hosts"] = list(settings.planning_add_hosts)
+    return merged
+
+
 class IsolatedPlanningContainer(PlanningRemoteContainer):
     """An execution container whose Docker identity is scoped to one subtask."""
 
@@ -780,6 +857,7 @@ else:
                     "docker", "create", "--name", self.name,
                     "--label", "autoeval.dataset_execution=" + self.owner,
                     "--workdir", "/tmp",
+                    *container_network_args(self.template),
                 ]
                 readonly_mounts = [
                     readonly_mount_paths(mount) for mount in self.template.get("readonly_mounts", [])
@@ -806,7 +884,12 @@ else:
                         workspace = root + "/" + self.owner
                         argv += ["--env", "AE_RETAINED_JOB_ROOT=" + root,
                                  "--mount", f"type=bind,src={workspace},dst={workspace}"]
-                    if self.template["family"] != "harbor" or self.template.get("rootless_docker_helper"):
+                    if (
+                        self.template["family"] not in {"harbor", "pier"}
+                        or self.template.get("rootless_docker_helper")
+                        or self.template.get("host_docker_socket") is True
+                    ):
+                        # 与节点登录用户同身份运行，产物归属与平台回读一致
                         argv += ["--user", identity, "--env", "HOME=/tmp"]
                     if self.template["family"] == "aisbench":
                         argv += self._account_mounts(client, identity, readonly_mounts)
@@ -823,7 +906,7 @@ else:
                     argv += ["--mount", f"type=bind,src={source},dst={target},readonly"]
                 for key, value in environment.items():
                     argv += ["--env", key + "=" + value]
-                if self.template["family"] == "harbor":
+                if self.template["family"] in {"harbor", "pier"}:
                     argv += ["--env", "DOCKER_HOST=unix:///tmp/autoeval-docker.sock"]
                     if helper := self.template.get("host_docker_helper"):
                         gid = self.control.command(client, [helper, "ensure", self.owner]).decode().strip()
@@ -862,6 +945,29 @@ else:
                             "--entrypoint", "/bin/sh", self.image_id, "-c", "exec sleep infinity",
                         ]
                     else:
+                        if self.template.get("host_docker_socket") is True:
+                            # 部署模式没有宿主机 helper：直接复用节点 Docker socket，
+                            # 仅用于可受信外层 Runner，Case 容器不挂该 socket。
+                            try:
+                                self.control.command(client, ["test", "-S", "/var/run/docker.sock"])
+                                socket_group = self.control.command(
+                                    client, ["stat", "-c", "%g", "/var/run/docker.sock"]
+                                ).decode().strip()
+                            except RuntimeError as exc:
+                                raise NodeEnvironmentUnavailable(
+                                    "host_docker_socket_unavailable"
+                                ) from exc
+                            if not socket_group.isdecimal():
+                                raise NodeEnvironmentUnavailable("host_docker_socket_unavailable")
+                            argv += [
+                                "--group-add",
+                                socket_group,
+                                "--mount",
+                                (
+                                    "type=bind,src=/var/run/docker.sock,"
+                                    "dst=/tmp/autoeval-docker.sock,readonly"
+                                ),
+                            ]
                         argv += [self.image_id]
                 else:
                     argv += ["--entrypoint", "python3", self.image_id, "-c", "import time; time.sleep(10**8)"]
@@ -912,8 +1018,8 @@ else:
 
     async def ensure(self):
         container_id = await asyncio.to_thread(self._ensure)
-        if self.template["family"] == "harbor":
-            # Wait for the in-container daemon before handing the runner to Harbor.
+        if self.template["family"] in {"harbor", "pier"}:
+            # Wait for the in-container daemon before handing the runner to the Agent tool.
             script = """
 import subprocess
 import time
@@ -975,12 +1081,21 @@ raise SystemExit(1)
             raise NodeEnvironmentUnavailable("harbor_private_daemon_image_import_failed")
 
     async def preflight(self, tasks=None):
-        if tasks and (runtime := self.template.get("shared_image")):
-            targets = [readonly_mount_paths(m)[1] for m in self.template["readonly_mounts"]]
-            extra = {"accuracy_mounts": targets}
+        if tasks:
+            targets = [
+                readonly_mount_paths(mount)[1]
+                for mount in self.template.get("readonly_mounts") or []
+            ]
+            extra: dict = {}
             if self.template["family"] == "harbor":
-                extra = {"harbor_revision": runtime["harbor_revision"], "harbor_mounts": targets}
-            tasks = [{**task, **extra} for task in tasks]
+                extra["harbor_mounts"] = targets
+                shared = self.template.get("shared_image")
+                if isinstance(shared, dict) and shared.get("harbor_revision"):
+                    extra["harbor_revision"] = shared["harbor_revision"]
+            elif self.template["family"] == "aisbench":
+                extra["accuracy_mounts"] = targets
+            if extra:
+                tasks = [{**task, **extra} for task in tasks]
         result = await super().preflight(tasks, retained_storage=False)
         if self.template["family"] != "harbor" or not result["execution_ready"]:
             return result
@@ -1188,8 +1303,6 @@ def family_execution_entry(entries, family, revision):
 
 
 def execution_template(settings, resource_id, task):
-    import re
-
     from autoeval.evaluation.tool_dispatch import tool_for
 
     family = tool_for(task).name
@@ -1256,6 +1369,13 @@ def execution_template(settings, resource_id, task):
             if key in {"AE_VALIDATED_DATASETS", "AE_HARBOR_NETWORK_CAPACITY"}
         },
     }
+    for key in ("dns_servers", "add_hosts"):
+        values = entry.get(key)
+        if values is None:
+            continue
+        if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
+            raise ValueError(f"Invalid execution template {key}")
+        template[key] = list(values)
     if host_socket:
         template.update(host_docker_helper=entry["host_docker_helper"], shared_trial_workdir=True)
         template["environment"].update(USER="autoeval", LOGNAME="autoeval", BFCL_PROJECT_ROOT="/tmp/autoeval-bfcl")
@@ -1300,6 +1420,22 @@ def template_revision_matches(task, template):
         task.get("tool", {}).get("revision"),
         frozen.get("revision"),
     }
+
+
+async def current_template_matches(session, settings, task):
+    """复核任务冻结模板是否仍然成立。
+
+    手工登记的模板按规划配置重算后逐字段比较；平台部署合成的模板无法从规划配置重算，
+    改为用冻结身份与当前库存（Runtime 镜像、数据集资产版本/路径/绑定）逐项比较。
+    """
+    frozen = task.get("execution_template")
+    if not frozen:
+        return True
+    if frozen.get("deployed_runtime"):
+        from autoeval.evaluation.freeze import frozen_drift
+
+        return not await frozen_drift(session, task, task.get("assigned_resource_id"))
+    return execution_template(settings, task.get("assigned_resource_id"), task) == frozen
 
 
 def _dataset_mount_priority(task, template):
@@ -1358,6 +1494,8 @@ async def isolated_transport(session, settings, resource_id, owner, template, *,
     row = await session.get(SSHResourceBinding, resource_id)
     if row is None:
         raise ValueError("SSH binding missing")
-    adapter = IsolatedPlanningContainer(connection_for(row, settings), owner, template)
+    adapter = IsolatedPlanningContainer(
+        connection_for(row, settings), owner, template_with_network_defaults(template, settings)
+    )
     adapter.expected_container_id = container_id
     return adapter
