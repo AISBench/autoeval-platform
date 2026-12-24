@@ -44,10 +44,13 @@ function CatalogRow({ row, busy, open, review }: {
   const accuracy = (deferred || row.evidence_status === "verified") && typeof metricSummary.accuracy === "number"
     ? metricSummary.accuracy
     : null;
-  const nativeSummary = metricSummary.metric_conversion === "verified_native_summary";
-  const scoredSubset = metricSummary.metric_scope === "successful_samples_only" ||
+  const labelSummary = metricSummary.metric_conversion ? metricSummary : singleDataset?.summary ?? metricSummary;
+  const nativeSummary = labelSummary.metric_conversion === "verified_native_summary";
+  const failedZero = metricSummary.failed_samples_scored_zero === true ||
+    labelSummary.metric_conversion === "failed_as_zero_case_accuracy";
+  const scoredSubset = !nativeSummary && !failedZero && (metricSummary.metric_scope === "successful_samples_only" ||
     (!metricSummary.metric_scope && row.validity === "partial" &&
-      metricSummary.successful_samples > 0 && metricSummary.successful_samples < metricSummary.expected_samples);
+      metricSummary.successful_samples > 0 && metricSummary.successful_samples < metricSummary.expected_samples));
   const dataset = singleDataset?.dataset_key || row.dataset_key || (performance ? "" : "GPQA");
   const scope = summary.subset_scope === "lite" ? "Lite" : summary.subset_scope;
   const datasetLabel = [dataset, scope].filter(Boolean).join(" · ");
@@ -68,7 +71,8 @@ function CatalogRow({ row, busy, open, review }: {
       </>}</td>
       <td className="report-accuracy">{accuracy == null ? "—" : <span className="report-metric">{formatAccuracy(accuracy)}</span>}
         {accuracy != null && nativeSummary && <small>AISBench 原生总分</small>}
-        {accuracy != null && !performance && !nativeSummary && scoredSubset && <small>仅成功样本</small>}
+        {accuracy != null && !performance && !nativeSummary && failedZero && <small>失败样本按 0 分计入</small>}
+        {accuracy != null && !performance && !nativeSummary && !failedZero && scoredSubset && <small>仅成功样本</small>}
       </td>
       <td>
         <span className={`report-validity-badge ${row.validity === "complete" ? "complete" : row.validity === "partial" ? "partial" : "error"}`}>{validity}</span>

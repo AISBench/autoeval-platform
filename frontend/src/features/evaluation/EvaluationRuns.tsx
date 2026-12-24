@@ -194,10 +194,25 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
   }, [reportId, runId]);
   const verified = scoreReport?.id === reportId && scoreReport?.run_id === runId ? scoreReport : null;
   const datasetResults = verified?.dataset_results;
-  const singleDatasetAccuracy = datasetResults?.length === 1 && datasetResults[0].evidence_status === "verified" ? datasetResults[0].summary.accuracy : null;
+  const singleDatasetSummary = datasetResults?.length === 1 ? datasetResults[0].summary : undefined;
+  const singleDatasetAccuracy = singleDatasetSummary?.accuracy ?? null;
   const reportAccuracy = typeof verified?.summary.accuracy === "number"
     ? verified.summary.accuracy
     : typeof singleDatasetAccuracy === "number" ? singleDatasetAccuracy : null;
+  const accuracySummary = typeof verified?.summary.accuracy === "number"
+    ? verified.summary
+    : singleDatasetSummary;
+  const datasetCount = datasetResults?.length ?? verified?.summary.dataset_results?.length ?? 0;
+  const weightedAccuracy = typeof verified?.summary.accuracy === "number" && datasetCount > 1;
+  const failedZeroAccuracy = accuracySummary?.failed_samples_scored_zero === true ||
+    singleDatasetSummary?.metric_conversion === "failed_as_zero_case_accuracy";
+  const nativeAccuracy = accuracySummary?.metric_conversion === "verified_native_summary" ||
+    singleDatasetSummary?.metric_conversion === "verified_native_summary";
+  const accuracyNotes = [
+    ...(weightedAccuracy ? ["按各次测评预期样本数加权"] : []),
+    ...(failedZeroAccuracy ? ["失败样本按 0 分计入"] : nativeAccuracy ? ["AISBench 原生总分"] : []),
+  ];
+  const accuracyLabel = accuracyNotes.length ? `判分准确率（${accuracyNotes.join("；")}）` : "判分准确率";
 
   return (
     <div className="stack evaluation-runs">
@@ -334,7 +349,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                     ? detail.outcome.expected_cases - caseErrors : detail.report?.summary.successful_samples],
                   ["执行异常", detail.outcome?.case_error_count ?? detail.report?.summary.failed_samples],
                   ["缺测样本", detail.report?.summary.missing_samples],
-                  ["判分准确率", formatAccuracy(reportAccuracy)],
+                  [accuracyLabel, formatAccuracy(reportAccuracy)],
                   ["报告有效性", detail.report ? validityLabels[detail.report.validity] ?? "状态待确认" : "未生成"],
                 ] as const).map(([label, value]) => <div className="case-stat" key={label}>
                   <dt>{label}</dt>
