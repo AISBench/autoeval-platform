@@ -716,9 +716,16 @@ def release_view(
         unsupported = f"该版本只有 {entry.get('arch')} 架构产物，节点为 {arch}"
     dataset_assets = []
     for item in asset_entries or []:
-        status = (prepared or {}).get(
-            (str(item.get("dataset_key")), str(item.get("dataset_version"))), {}
+        # 同一 dataset_key/version 可能被不同工具/场景共用（如 Harbor 与 Pier 的 DeepSWE），
+        # 优先按完整作用域匹配，未带作用域的旧调用仍按 dataset_key/version 回退。
+        scoped_key = (
+            str(entry.get("tool")),
+            str(entry.get("scenario")),
+            str(item.get("dataset_key")),
+            str(item.get("dataset_version")),
         )
+        legacy_key = (str(item.get("dataset_key")), str(item.get("dataset_version")))
+        status = (prepared or {}).get(scoped_key) or (prepared or {}).get(legacy_key, {})
         # 旧库存行只记了主路径：按首个绑定名回填，避免退回与节点无关的缺省目录
         prepared_bindings = status.get("bindings")
         if not prepared_bindings and status.get("node_path"):
@@ -823,7 +830,7 @@ async def list_runtime_releases(
                 )
             ).all()
             prepared = {
-                (row.dataset_key, row.dataset_version): {
+                (row.tool, row.scenario, row.dataset_key, row.dataset_version): {
                     "state": row.state,
                     "manifest_sha256": row.manifest_sha256,
                     "node_path": row.node_path,

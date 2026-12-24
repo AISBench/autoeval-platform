@@ -296,7 +296,48 @@ def test_runtime_component_accepts_cross_backend_loaded_identity():
     assert result["receipt"]["image_digest"] == node.actual
 
 
-def test_runtime_component_rejects_loaded_reference_identity_mismatch():
+def test_runtime_component_accepts_loaded_reference_identity_mismatch():
+    class MismatchNode(FakeNode):
+        def __init__(self):
+            super().__init__(image=None)
+            self.loaded = False
+            self.tag = "autoeval/pier-pier_agent:test"
+
+        def image_identity(self, reference):
+            if self.loaded and reference == self.tag:
+                return {
+                    "Id": "sha256:" + "d" * 64,
+                    "Architecture": "amd64",
+                    "Os": "linux",
+                    "Created": "2026-01-01T00:00:00Z",
+                    "Config": {"Cmd": ["/bin/sh"]},
+                    "RootFS": {"Layers": ["sha256:" + "f" * 64]},
+                }
+            return None
+
+        def run(self, argv, *, timeout=300):
+            super().run(argv, timeout=timeout)
+            if list(argv[:2]) == ["docker", "load"]:
+                self.loaded = True
+                return f"Loaded image: {self.tag}\n"
+            return ""
+
+    spec = runtime_spec()
+    result = execute_runtime_component(
+        spec,
+        source=FakeSource(),
+        node=MismatchNode(),
+        key_prefix="p",
+        log=lambda *_: None,
+    )
+    assert result["state"] == "succeeded"
+    assert result["receipt"]["image_id"] == spec.image_id
+    assert result["receipt"]["image_digest"] == "sha256:" + "d" * 64
+    assert result["receipt"]["identity_verified_by"] == "loaded_reference"
+    assert result["receipt"]["loaded_reference"] == "autoeval/pier-pier_agent:test"
+
+
+def test_runtime_component_rejects_declared_content_identity_mismatch():
     class MismatchNode(FakeNode):
         def __init__(self):
             super().__init__(image=None)
@@ -324,13 +365,95 @@ def test_runtime_component_rejects_loaded_reference_identity_mismatch():
 
     with pytest.raises(DeploymentStepError) as excinfo:
         execute_runtime_component(
-            runtime_spec(),
+            runtime_spec(image_content_id="sha256:" + "9" * 64),
             source=FakeSource(),
             node=MismatchNode(),
             key_prefix="p",
             log=lambda *_: None,
         )
     assert excinfo.value.code == "image_identity_mismatch"
+    assert excinfo.value.details["expected_content_id"] == "sha256:" + "9" * 64
+    assert excinfo.value.details["actual_content_id"].startswith("sha256:")
+
+
+def test_runtime_component_without_image_identity_reports_digest_method():
+    content_id = "sha256:" + "9" * 64
+    skipped = execute_runtime_component(
+        runtime_spec(image_content_id=content_id),
+        source=FakeSource(),
+        node=FakeNode(image=IMAGE_DIGEST),
+        key_prefix="p",
+        log=lambda *_: None,
+    )
+    assert skipped["state"] == "skipped"
+    assert skipped["identity_verified_by"] == "image_identity"
+    assert skipped["image_content_id"] is None
+    assert skipped["receipt"]["identity_verified_by"] == "image_identity"
+    assert skipped["receipt"]["image_content_id"] is None
+
+    succeeded = execute_runtime_component(
+        runtime_spec(image_content_id=content_id, force=True),
+        source=FakeSource(),
+        node=FakeNode(image=None, image_after_load=IMAGE_DIGEST),
+        key_prefix="p",
+        log=lambda *_: None,
+    )
+    assert succeeded["state"] == "succeeded"
+    assert succeeded["identity_verified_by"] == "image_identity"
+    assert succeeded["image_content_id"] is None
+    assert succeeded["receipt"]["identity_verified_by"] == "image_identity"
+    assert succeeded["receipt"]["image_content_id"] is None
+
+
+def test_runtime_component_accepts_matching_declared_content_identity():
+    node_document = {
+        "Id": "sha256:" + "d" * 64,
+        "Architecture": "amd64",
+        "Os": "linux",
+        "Created": "2026-01-01T00:00:00Z",
+        "Config": {"Cmd": ["/bin/sh"]},
+        "RootFS": {"Layers": ["sha256:" + "f" * 64]},
+    }
+    payload = {
+        "architecture": node_document["Architecture"],
+        "os": node_document["Os"],
+        "created": node_document["Created"],
+        "config": node_document["Config"],
+        "layers": node_document["RootFS"]["Layers"],
+    }
+    content_id = "sha256:" + hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+    class ContentNode(FakeNode):
+        def __init__(self):
+            super().__init__(image=None)
+            self.loaded = False
+            self.tag = "autoeval/pier-pier_agent:test"
+
+        def image_identity(self, reference):
+            if self.loaded and reference == self.tag:
+                return node_document
+            return None
+
+        def run(self, argv, *, timeout=300):
+            super().run(argv, timeout=timeout)
+            if list(argv[:2]) == ["docker", "load"]:
+                self.loaded = True
+                return f"Loaded image: {self.tag}\n"
+            return ""
+
+    result = execute_runtime_component(
+        runtime_spec(image_id="autoeval/pier@sha256:" + "c" * 64, image_content_id=content_id),
+        source=FakeSource(),
+        node=ContentNode(),
+        key_prefix="p",
+        log=lambda *_: None,
+    )
+    assert result["state"] == "succeeded"
+    assert result["identity_verified_by"] == "image_content_id"
+    assert result["receipt"]["image_digest"] == node_document["Id"]
+    assert result["receipt"]["image_content_id"] == content_id
 
 
 def test_runtime_component_skips_by_descriptor_identity():
@@ -643,7 +766,7 @@ def test_dataset_component_installs_archives_before_verifying():
 
     class StagingNode(FakeNode):
         def _norm(self, path):
-            return re.sub(r"\.autoeval-staging-[0-9a-f]+$", "", str(path))
+            return re.sub(r"\.autoeval-staging-[0-9a-f]+(?:/.*)?$", "", str(path))
 
         def remote_sha256(self, path):
             return super().remote_sha256(self._norm(path))
@@ -671,6 +794,35 @@ def test_dataset_component_installs_archives_before_verifying():
     assert source.calls[0]["object_name"] == "data.tar.zst"
     assert source.calls[0]["key_prefix"] == "images/root/assets/x"
     assert {"downloading", "transferring", "installing", "verifying"} <= set(stages)
+
+
+def test_dataset_component_installs_nested_bindings_parent_first():
+    root = "/home/yanhe/assets/llm_accuracy/mmmu_pro/smoke-v1"
+    images = root + "/img"
+    spec = dataset_spec(
+        bindings={"root": root, "images": images},
+        target_dir=root,
+        directories=(),
+        cases=(),
+        files=(
+            {"binding": "root", "path": "MMMU_Pro_10c.tsv", "sha256": FILE_SHA, "size": 10},
+            {"binding": "images", "path": "case1.png", "sha256": FILE_SHA, "size": 10},
+        ),
+        archives=(
+            {"binding": "root", "object": "root.tar.zst", "size": 16, "sha256": FILE_SHA},
+            {"binding": "images", "object": "images.tar.zst", "size": 16, "sha256": FILE_SHA},
+        ),
+    )
+    node = FakeNode(shas={}, counts={}, images={}, remote_sha256=FILE_SHA)
+    result = execute_dataset_component(spec, node=node, log=lambda *_: None, source=FakeSource(b"nested-archives"))
+    assert result["state"] == "succeeded"
+    moves = [cmd for cmd in node.commands if cmd[:1] == ["mv"] and ".autoeval-backup-" not in cmd[1]]
+    staged = [cmd for cmd in moves if ".autoeval-staging-" in cmd[1]]
+    assert [cmd[2] for cmd in staged] == [root, images]
+    # 子绑定的暂存目录必须位于父绑定目标之外，避免父目录切换时被一并移走
+    assert all(not cmd[1].startswith(root + "/") for cmd in staged)
+    assert staged[0][1].startswith(root + ".autoeval-staging-")
+    assert staged[1][1].startswith(root + ".autoeval-staging-")
 
 
 def test_dataset_component_restores_backup_when_staging_switch_fails():
@@ -702,7 +854,7 @@ def test_dataset_component_restores_backup_when_staging_switch_fails():
             self.entries = {PRIMARY: "old-asset-content"}
 
         def _norm(self, path):
-            return re.sub(r"\.autoeval-staging-[0-9a-f]+$", "", str(path))
+            return re.sub(r"\.autoeval-staging-[0-9a-f]+(?:/.*)?$", "", str(path))
 
         def remote_sha256(self, path):
             return super().remote_sha256(self._norm(path))
@@ -1015,6 +1167,30 @@ def test_component_spec_uses_object_digest_not_manifest_digest():
     assert spec.sha256 == HEX_A
     assert spec.size == 16
     assert spec.image_id == IMAGE_ID
+
+
+def test_component_spec_uses_host_asset_digest_not_release_manifest():
+    """宿主机辅助资产冻结摘要是资产对象摘要，不能与发布清单摘要比较。"""
+
+    class Row:
+        component_kind = "host_asset"
+        component_key = "mini-swe-agent"
+        dataset_version = "debian-12-x86_64"
+        manifest_sha256 = "c" * 64
+        object_name = "host-assets.tar.zst"
+        target_dir = "/home/yanhe/agent-deps/mini-swe-agent"
+        bindings = None
+        force = False
+
+    spec = ComponentSpec.from_row(Row(), ENTRY)
+    assert spec.asset_key == "mini-swe-agent"
+    assert spec.sha256 == "c" * 64
+    assert spec.object_name == "host-assets.tar.zst"
+
+    Row.manifest_sha256 = "d" * 64
+    with pytest.raises(DeploymentStepError) as excinfo:
+        ComponentSpec.from_row(Row(), ENTRY)
+    assert excinfo.value.code == "release_manifest_mismatch"
 
 
 def test_component_spec_rejects_missing_object_digest():

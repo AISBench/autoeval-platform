@@ -137,7 +137,7 @@ API、Worker、Dispatcher 和 Reconciler 命令位于 `autoeval.entrypoints`，�
 
 接口输入输出、ORM 注册与实体外键见[数据契约与实体关系](../docs/platform/architecture/backend-data-model.md)。
 
-Harbor 运行中的任务详情通过 `summary.progress` 返回样本进度。`total_count` 来自本次子作业冻结的样本集合，`finish_count` 按已写出终态结果的样本去重，同一样本的多个 trial 只计一次。
+Harbor 运行中的任务详情通过 `summary.progress` 返回样本进度。`total_count` 来自本次子作业冻结的样本集合，`finish_count` 按已写出终态结果的样本去重，同一样本的多个 trial 只计一次；同时返回逐 completed trial 的 `cases[].score` 与实时 `score_count`、`score_sum`、`average_score`。
 
 测评接口、执行活动和监控实现在 `evaluation/`，规划观测和探测投递在
 `planning/`，Docker 与 SSH 执行器在 `resources/`。计费模型、额度、账本和

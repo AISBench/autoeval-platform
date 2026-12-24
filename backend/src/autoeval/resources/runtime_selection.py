@@ -10,20 +10,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from autoeval.catalog.datasets import dataset_asset_key
+
 COMPONENT_READY = "installed"
 ASSET_READY = "ready"
 
-# 数据集展示名 → 资产目录键；未登记的数据集不参与库存核对
-DATASET_ASSET_KEYS = {
-    "GPQA": "gpqa",
-    "MMMU-Pro": "mmmu_pro",
-    "DeepSWE": "deepswe",
-    "AutomationBench": "automation_bench",
-}
-
 
 def asset_key_for(dataset: str) -> str | None:
-    return DATASET_ASSET_KEYS.get(str(dataset or "").strip())
+    return dataset_asset_key(dataset)
 
 
 def dataset_version_matches(

@@ -37,6 +37,10 @@ type Monitor = {
   stages?: Record<string, { source?: string; stale?: boolean; status: string | null; finish_count: number | null; total_count: number | null; failed_count: number; timeout_count: number; cancelled_count?: number }>;
   finish_count?: number | null;
   total_count?: number | null;
+  score_count?: number | null;
+  score_sum?: number | null;
+  average_score?: number | null;
+  cases?: { sample_id?: string; state?: string; score?: number | null }[] | null;
   observed_at?: string;
   snapshot_kind?: string;
   progress_description?: string;
@@ -173,11 +177,22 @@ function progressView({ value, saved, error, terminal }: ProgressProps) {
   const waiting = terminal ? "未记录样本进度" : value?.collection_status === "waiting_tool" ? "等待作业启动" : stale ? "等待恢复采集" : "等待样本计数";
   const source = observation?.source === "archived_case_executions" ? "已归档"
     : known && (stale || kind === "last_observed" || (terminal && kind !== "final")) ? "最后观测" : "";
-  return { known, done, total, percent, stale, kind, waiting, source };
+  const averageCandidate = observation?.average_score ?? value?.average_score ?? saved?.average_score;
+  const countCandidate = observation?.score_count ?? value?.score_count ?? saved?.score_count;
+  const averageScore = typeof averageCandidate === "number" ? averageCandidate : null;
+  const scoreCount = typeof countCandidate === "number" ? countCandidate : null;
+  return { known, done, total, percent, stale, kind, waiting, source, averageScore, scoreCount };
+}
+
+function realtimeScoreText(average: number | null, count: number | null) {
+  if (average === null) return null;
+  const score = average >= 0 && average <= 1 ? `${(average * 100).toFixed(1)}%` : String(average);
+  return `实时得分：${score}${count !== null ? `（已判分 ${count} 个）` : ""}`;
 }
 
 function MonitorProgress({ value, saved, error, terminal }: ProgressProps) {
-  const { known, done, total, percent, stale, kind, waiting, source } = progressView({ value, saved, error, terminal });
+  const { known, done, total, percent, stale, kind, waiting, source, averageScore, scoreCount } = progressView({ value, saved, error, terminal });
+  const scoreText = realtimeScoreText(averageScore, scoreCount);
   return <div className={`run-progress ${kind}${terminal ? " terminal" : ""}${stale ? " stale" : ""}`} data-testid="run-progress">
     <div className="run-progress-head"><span>样本进度{source && `（${source}）`}</span>
       <b>{known ? `${done} / ${total} · ${percent}%` : waiting}</b>
@@ -189,6 +204,7 @@ function MonitorProgress({ value, saved, error, terminal }: ProgressProps) {
         <i style={known ? { width: `${percent}%` } : undefined} />
       </div>
     )}
+    {scoreText && <small className="run-realtime-score" data-testid="run-realtime-score">{scoreText}</small>}
     <OnlineBadcaseLine value={value?.online_badcase} />
   </div>;
 }
@@ -376,6 +392,7 @@ const environmentLabels: Record<string, string> = {
 const observationSources: Record<string, string> = {
   executor_lifecycle: "执行器状态",
   harbor_result_files: "Harbor 结果文件",
+  pier_result_files: "Pier 结果文件",
   archived_case_executions: "已归档样本",
 };
 
@@ -420,6 +437,8 @@ function MonitorJob({ name, result, attempts, group, terminal, error }: {
         {progress.known ? <>
           <span>{progress.done} / {progress.total} <small>{progress.source || "观测"}</small></span>
           <span className="run-progress-track"><i style={{ width: `${progress.percent}%` }} /></span>
+          {realtimeScoreText(progress.averageScore, progress.scoreCount) &&
+            <small data-testid="monitor-job-score">{realtimeScoreText(progress.averageScore, progress.scoreCount)}</small>}
         </> : <small>{progress.waiting}</small>}
       </span>
       <span data-label="Case 异常">{errors ? <span className="run-status warning">

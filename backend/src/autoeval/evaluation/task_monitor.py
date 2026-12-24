@@ -42,7 +42,7 @@ TRIAL_FIELDS = [
     "n_cancelled_trials",
     "n_retries",
 ]
-CASE_FIELDS = {"case_id", "trial_name", "status", "state", "score"}
+CASE_FIELDS = {"sample_id", "case_id", "trial_name", "status", "state", "score"}
 EXTENSION_FIELDS = {"dataset", "model", "status", "created_at", "updated_at"}
 ONLINE_BADCASE_COUNTERS = ("hits", "aborted", "max_out_len_hits", "wasted_chars", "wasted_ms")
 ONLINE_BADCASE_DETAIL_FIELDS = (
@@ -260,6 +260,12 @@ def normalize(task, identity, source, observed_at, *, snapshot_kind="live"):
             if isinstance(label, str):
                 statuses[label] = statuses.get(label, 0) + 1
         harbor["cases"] = {"total": len(harbor["cases"]), "statuses": statuses}
+    result_cases = (
+        harbor["cases"] if source in {"harbor_result_files", "pier_result_files"} else None
+    )
+    score_count = count("score_count")
+    score_sum = safe_number(task.get("score_sum"))
+    average_score = safe_number(task.get("average_score"))
     # No inference from status strings, container PID, or elapsed wall time.
     return {
         "source": source,
@@ -270,6 +276,10 @@ def normalize(task, identity, source, observed_at, *, snapshot_kind="live"):
         "tool_status": status,
         "finish_count": finished,
         "total_count": total,
+        "cases": result_cases,
+        "score_count": score_count,
+        "score_sum": score_sum,
+        "average_score": average_score,
         "progress_description": detail.get("description")
         if source == "local_monitor"
         else task.get("progress_description"),
@@ -304,6 +314,9 @@ def safe_task(task):
             "progress_description",
             "time_cost",
             "start_time",
+            "score_count",
+            "score_sum",
+            "average_score",
         ]
         if key in task
     }
@@ -437,6 +450,10 @@ async def save_observation(sessions, settings, binding_id, task, source, observe
                 "tool_status",
                 "finish_count",
                 "total_count",
+                "cases",
+                "score_count",
+                "score_sum",
+                "average_score",
                 "snapshot_kind",
                 "harbor",
                 "online_badcase",

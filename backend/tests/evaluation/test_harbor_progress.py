@@ -171,8 +171,11 @@ def test_pier_progress_reports_finished_trials(tmp_path):
     assert payload["source"] == "pier_result_files"
     assert payload["finish_count"] == 2
     assert payload["total_count"] == 2
+    assert payload["score_count"] == 1
+    assert payload["score_sum"] == 1.0
+    assert payload["average_score"] == 1.0
     assert payload["cases"] == [
-        {"sample_id": "abs-module-cache-flags", "state": "succeeded"},
+        {"sample_id": "abs-module-cache-flags", "state": "succeeded", "score": 1.0},
         {"sample_id": "abs-stepped-slices", "state": "failed"},
     ]
 
@@ -201,4 +204,203 @@ def test_pier_progress_maps_truncated_task_names(tmp_path):
     )
     payload = run_script(root)
     assert payload["finish_count"] == 1
-    assert payload["cases"] == [{"sample_id": case_id, "state": "succeeded"}]
+    assert payload["cases"] == [
+        {"sample_id": case_id, "state": "succeeded", "score": 1.0}
+    ]
+
+
+def test_pier_progress_projection_preserves_live_score_and_cases():
+    from autoeval.evaluation.task_monitor import normalize
+
+    task = {
+        "task_name": "job-1",
+        "status": "running",
+        "finish_count": 2,
+        "total_count": 4,
+        "score_count": 2,
+        "score_sum": 1.25,
+        "average_score": 0.625,
+        "cases": [
+            {"sample_id": "case-a", "state": "succeeded", "score": 1.0},
+            {"sample_id": "case-b", "state": "succeeded", "score": 0.25},
+        ],
+    }
+    projection = normalize(
+        task,
+        {"task_name": "job-1"},
+        "pier_result_files",
+        "2026-12-22T00:00:00Z",
+    )
+    assert projection["score_count"] == 2
+    assert projection["score_sum"] == 1.25
+    assert projection["average_score"] == 0.625
+    assert projection["cases"] == task["cases"]
+
+
+def test_harbor_progress_reports_fractional_live_score(tmp_path):
+    root = tmp_path / "job"
+    write_json(
+        root / "spec.json",
+        {
+            "compilation": {"config": {"subcommand": "harbor_agent"}},
+            "harbor_dispatch_contract": {"case_ids": ["case-a", "case-b"]},
+        },
+    )
+    for name, reward in (("case-a", 1), ("case-b", 0.25)):
+        write_json(
+            root / "output" / "results" / name / "result.json",
+            {
+                "task_name": name,
+                "finished_at": "2026-12-16T00:00:00Z",
+                "agent_execution": {},
+                "verifier_result": {"rewards": {"reward": reward}},
+            },
+        )
+    payload = run_script(root)
+    assert payload["score_count"] == 2
+    assert payload["score_sum"] == 1.25
+    assert payload["average_score"] == 0.625
+    assert [item.get("score") for item in payload["cases"]] == [1.0, 0.25]
+
+
+def test_pier_progress_clamps_negative_reward_to_zero(tmp_path):
+    root = tmp_path / "job"
+    _write_pier_spec(
+        root,
+        ["case-a"],
+        {"trial-a": "case-a", "trial-b": "case-a"},
+    )
+    write_json(
+        root / "spec.json",
+        {
+            "compilation": {"config": {"subcommand": "pier_agent"}},
+            "harbor_dispatch_contract": {
+                "dataset": "DeepSWE",
+                "case_ids": ["case-a"],
+                "aliases": {"trial-a": "case-a", "trial-b": "case-a"},
+            },
+        },
+    )
+    for trial, reward in (("trial-a", -0.5), ("trial-b", 1.0)):
+        write_json(
+            root / "output" / "jobs" / trial / "result.json",
+            {
+                "task_name": trial,
+                "finished_at": "2026-12-16T00:00:00Z",
+                "exception_info": None,
+                "verifier_result": {"rewards": {"reward": reward}},
+            },
+        )
+    payload = run_script(root)
+    assert payload["score_count"] == 2
+    assert payload["score_sum"] == 1.0
+    assert payload["average_score"] == 0.5
+    assert payload["cases"] == [
+        {"sample_id": "case-a", "state": "succeeded", "score": 0.5}
+    ]
+
+
+def test_harbor_progress_reads_automationbench_accuracy(tmp_path):
+    root = tmp_path / "job"
+    write_json(
+        root / "spec.json",
+        {
+            "compilation": {"config": {"subcommand": "harbor_agent"}},
+            "harbor_dispatch_contract": {
+                "dataset": "AutomationBench",
+                "case_ids": ["case-a"],
+            },
+        },
+    )
+    write_json(
+        root / "output" / "results" / "case-a" / "result.json",
+        {
+            "task_name": "case-a",
+            "finished_at": "2026-12-16T00:00:00Z",
+            "agent_execution": {},
+            "verifier_result": {"rewards": {"reward": 0.2, "accuracy": 0.75}},
+        },
+    )
+    payload = run_script(root)
+    assert payload["score_count"] == 1
+    assert payload["score_sum"] == 0.75
+    assert payload["average_score"] == 0.75
+    assert payload["cases"] == [
+        {"sample_id": "case-a", "state": "succeeded", "score": 0.75}
+    ]
+
+
+def test_harbor_progress_aggregates_repeated_trials_stably(tmp_path):
+    for index, rewards in enumerate(({"trial-a": 1, "trial-b": 0}, {"trial-a": 0, "trial-b": 1})):
+        root = tmp_path / f"job-{index}"
+        write_json(
+            root / "spec.json",
+            {
+                "compilation": {"config": {"subcommand": "harbor_agent"}},
+                "harbor_dispatch_contract": {
+                    "dataset": "DeepSWE",
+                    "case_ids": ["case-a"],
+                    "aliases": {"trial-a": "case-a", "trial-b": "case-a"},
+                },
+            },
+        )
+        for trial, reward in rewards.items():
+            write_json(
+                root / "output" / "results" / trial / "result.json",
+                {
+                    "task_name": trial,
+                    "finished_at": "2026-12-16T00:00:00Z",
+                    "agent_execution": {},
+                    "verifier_result": {"rewards": {"reward": reward}},
+                },
+            )
+        payload = run_script(root)
+        assert payload["finish_count"] == 1
+        assert payload["total_count"] == 1
+        assert payload["score_count"] == 2
+        assert payload["score_sum"] == 1.0
+        assert payload["average_score"] == 0.5
+        assert payload["cases"] == [
+            {"sample_id": "case-a", "state": "succeeded", "score": 0.5}
+        ]
+
+
+def test_harbor_progress_excludes_apply_failed_and_unscored_verifier(tmp_path):
+    root = tmp_path / "job"
+    write_json(
+        root / "spec.json",
+        {
+            "compilation": {"config": {"subcommand": "harbor_agent"}},
+            "harbor_dispatch_contract": {
+                "dataset": "DeepSWE",
+                "case_ids": ["case-a", "case-b"],
+            },
+        },
+    )
+    write_json(
+        root / "output" / "results" / "case-a" / "result.json",
+        {
+            "task_name": "case-a",
+            "finished_at": "2026-12-16T00:00:00Z",
+            "agent_execution": {},
+            "verifier_result": {"rewards": {"reward": 0, "apply_failed": 1}},
+        },
+    )
+    write_json(
+        root / "output" / "results" / "case-b" / "result.json",
+        {
+            "task_name": "case-b",
+            "finished_at": "2026-12-16T00:00:00Z",
+            "agent_execution": {},
+            "verifier_result": None,
+        },
+    )
+    payload = run_script(root)
+    assert payload["finish_count"] == 2
+    assert payload["total_count"] == 2
+    assert "score_count" not in payload
+    assert "average_score" not in payload
+    assert payload["cases"] == [
+        {"sample_id": "case-a", "state": "failed"},
+        {"sample_id": "case-b", "state": "succeeded"},
+    ]
