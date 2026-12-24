@@ -119,6 +119,160 @@ def llm_partial(dataset="GPQA"):
     return body, task
 
 
+def partial_agent():
+    task = {
+        "task_id": "AutomationBench",
+        "dataset": "AutomationBench",
+        "samples": [{"sample_id": name} for name in ("a", "b", "c", "d")],
+        "compilation": {"config": {"subcommand": "harbor_agent", "params": {}}},
+        "manifest_id": "m",
+        "manifest_sha256": "a" * 64,
+        "compilation_id": "c",
+        "tool": {"revision": "pinned"},
+        "subset_scope": "full",
+        "concurrency": 1,
+        "dataset_samples": 4,
+        "attempts": 1,
+    }
+    cases = [
+        {"case_id": "a", "attempt": 1, "status": "success", "score": 1.0},
+        {"case_id": "b", "attempt": 1, "status": "success", "score": 0.5},
+        {"case_id": "c", "attempt": 1, "status": "failed", "score": None},
+        {"case_id": "d", "attempt": 1, "status": "failed", "score": None},
+    ]
+    body = {
+        "schema_version": 1,
+        "tool": "ais_bench",
+        "subcommand": "harbor_agent",
+        "score_source": "ais_bench_results_json",
+        "case_count": len(cases),
+        "total_score": 0.375,
+        "cases": cases,
+    }
+    return body, task
+
+
+def test_observed_failed_cases_count_as_zero_only_for_complete_manifest():
+    body, task = partial_agent()
+    summary = tr.scored_summary(canonical_manifest(body), task)
+    assert summary["validity"] == "partial"
+    assert summary["scoring_status"] == "succeeded"
+    assert summary["accuracy"] == pytest.approx((1.0 + 0.5) / 4 * 100)
+    assert summary["metric_conversion"] == "failed_as_zero_case_accuracy"
+    assert summary["failed_samples_scored_zero"] is True
+    assert summary["failed_samples"] == 2 and summary["successful_samples"] == 2
+    assert summary["expected_samples"] == 4 and summary["missing_samples"] == 0
+    assert summary["upstream_total_score"] == 0.375
+
+    missing = copy.deepcopy(body)
+    missing["cases"] = missing["cases"][:3]
+    missing["case_count"] = 3
+    missing_summary = tr.scored_summary(canonical_manifest(missing), task)
+    assert missing_summary["missing_samples"] == 1
+    assert missing_summary["accuracy"] is None
+    assert missing_summary["scoring_status"] == "failed"
+    assert missing_summary["metric_conversion"] == "not_verified"
+
+    multi_trial = copy.deepcopy(task)
+    multi_trial["attempts"] = 2
+    multi_trial_summary = tr.scored_summary(canonical_manifest(body), multi_trial)
+    assert multi_trial_summary["accuracy"] is None
+    assert multi_trial_summary["metric_conversion"] == "not_verified"
+
+    llm = copy.deepcopy(body)
+    llm["subcommand"] = "llm_accuracy"
+    llm["tool"] = "ais_bench"
+    llm_summary = tr.scored_summary(
+        canonical_manifest(llm),
+        {**task, "compilation": {"config": {"subcommand": "llm_accuracy"}}},
+    )
+    assert llm_summary["accuracy"] is None
+
+
+async def test_multi_repeat_report_outputs_weighted_total_and_verifies(monkeypatch):
+    _, first_task = partial_agent()
+    first_task.update(
+        task_id="job-1",
+        repeat_index=1,
+        repeat_count=2,
+        samples=[{"sample_id": name} for name in ("a", "b")],
+    )
+    second_task = {
+        **first_task,
+        "task_id": "job-2",
+        "repeat_index": 2,
+        "samples": first_task["samples"]
+        + [{"sample_id": "c"}, {"sample_id": "d"}],
+    }
+    first_body = {
+        "schema_version": 1,
+        "tool": "ais_bench",
+        "subcommand": "harbor_agent",
+        "case_count": 2,
+        "cases": [
+            {"case_id": "a", "attempt": 1, "status": "success", "score": 1},
+            {"case_id": "b", "attempt": 1, "status": "success", "score": 1},
+        ],
+    }
+    second_body = {
+        **first_body,
+        "case_count": 4,
+        "cases": [
+            {"case_id": "a", "attempt": 1, "status": "success", "score": 1},
+            {"case_id": "b", "attempt": 1, "status": "success", "score": 1},
+            {"case_id": "c", "attempt": 1, "status": "failed", "score": None},
+            {"case_id": "d", "attempt": 1, "status": "failed", "score": None},
+        ],
+    }
+    run = SimpleNamespace(id=uuid.uuid4(), state="completed")
+    frozen = {
+        "remote_model": "model",
+        "execution_origin": "real",
+        "inputs": {"tasks": [first_task, second_task]},
+    }
+    snap = SimpleNamespace(canonical_body=frozen, sha256=tr.checksum(frozen))
+    rows = [
+        SimpleNamespace(id=uuid.uuid4(), object_key=key, sha256=tr.checksum(value), provenance=None)
+        for key, value in (("first", first_body), ("second", second_body))
+    ]
+    objects = {"first": first_body, "second": second_body}
+    added = []
+    monkeypatch.setattr(tr, "read_manifest", lambda settings, row: objects[row.object_key])
+    monkeypatch.setattr(
+        tr, "write_manifest", lambda settings, key, raw: objects.__setitem__(key, json.loads(raw))
+    )
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=run),
+        scalar=AsyncMock(side_effect=[snap, None, *rows]),
+        scalars=AsyncMock(return_value=[]),
+        add=added.append,
+        flush=AsyncMock(),
+    )
+    report = await tr.publish_task_report(session, None, run.id)
+    body = objects[report.object_key]
+    assert [d["summary"]["accuracy"] for d in body["datasets"]] == [100, 50]
+    assert body["validity"] == "partial"
+    assert body["summary"]["accuracy"] == pytest.approx((100 * 2 + 50 * 4) / 6)
+    assert body["summary"]["scoring_status"] == "partial"
+    assert body["summary"]["metric_scope"] == "selected_manifest"
+    assert body["summary"]["failed_samples_scored_zero"] is True
+    assert body["summary"]["expected_samples"] == 6
+    assert body["summary"]["failed_samples"] == 2
+    assert body["summary"]["successful_samples"] == 4
+    assert body["datasets"][1]["summary"]["metric_conversion"] == "failed_as_zero_case_accuracy"
+
+    monkeypatch.setattr("autoeval.reporting.report_integrity.read_manifest", tr.read_manifest)
+    assert await report_evidence_status(None, report, run, snap) == "verified"
+
+    report.summary["accuracy"] = 99
+    body["summary"]["accuracy"] = 99
+    assert await report_evidence_status(None, report, run, snap) == "invalid"
+    report.summary["accuracy"] = body["summary"]["accuracy"] = (100 * 2 + 50 * 4) / 6
+    body["summary"].pop("failed_samples_scored_zero")
+    report.summary.pop("failed_samples_scored_zero")
+    assert await report_evidence_status(None, report, run, snap) == "invalid"
+
+
 def test_follow_up_requires_all_frozen_attempts():
     task, original, native = inputs()
     task["attempts"] = 2
@@ -191,7 +345,16 @@ def test_llm_partial_uses_native_full_manifest_denominator(dataset):
     assert summary["accuracy"] == pytest.approx(100 / 3)
     assert summary["metric_conversion"] == "verified_native_summary"
     assert summary["failed_samples"] == 1
-    assert tr.scored_summary(raw, task, allow_partial_native=False)["accuracy"] is None
+    fallback = tr.scored_summary(raw, task, allow_partial_native=False)
+    assert fallback["accuracy"] == pytest.approx(100 / 3)
+    assert fallback["metric_conversion"] == "failed_as_zero_case_accuracy"
+    assert fallback["failed_samples_scored_zero"] is True
+    assert (
+        tr.scored_summary(raw, task, allow_partial_native=False, allow_failed_as_zero=False)[
+            "accuracy"
+        ]
+        is None
+    )
 
     zero = copy.deepcopy(body)
     zero["cases"][0]["score"] = 0
@@ -257,7 +420,12 @@ async def test_native_summary_republish_preserves_history_rounds_and_integrity(m
 
     run = SimpleNamespace(id=uuid.uuid4(), state="failed")
     old_body = report_body(
-        tr.scored_summary(canonical_manifest(body), task, allow_partial_native=False)
+        tr.scored_summary(
+            canonical_manifest(body),
+            task,
+            allow_partial_native=False,
+            allow_failed_as_zero=False,
+        )
     )
     source = SimpleNamespace(
         id=uuid.uuid4(),
@@ -297,7 +465,8 @@ async def test_native_summary_republish_preserves_history_rounds_and_integrity(m
     )
     assert previous is source and not source.is_current and report.is_current
     assert report.version == 2 and report.execution_round == 1
-    assert report.summary["accuracy"] is None
+    assert report.summary["accuracy"] == pytest.approx(69.91)
+    assert report.summary["metric_scope"] == "selected_manifest"
     assert report.summary["dataset_results"][0]["summary"]["accuracy"] == pytest.approx(69.91)
     assert report.summary["failed_samples"] == 1 and run.state == "failed"
     assert len(body["cases"]) == body["case_count"] == 113

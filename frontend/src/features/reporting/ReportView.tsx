@@ -32,6 +32,7 @@ type Summary = {
   dataset_samples: number;
   metric_scope: string;
   metric_conversion?: string;
+  failed_samples_scored_zero?: boolean;
   scoring_status?: string;
 };
 
@@ -204,10 +205,12 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
   const summary = result.summary;
   const accuracyLabel = summary.metric_conversion === "verified_native_summary"
     ? "（AISBench 原生总分）"
-    : result.validity === "partial" && verified && summary.accuracy != null &&
-        (summary.metric_scope === "successful_samples_only" || !summary.metric_scope)
-      ? "（仅成功样本）"
-      : "";
+    : summary.metric_conversion === "failed_as_zero_case_accuracy" || summary.failed_samples_scored_zero
+      ? "（失败样本按 0 分计入）"
+      : result.validity === "partial" && verified && summary.accuracy != null &&
+          (summary.metric_scope === "successful_samples_only" || !summary.metric_scope)
+        ? "（仅成功样本）"
+        : "";
   const scopeLabel = summary.subset_scope === "full" ? "全量" : summary.subset_scope === "lite" ? "Lite" : "未知";
 
   const baseline = result.baseline_comparison;
