@@ -92,6 +92,35 @@ def _valid_native_cases(cases, *, binary):
     return True
 
 
+def aggregate_accuracy(datasets):
+    """Weighted accuracy for a single dataset across repeats; multi-dataset stays unscored."""
+    if not datasets or len({d["dataset_key"] for d in datasets}) != 1:
+        return None
+    scores = []
+    for dataset in datasets:
+        summary = dataset.get("summary") or {}
+        accuracy = summary.get("accuracy")
+        expected = summary.get("expected_samples")
+        if (
+            not dataset.get("archive")
+            or type(accuracy) not in (int, float)
+            or not math.isfinite(accuracy)
+            or type(expected) is not int
+            or expected <= 0
+        ):
+            return None
+        scores.append((accuracy, expected))
+    if len(scores) == 1:
+        return scores[0][0]
+    return sum(accuracy * expected for accuracy, expected in scores) / sum(
+        expected for _, expected in scores
+    )
+
+
+def any_failed_samples_scored_zero(datasets):
+    return any((d.get("summary") or {}).get("failed_samples_scored_zero") is True for d in datasets)
+
+
 def native_summary_accuracy(body, task, cases, summary):
     """Return a native score only when it covers the exact frozen manifest."""
     expected = summary.get("expected_cases")
@@ -191,6 +220,7 @@ def scored_summary(
     require_attempt_group=False,
     legacy_deepswe_scores=False,
     allow_partial_native=True,
+    allow_failed_as_zero=True,
     legacy_latest_attempt=False,
 ):
     cases, summary = parse_output(
@@ -247,11 +277,50 @@ def scored_summary(
         if allow_partial_native and not require_attempt_group and not verified
         else None
     )
-    scored = verified or native_accuracy is not None
+    failed_as_zero_accuracy = None
+    if (
+        allow_failed_as_zero
+        and not verified
+        and native_accuracy is None
+        and not require_attempt_group
+        and required == 1
+        and not multi_trial
+        and summary["validity"] in {"partial", "failed"}
+        and summary["failed_cases"] > 0
+        and summary["missing_cases"] == 0
+        and not summary.get("verifier_apply_failed_attempts")
+        and summary["expected_cases"] > 0
+        and len(latest) == summary["expected_cases"]
+        and summary["attempt_count"] == summary["expected_cases"]
+        and all(case["attempt_no"] == 1 for case in latest.values())
+    ):
+        binary = not harbor
+        total_score = 0.0
+        for case in latest.values():
+            if case["status"] != "success":
+                continue
+            case_score = case["score"]
+            if not _number_in_range(case_score, 0, 1) or (
+                binary and case_score not in (0, 1)
+            ):
+                break
+            total_score += case_score
+        else:
+            failed_as_zero_accuracy = total_score / summary["expected_cases"] * 100
+    scored = (
+        verified or failed_as_zero_accuracy is not None or native_accuracy is not None
+    )
     return {
         **summary,
-        "accuracy": sum(scores) / len(scores) * 100 if verified else native_accuracy,
+        "accuracy": (
+            sum(scores) / len(scores) * 100
+            if verified
+            else failed_as_zero_accuracy
+            if failed_as_zero_accuracy is not None
+            else native_accuracy
+        ),
         "scoring_status": "succeeded" if scored else "failed",
+        **({"failed_samples_scored_zero": True} if failed_as_zero_accuracy is not None else {}),
         "subset_scope": task["subset_scope"],
         "dataset_samples": task.get("dataset_samples"),
         "expected_samples": summary["expected_cases"],
@@ -262,6 +331,8 @@ def scored_summary(
         "metric_scope": "selected_manifest",
         "metric_conversion": metric_conversion
         if verified
+        else "failed_as_zero_case_accuracy"
+        if failed_as_zero_accuracy is not None
         else "verified_native_summary"
         if scored
         else "not_verified",
@@ -445,6 +516,8 @@ async def publish_task_report(
     )
     previous = await asyncio.to_thread(read_manifest, settings, old) if old else None
     prior_sections = {section_key(d): d for d in (previous or {}).get("datasets", [])}
+    replay_prior = old is not None and not revisions
+    prior_summary = (previous or {}).get("summary") or {}
     if expected_report_sha256 and not old:
         raise ValueError("No current report matches the expected SHA-256")
     if old and revisions:
@@ -497,6 +570,11 @@ async def publish_task_report(
                 legacy_deepswe_scores=(
                     prior is not None and "verifier_apply_failed_attempts" not in prior
                 ),
+                allow_failed_as_zero=not replay_prior
+                or (
+                    prior is not None
+                    and prior.get("metric_conversion") == "failed_as_zero_case_accuracy"
+                ),
             )
             ref = {
                 "id": str(row.id),
@@ -517,11 +595,19 @@ async def publish_task_report(
         )
     await attach_measurement_times(session, run_id, datasets)
     complete = all(d["validity"] == "complete" for d in datasets)
+    legacy_top = replay_prior and prior_summary.get("accuracy") is None
+    accuracy = None if legacy_top else aggregate_accuracy(datasets)
     summary = {
-        "accuracy": None,
+        "accuracy": accuracy,
         "dataset_count": len({d["dataset_key"] for d in datasets}),
         **({"job_count": len(datasets)} if any("repeat_index" in d for d in datasets) else {}),
         "scoring_status": "succeeded" if complete else "partial",
+        **({"metric_scope": "selected_manifest"} if accuracy is not None else {}),
+        **(
+            {"failed_samples_scored_zero": True}
+            if any_failed_samples_scored_zero(datasets)
+            else {}
+        ),
         **{
             k: sum(d["summary"].get(k, 0) or 0 for d in datasets)
             for k in (
@@ -727,10 +813,17 @@ async def republish_native_summary(
         "validity": summary["validity"],
         "archive": archive,
     }
+    accuracy = aggregate_accuracy([section])
     aggregate = {
-        "accuracy": None,
+        "accuracy": accuracy,
         "dataset_count": 1,
         "scoring_status": "succeeded" if summary["validity"] == "complete" else "partial",
+        **({"metric_scope": "selected_manifest"} if accuracy is not None else {}),
+        **(
+            {"failed_samples_scored_zero": True}
+            if any_failed_samples_scored_zero([section])
+            else {}
+        ),
         "dataset_results": [{"dataset_key": section["dataset_key"], "summary": summary}],
     }
     for key in (

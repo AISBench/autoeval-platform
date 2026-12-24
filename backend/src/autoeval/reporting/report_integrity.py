@@ -92,12 +92,17 @@ def verify_report_body_sync(
                 return "invalid", None
         if body.get("schema_version") == "task-report.v2":
             from autoeval.catalog.datasets import canonical_manifest
-            from autoeval.reporting.task_reports import checksum, dataset_context, scored_summary
+            from autoeval.reporting.task_reports import (
+                aggregate_accuracy,
+                any_failed_samples_scored_zero,
+                checksum,
+                dataset_context,
+                scored_summary,
+            )
 
             execution_round = getattr(report, "execution_round", getattr(report, "version", 1))
             if (
                 checksum(snapshot.canonical_body) != snapshot.sha256
-                or body["summary"].get("accuracy") is not None
                 or body.get("round", execution_round) != execution_round
             ):
                 return "invalid", None
@@ -128,6 +133,8 @@ def verify_report_body_sync(
                             legacy_latest_attempt="incomplete_attempt_groups" not in d["summary"],
                             allow_partial_native=d["summary"].get("metric_conversion")
                             == "verified_native_summary",
+                            allow_failed_as_zero=d["summary"].get("metric_conversion")
+                            == "failed_as_zero_case_accuracy",
                             # Replay the scoring semantics used when the immutable report was built.
                             legacy_deepswe_scores="verifier_apply_failed_attempts" not in d["summary"],
                         )
@@ -138,6 +145,25 @@ def verify_report_body_sync(
                         return "invalid", None
                 elif d["validity"] == "complete":
                     return "invalid", None
+            summary = body["summary"]
+            summary_accuracy = summary.get("accuracy")
+            expected_accuracy = aggregate_accuracy(datasets)
+            new_scoring_format = (
+                "metric_scope" in summary
+                or "failed_samples_scored_zero" in summary
+                or any_failed_samples_scored_zero(datasets)
+            )
+            if expected_accuracy is None:
+                if summary_accuracy is not None:
+                    return "invalid", None
+            elif summary_accuracy != expected_accuracy and not (
+                summary_accuracy is None and not new_scoring_format
+            ):
+                return "invalid", None
+            if bool(summary.get("failed_samples_scored_zero")) != (
+                any_failed_samples_scored_zero(datasets)
+            ):
+                return "invalid", None
         return "verified", body
     except ClientError as exc:
         return (

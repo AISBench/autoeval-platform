@@ -32,6 +32,7 @@ type Summary = {
   dataset_samples: number;
   metric_scope: string;
   metric_conversion?: string;
+  failed_samples_scored_zero?: boolean;
   scoring_status?: string;
 };
 
@@ -204,10 +205,12 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
   const summary = result.summary;
   const accuracyLabel = summary.metric_conversion === "verified_native_summary"
     ? "（AISBench 原生总分）"
-    : result.validity === "partial" && verified && summary.accuracy != null &&
-        (summary.metric_scope === "successful_samples_only" || !summary.metric_scope)
-      ? "（仅成功样本）"
-      : "";
+    : summary.metric_conversion === "failed_as_zero_case_accuracy" || summary.failed_samples_scored_zero
+      ? "（失败样本按 0 分计入）"
+      : result.validity === "partial" && verified && summary.accuracy != null &&
+          (summary.metric_scope === "successful_samples_only" || !summary.metric_scope)
+        ? "（仅成功样本）"
+        : "";
   const scopeLabel = summary.subset_scope === "full" ? "全量" : summary.subset_scope === "lite" ? "Lite" : "未知";
 
   const baseline = result.baseline_comparison;
@@ -284,10 +287,18 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
                 const hasEvidence = report.evidence_status === "verified" && dataset.evidence_status === "verified";
                 const comparison = dataset.baseline_comparison;
                 const tokens = hasEvidence ? dataset.summary.token_coverage : null;
+                const accuracy = hasEvidence ? dataset.summary.accuracy : null;
+                const failedZero = accuracy != null && dataset.summary.failed_samples_scored_zero === true ||
+                  accuracy != null && dataset.summary.metric_conversion === "failed_as_zero_case_accuracy";
+                const nativeTotal = accuracy != null &&
+                  dataset.summary.metric_conversion === "verified_native_summary";
                 return <tr key={measurementLabel(dataset)}>
                   <td>{measurementLabel(dataset)}</td>
                   <td>{dataset.summary.successful_samples ?? "—"}/{dataset.summary.expected_samples ?? "—"} · {validityLabels[dataset.validity] ?? dataset.validity}</td>
-                  <td>{formatAccuracy(hasEvidence ? dataset.summary.accuracy : null)}</td>
+                  <td>{formatAccuracy(accuracy)}
+                    {failedZero && <small className="report-accuracy-note">失败样本按 0 分计入</small>}
+                    {nativeTotal && <small className="report-accuracy-note">AISBench 原生总分</small>}
+                  </td>
                   {repeated && <>
                     <td>{dataset.actual_duration_sec == null ? "—" : `${dataset.actual_duration_sec.toFixed(1)} 秒`}</td>
                     <td>{tokens?.input_tokens_known_sum ?? "—"} / {tokens?.output_tokens_known_sum ?? "—"}</td>

@@ -2,11 +2,13 @@
 
 ## 业务约束
 
-一次任务保留追加式报告版本，只有一份当前报告；`evaluation_report.version` 是报告版本，`execution_round` 是成绩所属的真实执行轮次。task-report.v2 内的 datasets 分别保存各数据集冻结参数、成绩、标准基线来源和证据引用；顶层 accuracy 为 null。原 gpqa-report.v1、planned-report.v1 继续可读。
+一次任务保留追加式报告版本，只有一份当前报告；`evaluation_report.version` 是报告版本，`execution_round` 是成绩所属的真实执行轮次。task-report.v2 内的 datasets 分别保存各数据集冻结参数、成绩、标准基线来源和证据引用；单数据集顶层 accuracy（含完整与续跑报告）均按各 repeat 的预期样本数加权汇总，多数据集仍为 null；任务详情“判分准确率”和报告“数据集结果”表同步展示加权、失败样本计零或原生总分说明。原 gpqa-report.v1、planned-report.v1 继续可读。
+
+已观测到的失败 Case 在预期样本完整（`missing_cases = 0`）且所有工具均为单次尝试（每个冻结样本恰好一条 `attempt = 1`）时按 0 分计入准确性，包括全部样本失败的 `validity = failed` 场景；使用“成功 Case 得分总和 / 预期样本数”计算，并标记 `metric_conversion = failed_as_zero_case_accuracy` 与 `failed_samples_scored_zero = true`。`validity` 保留 partial / failed，失败 / 成功 / 预期样本数与 `upstream_total_score` 保留。缺测样本不补零，多 trial、同一样本多次尝试、attempt-group 与 DeepSWE `apply_failed` 保持原口径。可核验的 AISBench 原生汇总优先使用 `verified_native_summary`。报告完整性校验只信任带归档且重放成功的分组，按同一口径重放并核对顶层加权总分，同时兼容旧报告顶层空分；无修订重投沿用旧报告口径并返回原报告。
 
 原始状态事件、Case 尝试、UnifiedCollection 不改写。明确执行恢复完成操作时，追加 results_recovered 事件保存旧状态和旧数据集摘要，再更新当前状态与监控投影。result_archive_revision 追加保存恢复结果，记录父归档 UUID / SHA-256、原快照哈希、恢复原因、操作者、方法版本以及每份评分源文件的 SHA-256。修订表示对同一次执行的证据恢复，不新增测评尝试。
 
-恢复要求终态任务、样本身份 / trial 名称 / 结束时间一致，两份原生 accuracy 一致且无执行异常。拒绝缺失、额外 trial、来源哈希不一致、修改原执行事实。Harbor 未知 token 保持 null。
+恢复要求终态任务、样本身份 / trial 名称 / 结束时间一致，两份原生 accuracy 一致且无执行异常。拒绝缺失、额外 trial、来源哈希不一致、修改原执行事实。Harbor 未知 token 保持 null。DeepSWE 挂载恢复沿用同一 `scored_summary` 计分口径：无缺测的部分执行失败按 0 分计入并标记 `failed_as_zero_case_accuracy`，全部失败（`validity = failed`）、缺测或 `apply_failed` 仍拒绝。
 
 报告发布显式选择修订 UUID，同内容重复发布幂等。已发布报告保持不可变。对已有首轮报告追加恢复版本时，必须提供当前报告的 SHA-256。平台保留原报告及其他测评的归档，只更新所选测评的证据与得分。已进入后续执行轮次的报告不能用首轮原始产物恢复。
 
