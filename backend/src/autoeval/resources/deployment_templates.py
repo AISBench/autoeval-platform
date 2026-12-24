@@ -9,12 +9,8 @@ from __future__ import annotations
 
 from pathlib import PurePosixPath
 
-DATASET_KEYS = {
-    "GPQA": "gpqa",
-    "MMMU-Pro": "mmmu_pro",
-    "DeepSWE": "deepswe",
-    "AutomationBench": "automation_bench",
-}
+from autoeval.catalog.datasets import dataset_asset_key
+
 SCENARIO_BY_FAMILY = {
     "aisbench": "llm_accuracy",
     "harbor": "harbor_agent",
@@ -44,10 +40,6 @@ BFCL_PROJECT_ROOT = "/tmp/autoeval-bfcl"
 
 def default_mount_target(scenario: str) -> str | None:
     return AISBENCH_DATASETS_TARGET if scenario == "llm_accuracy" else None
-
-
-def dataset_asset_key(dataset: str) -> str | None:
-    return DATASET_KEYS.get(str(dataset or "").strip())
 
 
 def image_digest(image_id: str | None) -> str | None:

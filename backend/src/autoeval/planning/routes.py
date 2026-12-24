@@ -296,7 +296,11 @@ async def rename_compilation(compilation_id: uuid.UUID, body: CompilationName, r
 @router.get("/options", response_model=ObjectPageEnvelope[PlanningOptions])
 async def options(request: Request, offset: int = 0, limit: int = 100, include_test: bool = False):
     from autoeval.catalog.models import EvaluationProfile
-    from autoeval.catalog.profiles import allowed_manifest_ids, applicable_profile
+    from autoeval.catalog.profiles import (
+        allowed_manifest_ids,
+        applicable_profile,
+        visible_profile_clause,
+    )
 
     if offset < 0 or not 1 <= limit <= 200:
         raise HTTPException(422, "Invalid pagination")
@@ -314,9 +318,7 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
             select(CompilationDisplayName.compilation_id, CompilationDisplayName.name)
             .where(CompilationDisplayName.compilation_id.in_([c.id for c in compilations]))
         )).all())
-        visible_profile = True if include_test else ~EvaluationProfile.profile_key.bool_op("~")(
-            r"^(fixture-[a-f0-9]{32}|browser-[a-f0-9]{12}|pipeline-[a-f0-9]{32})$"
-        )
+        visible_profile = visible_profile_clause(include_test)
         profiles = list(
             await session.scalars(
                 select(EvaluationProfile)
@@ -380,6 +382,7 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
                 config=c.payload.get("config") or {},
                 runtime_config=c.payload.get("runtime_config") or {},
                 archived_manifest_ids=archived,
+                visible_profile=None if include_test else visible_profile,
                 cache=scope_cache,
             )
         manifest_dataset = {}

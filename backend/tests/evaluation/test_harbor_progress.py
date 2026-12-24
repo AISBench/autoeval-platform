@@ -263,6 +263,73 @@ def test_harbor_progress_reports_fractional_live_score(tmp_path):
     assert [item.get("score") for item in payload["cases"]] == [1.0, 0.25]
 
 
+def test_pier_progress_clamps_negative_reward_to_zero(tmp_path):
+    root = tmp_path / "job"
+    _write_pier_spec(
+        root,
+        ["case-a"],
+        {"trial-a": "case-a", "trial-b": "case-a"},
+    )
+    write_json(
+        root / "spec.json",
+        {
+            "compilation": {"config": {"subcommand": "pier_agent"}},
+            "harbor_dispatch_contract": {
+                "dataset": "DeepSWE",
+                "case_ids": ["case-a"],
+                "aliases": {"trial-a": "case-a", "trial-b": "case-a"},
+            },
+        },
+    )
+    for trial, reward in (("trial-a", -0.5), ("trial-b", 1.0)):
+        write_json(
+            root / "output" / "jobs" / trial / "result.json",
+            {
+                "task_name": trial,
+                "finished_at": "2026-12-16T00:00:00Z",
+                "exception_info": None,
+                "verifier_result": {"rewards": {"reward": reward}},
+            },
+        )
+    payload = run_script(root)
+    assert payload["score_count"] == 2
+    assert payload["score_sum"] == 1.0
+    assert payload["average_score"] == 0.5
+    assert payload["cases"] == [
+        {"sample_id": "case-a", "state": "succeeded", "score": 0.5}
+    ]
+
+
+def test_harbor_progress_reads_automationbench_accuracy(tmp_path):
+    root = tmp_path / "job"
+    write_json(
+        root / "spec.json",
+        {
+            "compilation": {"config": {"subcommand": "harbor_agent"}},
+            "harbor_dispatch_contract": {
+                "dataset": "AutomationBench",
+                "case_ids": ["case-a"],
+            },
+        },
+    )
+    write_json(
+        root / "output" / "results" / "case-a" / "result.json",
+        {
+            "task_name": "case-a",
+            "finished_at": "2026-12-16T00:00:00Z",
+            "agent_execution": {},
+            "verifier_result": {"rewards": {"reward": 0.2, "accuracy": 0.75}},
+        },
+    )
+    payload = run_script(root)
+    assert payload["score_count"] == 1
+    assert payload["score_sum"] == 0.75
+    assert payload["average_score"] == 0.75
+    assert payload["cases"] == [
+        {"sample_id": "case-a", "state": "succeeded", "score": 0.75}
+    ]
+
+
 def test_harbor_progress_aggregates_repeated_trials_stably(tmp_path):
     for index, rewards in enumerate(({"trial-a": 1, "trial-b": 0}, {"trial-a": 0, "trial-b": 1})):
         root = tmp_path / f"job-{index}"

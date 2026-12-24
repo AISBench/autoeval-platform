@@ -76,7 +76,7 @@ with tempfile.NamedTemporaryFile(dir='tmp', suffix='_params.py') as f:
 """
 
 # Harbor/Pier 作业的运行中观测脚本：按 result.json 统计完成数，并给出逐 case 状态
-HARBOR_PROGRESS_SCRIPT = """import json, os, sys
+HARBOR_PROGRESS_SCRIPT = """import json, math, os, sys
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -89,6 +89,7 @@ if subcommand not in ('harbor_agent', 'pier_agent'):
     raise SystemExit(0)
 
 contract = spec.get('harbor_dispatch_contract') or {}
+dataset = contract.get('dataset')
 expected = set(contract.get('case_ids', []))
 aliases = dict(contract.get('aliases', {}))
 if subcommand == 'pier_agent':
@@ -129,7 +130,8 @@ for path in sorted(output.rglob('result.json')):
     failed = bool(result.get('exception_info'))
     verifier = result.get('verifier_result')
     rewards = verifier.get('rewards') if isinstance(verifier, dict) else None
-    reward = rewards.get('reward') if isinstance(rewards, dict) else None
+    reward_key = 'accuracy' if dataset == 'AutomationBench' else 'reward'
+    reward = rewards.get(reward_key) if isinstance(rewards, dict) else None
     apply_failed = isinstance(rewards, dict) and rewards.get('apply_failed') == 1
     if apply_failed:
         failed = True
@@ -137,9 +139,11 @@ for path in sorted(output.rglob('result.json')):
     if (
         isinstance(reward, (int, float))
         and not isinstance(reward, bool)
+        and math.isfinite(reward)
         and not apply_failed
     ):
-        trial_scores.setdefault(case_id, []).append(float(reward))
+        # 与最终报告口径保持一致：Agent 负奖励按 0 分计入
+        trial_scores.setdefault(case_id, []).append(max(0.0, float(reward)))
 
 cases = []
 for case_id in sorted(states)[:1000]:

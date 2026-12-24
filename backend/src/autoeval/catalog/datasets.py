@@ -17,6 +17,37 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from autoeval.catalog.models import Asset, AssetVersion, DatasetManifest
 
+# 平台业务数据集名 → 部署库存/发布索引中的规范资产键
+DATASET_ASSET_KEYS = {
+    "GPQA": "gpqa",
+    "MMMU-Pro": "mmmu_pro",
+    "DeepSWE": "deepswe",
+    "AutomationBench": "automation_bench",
+}
+# 兼容历史目录资产键与部署资产键；options、范围校验与提交校验共用同一集合
+DATASET_ASSET_ALIASES = {
+    "GPQA": frozenset({"gpqa", "gpqa-diamond", "GPQA_Diamond", "GPQA"}),
+    "MMMU-Pro": frozenset({"mmmu_pro", "MMMU-Pro"}),
+    "DeepSWE": frozenset({"deepswe", "DeepSWE"}),
+    "AutomationBench": frozenset({"automation_bench", "AutomationBench"}),
+}
+
+
+def dataset_asset_key(dataset: str | None) -> str | None:
+    """返回数据集的规范部署资产键。"""
+    return DATASET_ASSET_KEYS.get(str(dataset or "").strip())
+
+
+def dataset_asset_aliases(dataset: str | None) -> set[str]:
+    """返回数据集的全部兼容资产键别名。"""
+    name = str(dataset or "").strip()
+    return set(DATASET_ASSET_ALIASES.get(name, {name}))
+
+
+def manifest_dataset_matches(dataset: str | None, asset_key: str | None) -> bool:
+    """清单所属资产键是否与数据集身份一致（兼容历史别名）。"""
+    return str(asset_key or "") in dataset_asset_aliases(dataset)
+
 
 class SampleRef(BaseModel):
     model_config = ConfigDict(extra="forbid")

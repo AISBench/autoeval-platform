@@ -726,25 +726,28 @@ def execute_runtime_component(
             report("verifying", 0)
         log("verifying", "目标机已存在同一镜像，跳过下载与导入")
         actual = actual or expected
+        # 旧节点适配器只能比较镜像摘要，未实际计算内容身份时不得声明按 image_content_id 校验
+        verified_by = (
+            "image_content_id"
+            if hasattr(node, "image_identity") and spec.image_content_id
+            else "image_identity"
+        )
+        content_id = spec.image_content_id if verified_by == "image_content_id" else None
         return {
             "state": "skipped",
             "stage": "verifying",
             "transferred_bytes": 0,
             "image_id": spec.image_id,
             "image_digest": actual,
-            "image_content_id": spec.image_content_id,
-            "identity_verified_by": (
-                "image_content_id" if spec.image_content_id else "image_identity"
-            ),
+            "image_content_id": content_id,
+            "identity_verified_by": verified_by,
             "cache_hit": True,
             "receipt": {
                 "kind": "runtime",
                 "image_id": spec.image_id,
                 "image_digest": actual,
-                "image_content_id": spec.image_content_id,
-                "identity_verified_by": (
-                    "image_content_id" if spec.image_content_id else "image_identity"
-                ),
+                "image_content_id": content_id,
+                "identity_verified_by": verified_by,
                 "object_sha256": spec.sha256,
                 "cache_hit": True,
                 "resumed_from": 0,
@@ -808,9 +811,12 @@ def execute_runtime_component(
             actual = _image_identity_actual(identity)
             matched = _image_identity_matches(identity, expected, spec.image_content_id)
             loaded_content_id = _image_content_id(identity)
+            verified_by = "image_content_id" if spec.image_content_id else "image_identity"
         else:
             actual = node.image_digest(spec.image_id)
             matched = actual is not None and _image_digest(actual) == expected
+            loaded_content_id = None
+            verified_by = "image_identity"
         if not matched or not actual:
             raise DeploymentStepError(
                 "image_identity_mismatch",
@@ -821,24 +827,29 @@ def execute_runtime_component(
                     "loaded_reference": loaded_reference,
                 },
             )
-        identity_verified_by = "image_content_id" if spec.image_content_id else "image_identity"
+        identity_verified_by = verified_by
     # 入库记录目标机实际可用的镜像 ID：containerd 与 classic daemon 的 Id 口径可能不同，
     # 后续创建任务容器必须使用目标机自己的 Docker 能解析的 ID。
     node.remove(remote)
+    resolved_content_id = (
+        loaded_content_id or spec.image_content_id
+        if hasattr(node, "image_identity")
+        else None
+    )
     return {
         "state": "succeeded",
         "stage": "verifying",
         "transferred_bytes": fetched.transferred_bytes,
         "image_id": spec.image_id,
         "image_digest": actual,
-        "image_content_id": loaded_content_id or spec.image_content_id,
+        "image_content_id": resolved_content_id,
         "identity_verified_by": identity_verified_by,
         "cache_hit": fetched.cache_hit,
         "receipt": {
             "kind": "runtime",
             "image_id": spec.image_id,
             "image_digest": actual,
-            "image_content_id": loaded_content_id or spec.image_content_id,
+            "image_content_id": resolved_content_id,
             "identity_verified_by": identity_verified_by,
             "loaded_reference": loaded_reference,
             "object_sha256": spec.sha256,

@@ -10,7 +10,7 @@ from sqlalchemy import case, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import aliased
 
-from autoeval.catalog.datasets import canonical_manifest
+from autoeval.catalog.datasets import canonical_manifest, dataset_asset_aliases
 from autoeval.catalog.models import (
     Asset,
     AssetVersion,
@@ -41,6 +41,20 @@ class ProfileInput(BaseModel):
     compilation_id: uuid.UUID | None = None
 
 
+TEST_PROFILE_KEY_PATTERN = (
+    r"^(fixture-[a-f0-9]{32}|browser-[a-f0-9]{12}|pipeline-[a-f0-9]{32})$"
+)
+
+
+def visible_profile_clause(include_test: bool):
+    """选项接口隐藏测试 Profile；显式 include_test 时不过滤。"""
+    return (
+        True
+        if include_test
+        else ~EvaluationProfile.profile_key.bool_op("~")(TEST_PROFILE_KEY_PATTERN)
+    )
+
+
 def applicable_profile(dataset, compilation_id):
     scoped = aliased(EvaluationProfile)
     has_scoped_profile = (
@@ -59,18 +73,6 @@ PROFILE_FAMILY_BY_SUBCOMMAND = {
     "llm_accuracy": "aisbench",
     "harbor_agent": "harbor",
     "pier_agent": "pier",
-}
-DATASET_ASSET_KEYS = {
-    "GPQA": "gpqa",
-    "MMMU-Pro": "mmmu_pro",
-    "DeepSWE": "deepswe",
-    "AutomationBench": "automation_bench",
-}
-DATASET_ASSET_ALIASES = {
-    "GPQA": {"gpqa-diamond", "gpqa", "GPQA"},
-    "MMMU-Pro": {"MMMU-Pro", "mmmu_pro"},
-    "DeepSWE": {"DeepSWE", "deepswe"},
-    "AutomationBench": {"AutomationBench", "automation_bench"},
 }
 
 
@@ -92,6 +94,7 @@ async def allowed_manifest_ids(
     runtime_config,
     archived_manifest_ids=(),
     resource_ids=None,
+    visible_profile=None,
     cache=None,
 ):
     """当前执行配置/执行镜像可选的样本清单集合。
@@ -159,11 +162,11 @@ async def allowed_manifest_ids(
         has_inventory, assets = await _cached(cache, inventory_key, load_inventory)
         if has_inventory:
             scoped = True
-            asset_key = DATASET_ASSET_KEYS.get(str(dataset_name))
+            asset_aliases = dataset_asset_aliases(dataset_name)
             deployed_versions = {
                 str(row.dataset_version)
                 for row in assets
-                if asset_key is not None and str(row.dataset_key) == asset_key
+                if str(row.dataset_key) in asset_aliases
             }
 
     async def load_manifest_rows():
@@ -181,7 +184,7 @@ async def allowed_manifest_ids(
                 .join(Asset, Asset.id == AssetVersion.asset_id)
                 .where(
                     Asset.kind == "dataset",
-                    Asset.asset_key.in_(sorted(DATASET_ASSET_ALIASES.get(str(dataset_name), {str(dataset_name)}))),
+                    Asset.asset_key.in_(sorted(dataset_asset_aliases(dataset_name))),
                 )
             )
         ).all()
@@ -212,16 +215,17 @@ async def allowed_manifest_ids(
         matching_manifests = {str(row.id) for row in manifest_rows}
 
     async def load_profiles():
-        return list(
-            await session.scalars(
-                select(EvaluationProfile).where(
-                    applicable_profile(dataset_name, compilation_id)
-                )
-            )
+        statement = select(EvaluationProfile).where(
+            applicable_profile(dataset_name, compilation_id)
         )
+        if visible_profile is not None:
+            statement = statement.where(visible_profile)
+        return list(await session.scalars(statement))
 
     profile_rows = await _cached(
-        cache, ("profiles", str(dataset_name), str(compilation_id)), load_profiles
+        cache,
+        ("profiles", str(dataset_name), str(compilation_id), id(visible_profile)),
+        load_profiles,
     )
     if family:
         # 指定工具族后严格匹配；仅保留未声明工具族的旧 Profile 以兼容历史登记，

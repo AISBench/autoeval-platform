@@ -376,6 +376,35 @@ def test_runtime_component_rejects_declared_content_identity_mismatch():
     assert excinfo.value.details["actual_content_id"].startswith("sha256:")
 
 
+def test_runtime_component_without_image_identity_reports_digest_method():
+    content_id = "sha256:" + "9" * 64
+    skipped = execute_runtime_component(
+        runtime_spec(image_content_id=content_id),
+        source=FakeSource(),
+        node=FakeNode(image=IMAGE_DIGEST),
+        key_prefix="p",
+        log=lambda *_: None,
+    )
+    assert skipped["state"] == "skipped"
+    assert skipped["identity_verified_by"] == "image_identity"
+    assert skipped["image_content_id"] is None
+    assert skipped["receipt"]["identity_verified_by"] == "image_identity"
+    assert skipped["receipt"]["image_content_id"] is None
+
+    succeeded = execute_runtime_component(
+        runtime_spec(image_content_id=content_id, force=True),
+        source=FakeSource(),
+        node=FakeNode(image=None, image_after_load=IMAGE_DIGEST),
+        key_prefix="p",
+        log=lambda *_: None,
+    )
+    assert succeeded["state"] == "succeeded"
+    assert succeeded["identity_verified_by"] == "image_identity"
+    assert succeeded["image_content_id"] is None
+    assert succeeded["receipt"]["identity_verified_by"] == "image_identity"
+    assert succeeded["receipt"]["image_content_id"] is None
+
+
 def test_runtime_component_accepts_matching_declared_content_identity():
     node_document = {
         "Id": "sha256:" + "d" * 64,

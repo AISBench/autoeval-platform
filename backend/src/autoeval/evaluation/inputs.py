@@ -4,7 +4,7 @@ import copy
 from fastapi import HTTPException
 
 from autoeval.catalog.adaptor_versions import EXECUTION_ADAPTORS
-from autoeval.catalog.datasets import DatasetManifest, read_manifest
+from autoeval.catalog.datasets import DatasetManifest, manifest_dataset_matches, read_manifest
 from autoeval.catalog.standard_inputs import StandardInputCompilation, StandardInputVersion
 from autoeval.planning.planning_engine import PLANNER_REVISION, apply_concurrency, selected_samples
 from autoeval.resources.models import TargetBinding
@@ -16,11 +16,6 @@ async def target_data(session, target_id):
     if target is None:
         raise HTTPException(404, "Target not found")
     return {"base_url": target.base_url, "model": target.remote_model}
-
-
-def manifest_dataset_matches(dataset, asset_key):
-    aliases = {"GPQA": {"GPQA", "GPQA_Diamond", "gpqa-diamond"}}
-    return asset_key in aliases.get(dataset, {dataset})
 
 
 async def resolve_inputs(session, settings, body, *, preflight=False, preview=False):
