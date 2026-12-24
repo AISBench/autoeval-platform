@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import shlex
 import time
 import uuid
@@ -402,6 +403,8 @@ class ComponentSpec:
     # 数据集资产包：部署时下载、传输并解包到对应绑定目录
     archives: tuple[dict, ...] = ()
     asset_prefix: str = ""
+    # 发布清单可选记录的跨 Docker 存储后端稳定内容指纹（新发布格式）
+    image_content_id: str | None = None
 
     @classmethod
     def from_row(
@@ -412,9 +415,9 @@ class ComponentSpec:
     ) -> ComponentSpec:
         objects = {item.get("name"): item for item in entry.get("objects") or []}
         entry_manifest = str(entry.get("manifest_sha256") or "").strip()
-        if (
-            row.component_kind != DATASET_COMPONENT
-            and entry_manifest != str(row.manifest_sha256)
+        host = entry.get("host_assets") or {}
+        if row.component_kind == RUNTIME_COMPONENT and entry_manifest != str(
+            row.manifest_sha256
         ):
             raise DeploymentStepError(
                 "release_manifest_mismatch",
@@ -424,9 +427,20 @@ class ComponentSpec:
                     "actual": entry_manifest or None,
                 },
             )
+        # 宿主机辅助资产的冻结摘要是资产对象摘要，与发布清单摘要分属不同身份
+        if row.component_kind == HOST_ASSET_COMPONENT:
+            declared_host = str(host.get("sha256") or "").strip()
+            if declared_host != str(row.manifest_sha256):
+                raise DeploymentStepError(
+                    "release_manifest_mismatch",
+                    "发布索引宿主机辅助资产摘要与部署任务冻结摘要不一致，请重新提交部署",
+                    {
+                        "expected": str(row.manifest_sha256),
+                        "actual": declared_host or None,
+                    },
+                )
         object_name = row.object_name or RUNTIME_OBJECT
         declared = objects.get(object_name) or {}
-        host = entry.get("host_assets") or {}
         # Runtime 传输必须按发布对象摘要校验；索引缺少对象摘要时明确拒绝，不能用清单摘要顶替
         if row.component_kind == RUNTIME_COMPONENT and not declared.get("sha256"):
             raise DeploymentStepError(
@@ -499,6 +513,11 @@ class ComponentSpec:
             sha256=str(declared.get("sha256") or row.manifest_sha256),
             size=declared.get("size"),
             image_id=entry.get("image_id") if row.component_kind == RUNTIME_COMPONENT else None,
+            image_content_id=(
+                entry.get("image_content_id")
+                if row.component_kind == RUNTIME_COMPONENT
+                else None
+            ),
             target_dir=row.target_dir or host.get("target_dir"),
             asset_key=row.component_key if row.component_kind == HOST_ASSET_COMPONENT else None,
             asset_version=(
@@ -588,10 +607,14 @@ def _image_identity_digests(document: dict | None) -> set[str]:
     return digests
 
 
-def _image_identity_matches(document: dict | None, expected: str) -> bool:
+def _image_identity_matches(
+    document: dict | None, expected: str, expected_content_id: str | None = None
+) -> bool:
     if not isinstance(document, dict):
         return False
     expected_digest = _image_digest(expected)
+    if expected_content_id:
+        return _image_content_id(document) == _image_digest(expected_content_id)
     if expected_digest in _image_identity_digests(document):
         return True
     # 兼容只返回单个 Id 的轻量测试节点/旧适配器
@@ -694,7 +717,7 @@ def execute_runtime_component(
     if hasattr(node, "image_identity"):
         identity = node.image_identity(spec.image_id)
         actual = _image_identity_actual(identity)
-        matched = _image_identity_matches(identity, expected)
+        matched = _image_identity_matches(identity, expected, spec.image_content_id)
     else:
         actual = node.image_digest(spec.image_id)
         matched = actual is not None and _image_digest(actual) == expected
@@ -703,17 +726,28 @@ def execute_runtime_component(
             report("verifying", 0)
         log("verifying", "目标机已存在同一镜像，跳过下载与导入")
         actual = actual or expected
+        # 旧节点适配器只能比较镜像摘要，未实际计算内容身份时不得声明按 image_content_id 校验
+        verified_by = (
+            "image_content_id"
+            if hasattr(node, "image_identity") and spec.image_content_id
+            else "image_identity"
+        )
+        content_id = spec.image_content_id if verified_by == "image_content_id" else None
         return {
             "state": "skipped",
             "stage": "verifying",
             "transferred_bytes": 0,
             "image_id": spec.image_id,
             "image_digest": actual,
+            "image_content_id": content_id,
+            "identity_verified_by": verified_by,
             "cache_hit": True,
             "receipt": {
                 "kind": "runtime",
                 "image_id": spec.image_id,
                 "image_digest": actual,
+                "image_content_id": content_id,
+                "identity_verified_by": verified_by,
                 "object_sha256": spec.sha256,
                 "cache_hit": True,
                 "resumed_from": 0,
@@ -729,11 +763,28 @@ def execute_runtime_component(
         report("verifying", fetched.size)
     log("installing", "docker load 完成，复核导入后镜像身份")
     loaded_reference = _loaded_image_reference(load_output)
+    identity_verified_by = None
+    loaded_content_id = None
     if hasattr(node, "image_identity") and loaded_reference:
         loaded_identity = node.image_identity(loaded_reference)
         actual = _image_identity_actual(loaded_identity)
-        matched = _image_identity_matches(loaded_identity, expected)
-        if not actual or not matched:
+        matched = _image_identity_matches(loaded_identity, expected, spec.image_content_id)
+        loaded_content_id = _image_content_id(loaded_identity)
+        if spec.image_content_id:
+            if not actual or not matched:
+                raise DeploymentStepError(
+                    "image_identity_mismatch",
+                    "导入后镜像内容身份与清单不一致",
+                    {
+                        "expected": expected,
+                        "expected_content_id": _image_digest(spec.image_content_id),
+                        "actual": actual,
+                        "actual_content_id": loaded_content_id,
+                        "loaded_reference": loaded_reference,
+                    },
+                )
+            identity_verified_by = "image_content_id"
+        elif not actual:
             raise DeploymentStepError(
                 "image_identity_mismatch",
                 "导入后镜像身份与清单不一致",
@@ -743,14 +794,29 @@ def execute_runtime_component(
                     "loaded_reference": loaded_reference,
                 },
             )
+        elif matched:
+            identity_verified_by = "image_identity"
+        else:
+            # 旧签名清单只有构建环境镜像 ID；不同 Docker/存储后端加载后 ID 会变化。
+            # 镜像包对象摘要与签名已校验，docker load 明确返回了引用且目标机实际镜像存在，
+            # 按加载引用登记实际镜像身份并保留清单期望值供审计。
+            log(
+                "verifying",
+                "构建镜像 ID 与目标节点加载身份不同；按已验签发布包与加载引用登记实际镜像身份",
+            )
+            identity_verified_by = "loaded_reference"
     else:
         if hasattr(node, "image_identity"):
             identity = node.image_identity(spec.image_id)
             actual = _image_identity_actual(identity)
-            matched = _image_identity_matches(identity, expected)
+            matched = _image_identity_matches(identity, expected, spec.image_content_id)
+            loaded_content_id = _image_content_id(identity)
+            verified_by = "image_content_id" if spec.image_content_id else "image_identity"
         else:
             actual = node.image_digest(spec.image_id)
             matched = actual is not None and _image_digest(actual) == expected
+            loaded_content_id = None
+            verified_by = "image_identity"
         if not matched or not actual:
             raise DeploymentStepError(
                 "image_identity_mismatch",
@@ -761,20 +827,31 @@ def execute_runtime_component(
                     "loaded_reference": loaded_reference,
                 },
             )
+        identity_verified_by = verified_by
     # 入库记录目标机实际可用的镜像 ID：containerd 与 classic daemon 的 Id 口径可能不同，
     # 后续创建任务容器必须使用目标机自己的 Docker 能解析的 ID。
     node.remove(remote)
+    resolved_content_id = (
+        loaded_content_id or spec.image_content_id
+        if hasattr(node, "image_identity")
+        else None
+    )
     return {
         "state": "succeeded",
         "stage": "verifying",
         "transferred_bytes": fetched.transferred_bytes,
         "image_id": spec.image_id,
         "image_digest": actual,
+        "image_content_id": resolved_content_id,
+        "identity_verified_by": identity_verified_by,
         "cache_hit": fetched.cache_hit,
         "receipt": {
             "kind": "runtime",
             "image_id": spec.image_id,
             "image_digest": actual,
+            "image_content_id": resolved_content_id,
+            "identity_verified_by": identity_verified_by,
+            "loaded_reference": loaded_reference,
             "object_sha256": spec.sha256,
             "cache_hit": fetched.cache_hit,
             "resumed_from": fetched.resumed_from,
@@ -1088,6 +1165,7 @@ def execute_dataset_component(
 
     transferred = 0
     staging_by_binding: dict[str, str] = {}
+    staging_root = f"{primary}.autoeval-staging-{uuid.uuid4().hex[:12]}"
     try:
         if spec.archives:
             if source is None:
@@ -1098,8 +1176,7 @@ def execute_dataset_component(
                 )
             for archive in spec.archives:
                 binding = str(archive["binding"])
-                target = str(spec.bindings[binding]).rstrip("/")
-                staging = f"{target}.autoeval-staging-{uuid.uuid4().hex[:12]}"
+                staging = f"{staging_root}/{binding}"
                 if report is not None:
                     report("downloading", transferred)
                 fetched = source.fetch(
@@ -1165,11 +1242,16 @@ def execute_dataset_component(
         backups: dict[str, str] = {}
         committed: list[str] = []
         try:
-            for binding, staging in staging_by_binding.items():
+            # 嵌套绑定（如 root 与 root/img）必须先提交父目录再提交子目录
+            ordered_staging = sorted(
+                staging_by_binding.items(),
+                key=lambda item: str(spec.bindings[item[0]]).rstrip("/").count("/"),
+            )
+            for binding, staging in ordered_staging:
                 target = str(spec.bindings[binding]).rstrip("/")
                 parent = target.rsplit("/", 1)[0] if "/" in target else "."
                 node.run(["mkdir", "-p", parent], timeout=60)
-            for binding, staging in staging_by_binding.items():
+            for binding, staging in ordered_staging:
                 target = str(spec.bindings[binding]).rstrip("/")
                 backup = f"{target}.autoeval-backup-{uuid.uuid4().hex[:12]}"
                 exists = _remote_exists(node, target)
@@ -1207,6 +1289,10 @@ def execute_dataset_component(
                 node.run(["rm", "-rf", staging], timeout=60)
             except Exception:
                 log.debug("清理数据集临时目录失败 staging=%s", staging, exc_info=True)
+        try:
+            node.run(["rm", "-rf", staging_root], timeout=60)
+        except Exception:
+            log.debug("清理数据集暂存根目录失败 staging=%s", staging_root, exc_info=True)
 
     if report is not None:
         report("installing", 0)
@@ -1358,6 +1444,22 @@ def verify_release_entry_artifacts(
                     "index": entry.get(field),
                 },
             )
+    manifest_content = manifest.get("image_content_id")
+    entry_content = entry.get("image_content_id")
+    if (manifest_content or entry_content) and (
+        not isinstance(manifest_content, str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", manifest_content)
+        or manifest_content != entry_content
+    ):
+        raise DeploymentStepError(
+            "release_manifest_mismatch",
+            "发布清单内容身份 image_content_id 非法或与索引条目不一致",
+            {
+                "field": "image_content_id",
+                "manifest": manifest_content,
+                "index": entry_content,
+            },
+        )
     manifest_objects = {
         str(item.get("name")): {
             "size": item.get("size"),

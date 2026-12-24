@@ -195,6 +195,11 @@ async def live_cases(session, settings, run_id, dataset_key, sample_id, state):
                         "live": True,
                         "input_tokens": entry.get("input_tokens"),
                         "output_tokens": entry.get("output_tokens"),
+                        **(
+                            {"score": entry.get("score")}
+                            if entry.get("score") is not None
+                            else {}
+                        ),
                     },
                     "metadata_provenance": {"source": "live_progress"},
                 }

@@ -268,13 +268,39 @@ def _check_scorer(spec, tool, reasons, warnings):
 
 
 
-def adaptor_options():
-    # The installed CLI parses the flags, even for a snapshot compiled elsewhere.
-    return (
-        ["--local"]
-        if installed_revision("autoeval-benchmark-adaptor") in {DEEPSWE_ADAPTOR, PIER_ADAPTOR}
-        else []
-    )
+def adaptor_options(command=None):
+    """按实际调用的适配器版本或 CLI 能力选择参数，兼容不支持 ``--local`` 的旧镜像。"""
+    revision = installed_revision("autoeval-benchmark-adaptor")
+    if revision in {DEEPSWE_ADAPTOR, PIER_ADAPTOR}:
+        return ["--local"]
+    if revision == ADAPTOR_REVISION:
+        return []
+    # 镜像缺少 direct_url.json 时无法从元数据判断版本，直接探测实际 CLI 能力。
+    entry = list(command) if command is not None else adaptor_command()
+    try:
+        result = subprocess.run(
+            [*entry, "--help"],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        if result.returncode == 0:
+            stdout = (
+                result.stdout.decode("utf-8", "replace")
+                if isinstance(result.stdout, bytes)
+                else str(result.stdout or "")
+            )
+            stderr = (
+                result.stderr.decode("utf-8", "replace")
+                if isinstance(result.stderr, bytes)
+                else str(result.stderr or "")
+            )
+            help_text = stdout + stderr
+            if help_text.strip():
+                return ["--local"] if "--local" in help_text else []
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return []
 
 
 class AutomationSamplingMismatch(ValueError):
@@ -320,23 +346,17 @@ def check_tool_environment(config, *, local=False, python_executable=None):
         path = Path(directory) / "config.json"
         path.write_text(json.dumps(value), encoding="utf-8")
         path.chmod(0o600)
-        if local:
-            # 部署合成模板的执行环境就是当前容器，适配器直接在本机检查依赖
-            extra = ["--local"]
-            if python_executable:
-                extra += ["--python", python_executable]
-        else:
-            extra = (
-                ["--local"]
-                if installed_revision("autoeval-benchmark-adaptor")
-                in {DEEPSWE_ADAPTOR, PIER_ADAPTOR}
-                else []
-            )
+        adaptor_entry = [
+            sys.executable,
+            "-c",
+            "from autoeval_adaptor.cli import main; raise SystemExit(main())",
+        ]
+        extra = adaptor_options(adaptor_entry)
+        if local and python_executable:
+            extra += ["--python", python_executable]
         result = subprocess.run(
             [
-                sys.executable,
-                "-c",
-                "from autoeval_adaptor.cli import main; raise SystemExit(main())",
+                *adaptor_entry,
                 "--config",
                 str(path),
                 "--preflight-only",
@@ -354,10 +374,16 @@ def agent_bundle_available(path):
         return True
     try:
         bundle = Path(path)
-        if not bundle.is_file():
-            return False
-        with bundle.open("rb") as source:
-            return bool(source.read(1))
+        if bundle.is_file():
+            with bundle.open("rb") as source:
+                return bool(source.read(1))
+        if bundle.is_dir():
+            # 平台部署的宿主机辅助资产是按基础镜像拆分的依赖包目录
+            return any(
+                entry.is_file() and entry.stat().st_size > 0
+                for entry in bundle.iterdir()
+            )
+        return False
     except (OSError, TypeError, ValueError):
         return False
 
@@ -455,6 +481,113 @@ AGENT_SCENARIOS = {
 def deployed_template(task):
     """冻结模板是否由平台部署结果合成（决定适配器在本机执行并指定镜像内解释器）。"""
     return bool((task.get("execution_template") or {}).get("deployed_runtime"))
+
+
+def model_endpoint(params):
+    """从工具参数解析被测模型服务地址（精度为 url，Agent 为 api_base）。"""
+    endpoint = str(params.get("url") or params.get("api_base") or "").strip()
+    if not endpoint and params.get("host_ip"):
+        port = params.get("host_port")
+        endpoint = f"http://{params['host_ip']}" + (f":{port}" if port else "")
+    return endpoint
+
+
+def probe_model_endpoint(endpoint, timeout=5.0):
+    """在评测执行环境中直连模型服务，验证 DNS/TCP/TLS/HTTP 可访问性。
+
+    返回 ``None`` 表示可访问（任意 HTTP 响应均可，401/403 也说明服务可达）；
+    返回 {"reason": ...} 表示不可访问。无端点配置时保持旧的配置行为不阻塞。
+    """
+    import socket
+    import ssl
+    import time
+    from urllib.parse import urlsplit
+
+    if not endpoint:
+        return None
+    target = str(endpoint).strip()
+    if "://" not in target:
+        target = "http://" + target
+    try:
+        parsed = urlsplit(target)
+        host = parsed.hostname
+    except ValueError:
+        return {"reason": f"地址格式无效: {endpoint}"}
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not host:
+        return {"reason": f"地址格式无效: {endpoint}"}
+    try:
+        port = parsed.port or (443 if scheme == "https" else 80)
+    except ValueError:
+        return {"reason": f"端口无效: {endpoint}"}
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        return {"reason": f"DNS 解析失败: {exc}"}
+    addresses = list(dict.fromkeys(item[4][0] for item in infos if item[4]))
+    if not addresses:
+        return {"reason": "DNS 未返回地址"}
+    deadline = time.monotonic() + timeout
+    last_error = ""
+    for address in addresses:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            last_error = last_error or "连接超时"
+            break
+        sock = None
+        try:
+            sock = socket.create_connection((address, port), timeout=remaining)
+            sock.settimeout(max(0.1, deadline - time.monotonic()))
+            if scheme == "https":
+                context = ssl.create_default_context()
+                sock = context.wrap_socket(sock, server_hostname=host)
+            path = (parsed.path.rstrip("/") or "") + "/models"
+            request = (
+                f"GET {path} HTTP/1.1\r\n"
+                f"Host: {parsed.netloc}\r\n"
+                "Connection: close\r\n"
+                "User-Agent: autoeval-preflight\r\n\r\n"
+            )
+            sock.sendall(request.encode())
+            response = bytearray()
+            while b"\r\n" not in response and len(response) < 1024:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                sock.settimeout(max(0.05, remaining))
+                try:
+                    chunk = sock.recv(256)
+                except TimeoutError:
+                    break
+                if not chunk:
+                    break
+                response.extend(chunk)
+            if b"\r\n" not in response:
+                last_error = "服务未返回完整 HTTP 状态行"
+                continue
+            first_line = bytes(response).split(b"\r\n", 1)[0].decode("latin1", "replace")
+            if first_line.startswith("HTTP/"):
+                parts = first_line.split()
+                if len(parts) < 2 or len(parts[1]) != 3 or not parts[1].isdigit():
+                    last_error = f"无效的 HTTP 状态行: {first_line[:80]}"
+                    continue
+                if int(parts[1]) >= 500:
+                    last_error = f"服务返回 {first_line}"
+                    continue
+                return None
+            last_error = f"非 HTTP 响应: {first_line[:80]}"
+        except ssl.SSLError as exc:
+            last_error = f"TLS 校验失败: {exc}"
+            break
+        except OSError as exc:
+            last_error = str(exc) or type(exc).__name__
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+    return {"reason": last_error or "连接失败"}
 
 
 def aisbench_url(base_url):
@@ -591,6 +724,15 @@ def blocking_detail(code, context):
             "title": "Harbor 网络容量不足",
             "detail": f"数据集 {dataset} 需要可用的 Harbor 网络，但当前未检测到可用网络。",
             "action": "释放 Docker 网络或调整网络容量预算后重新预检。",
+        }
+    if code == "model_endpoint_unreachable":
+        endpoint = context.get("endpoint")
+        reason = context.get("endpoint_problem") or "连接失败"
+        return {
+            "code": code,
+            "title": "被测模型服务不可访问",
+            "detail": f"在评测执行环境中无法访问模型服务 {endpoint}：{reason}",
+            "action": "检查评测节点到模型服务的 DNS、网络、TLS 与代理配置，确认服务可用后重新预检。",
         }
     if code == "performance_environment_unavailable":
         return {
@@ -734,7 +876,7 @@ def blocking_detail(code, context):
     }
 
 
-def inspect_dataset(task, *, networks, validated):
+def inspect_dataset(task, *, networks, validated, endpoint_probes=None):
     config = task["compilation"]["config"]
     params = config["params"]
     runtime = task["compilation"].get("runtime_config", {})
@@ -747,6 +889,22 @@ def inspect_dataset(task, *, networks, validated):
         "python": params.get("python_executable") or sys.executable,
         "expected_tool_revision": expected,
     }
+    endpoint = model_endpoint(params)
+    endpoint_problem = None
+    if endpoint:
+        endpoint_problem = (
+            endpoint_probes.get(endpoint)
+            if endpoint_probes is not None
+            else probe_model_endpoint(endpoint)
+        )
+
+    def apply_endpoint_check(reasons):
+        if not (endpoint and endpoint_problem):
+            return
+        reasons.append("model_endpoint_unreachable")
+        context["endpoint"] = endpoint
+        context["endpoint_problem"] = endpoint_problem.get("reason")
+
     if config["subcommand"] in {"llm_perf", "agentx"} and params.get("kind") in {"agentx", "inference"}:
         data_path = params.get("corpus_path", params.get("tokenizer_path"))
         reasons, warnings = [], []
@@ -760,6 +918,7 @@ def inspect_dataset(task, *, networks, validated):
         except (ValueError, ImportError, OSError, subprocess.SubprocessError):
             reasons.append("performance_environment_unavailable")
         context.update(data_path=data_path, actual_tool_revision=revision)
+        apply_endpoint_check(reasons)
         return {
             "task_id": task["task_id"], "dataset": task["dataset"],
             "tool_root": params.get("ais_bench_root"), "data_path": data_path,
@@ -826,6 +985,7 @@ def inspect_dataset(task, *, networks, validated):
             reasons.append("tool_environment_preflight_unavailable")
     if task["dataset"] in {"DeepSWE", "AutomationBench"} and not networks:
         reasons.append("harbor_network_unavailable")
+    apply_endpoint_check(reasons)
     if task["dataset"] not in validated:
         warnings.append("dataset_not_validated")
     context.update(data_path=data_path, actual_tool_revision=tool_revision)
@@ -959,8 +1119,21 @@ def preflight(tasks=None):
             ),
         )
     validated = {name.strip() for name in os.environ.get("AE_VALIDATED_DATASETS", "").split(",")}
+    endpoint_probes = {}
+    for task in tasks or []:
+        endpoint = model_endpoint(task.get("compilation", {}).get("config", {}).get("params", {}))
+        if endpoint and endpoint not in endpoint_probes:
+            endpoint_probes[endpoint] = probe_model_endpoint(endpoint)
     checks = (
-        [inspect_dataset(task, networks=networks, validated=validated) for task in tasks]
+        [
+            inspect_dataset(
+                task,
+                networks=networks,
+                validated=validated,
+                endpoint_probes=endpoint_probes,
+            )
+            for task in tasks
+        ]
         if tasks is not None
         else []
     )
@@ -1744,9 +1917,8 @@ def execute(folder, spec):
         config["params"]["work_dir"] = str(output)
         config_path = private / "private-config.json"
         command = adaptor_command()
+        command += adaptor_options(command)
         command += ["--config", str(config_path)]
-        if spec["compilation"]["adaptor_revision"] in {DEEPSWE_ADAPTOR, PIER_ADAPTOR}:
-            command.append("--local")
         if deployed_template(spec):
             # 部署合成模板的镜像解释器未必带场景工具，按场景声明指定
             subcommand = config.get("subcommand")

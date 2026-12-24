@@ -62,6 +62,46 @@ def test_preflight_and_job_create_with_writable_runner_directories(probe, writab
     assert len(commands) == (8 if writable else 7)
 
 
+def test_harbor_host_socket_container_mounts_account_database():
+    owner = uuid.uuid4()
+    path = job_output_path(uuid.uuid4(), owner)
+    image = "sha256:" + "a" * 64
+    adapter = object.__new__(IsolatedPlanningContainer)
+    adapter.owner, adapter.name, adapter.image_id = str(owner), f"autoeval-task-{owner}", image
+    adapter.host_output_path, adapter.output_probe = path, False
+    adapter.template = {"family": "harbor", "readonly_mounts": [], "host_docker_socket": True}
+    adapter.control = Mock()
+    adapter.control.connect.return_value = nullcontext(None)
+    row = {
+        "Id": "task",
+        "State": {"Status": "created"},
+        "Config": {"Env": ["AE_JOB_OUTPUT_DIR=" + path]},
+        "Mounts": [{"Type": "bind", "Source": path, "Destination": path, "RW": True}],
+    }
+    adapter._find = Mock(side_effect=[None, row])
+    seen = []
+
+    def command(client, argv, **kwargs):
+        seen.append(list(argv))
+        if argv[:3] == ["docker", "image", "inspect"]:
+            return image.encode()
+        if argv[:2] == ["test", "-S"]:
+            return b""
+        if argv[:2] == ["stat", "-c"]:
+            return b"999\n"
+        if "accounts" in argv or any("prepare" in str(arg) for arg in argv):
+            return b"/private/accounts" if any("accounts" in str(arg) for arg in argv) else b"1001:1002"
+        return b""
+
+    adapter.control.command.side_effect = command
+    assert adapter._ensure() == "task"
+    create = next(cmd for cmd in seen if cmd[:2] == ["docker", "create"])
+    assert create[create.index("--user") + 1] == "1001:1002"
+    assert "--group-add" in create and create[create.index("--group-add") + 1] == "999"
+    for db in ("passwd", "group"):
+        assert f"type=bind,src=/private/accounts/{db},dst=/etc/{db},readonly" in create
+
+
 def test_account_preflight_identifies_host_dependency():
     adapter = object.__new__(IsolatedPlanningContainer)
     adapter.image_id = "sha256:" + "a" * 64

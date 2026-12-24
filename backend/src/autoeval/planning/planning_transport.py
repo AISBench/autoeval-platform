@@ -76,7 +76,7 @@ with tempfile.NamedTemporaryFile(dir='tmp', suffix='_params.py') as f:
 """
 
 # Harbor/Pier 作业的运行中观测脚本：按 result.json 统计完成数，并给出逐 case 状态
-HARBOR_PROGRESS_SCRIPT = """import json, os, sys
+HARBOR_PROGRESS_SCRIPT = """import json, math, os, sys
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -89,6 +89,7 @@ if subcommand not in ('harbor_agent', 'pier_agent'):
     raise SystemExit(0)
 
 contract = spec.get('harbor_dispatch_contract') or {}
+dataset = contract.get('dataset')
 expected = set(contract.get('case_ids', []))
 aliases = dict(contract.get('aliases', {}))
 if subcommand == 'pier_agent':
@@ -99,8 +100,9 @@ if subcommand == 'pier_agent':
                 aliases.setdefault(short, case_id)
                 aliases.setdefault('datacurve/' + short, case_id)
 states = {}
+trial_scores = {}
 output = Path(os.environ.get('AE_JOB_OUTPUT_DIR', root / 'output'))
-for path in output.rglob('result.json'):
+for path in sorted(output.rglob('result.json')):
     if path.is_symlink() or not path.resolve().is_relative_to(output.resolve()):
         continue
     try:
@@ -126,18 +128,53 @@ for path in output.rglob('result.json'):
     if expected and case_id not in expected:
         continue
     failed = bool(result.get('exception_info'))
-    states[case_id] = 'failed' if failed or states.get(case_id) == 'failed' else 'succeeded'
+    verifier = result.get('verifier_result')
+    rewards = verifier.get('rewards') if isinstance(verifier, dict) else None
+    reward_key = 'accuracy' if dataset == 'AutomationBench' else 'reward'
+    reward = rewards.get(reward_key) if isinstance(rewards, dict) else None
+    apply_failed = isinstance(rewards, dict) and rewards.get('apply_failed') == 1
+    if apply_failed:
+        failed = True
+    states.setdefault(case_id, []).append('failed' if failed else 'succeeded')
+    if (
+        isinstance(reward, (int, float))
+        and not isinstance(reward, bool)
+        and math.isfinite(reward)
+        and not apply_failed
+    ):
+        # 与最终报告口径保持一致：Agent 负奖励按 0 分计入
+        trial_scores.setdefault(case_id, []).append(max(0.0, float(reward)))
 
-print(json.dumps({
+cases = []
+for case_id in sorted(states)[:1000]:
+    trials = states[case_id]
+    item = {
+        'sample_id': case_id,
+        'state': 'failed' if 'failed' in trials else 'succeeded',
+    }
+    scores = sorted(trial_scores.get(case_id, []))
+    if scores:
+        item['score'] = round(sum(scores) / len(scores), 6)
+    cases.append(item)
+observed_scores = [
+    score
+    for case_id in sorted(trial_scores)
+    for score in sorted(trial_scores[case_id])
+]
+payload = {
     'job_id': root.name,
     'source': 'harbor_result_files' if subcommand == 'harbor_agent' else 'pier_result_files',
     'finish_count': len(states), 'total_count': len(expected) or None,
     'observed_at': datetime.now(timezone.utc).isoformat(), 'snapshot_kind': 'live',
-    'cases': [
-        {'sample_id': case_id, 'state': states[case_id]}
-        for case_id in sorted(states)[:1000]
-    ],
-}))
+    'cases': cases,
+}
+if observed_scores:
+    payload.update(
+        score_count=len(observed_scores),
+        score_sum=round(sum(observed_scores), 6),
+        average_score=round(sum(observed_scores) / len(observed_scores), 6),
+    )
+print(json.dumps(payload))
 """
 
 
@@ -876,12 +913,14 @@ else:
                     if (
                         self.template["family"] not in {"harbor", "pier"}
                         or self.template.get("rootless_docker_helper")
+                        or self.template.get("host_docker_helper")
                         or self.template.get("host_docker_socket") is True
                     ):
                         # 与节点登录用户同身份运行，产物归属与平台回读一致
                         argv += ["--user", identity, "--env", "HOME=/tmp"]
-                    if self.template["family"] == "aisbench":
+                        # 数值 UID/GID 在镜像内可能没有 passwd 条目，补齐账号映射
                         argv += self._account_mounts(client, identity, readonly_mounts)
+                    if self.template["family"] == "aisbench":
                         # AISBench writes task configs relative to /benchmark, owned by root.
                         # Give only this container's execution account a private scratch mount.
                         uid, gid = uid_gid

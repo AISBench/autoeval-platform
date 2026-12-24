@@ -4,7 +4,7 @@ import copy
 from fastapi import HTTPException
 
 from autoeval.catalog.adaptor_versions import EXECUTION_ADAPTORS
-from autoeval.catalog.datasets import DatasetManifest, read_manifest
+from autoeval.catalog.datasets import DatasetManifest, manifest_dataset_matches, read_manifest
 from autoeval.catalog.standard_inputs import StandardInputCompilation, StandardInputVersion
 from autoeval.planning.planning_engine import PLANNER_REVISION, apply_concurrency, selected_samples
 from autoeval.resources.models import TargetBinding
@@ -18,13 +18,12 @@ async def target_data(session, target_id):
     return {"base_url": target.base_url, "model": target.remote_model}
 
 
-def manifest_dataset_matches(dataset, asset_key):
-    aliases = {"GPQA": {"GPQA", "GPQA_Diamond", "gpqa-diamond"}}
-    return asset_key in aliases.get(dataset, {dataset})
-
-
 async def resolve_inputs(session, settings, body, *, preflight=False, preview=False):
-    from autoeval.catalog.profiles import resolve_profile
+    from autoeval.catalog.profiles import (
+        PROFILE_FAMILY_BY_SUBCOMMAND,
+        allowed_manifest_ids,
+        resolve_profile,
+    )
     from autoeval.catalog.registry import Asset, AssetVersion
 
     target = await target_data(session, body.target_id)
@@ -59,14 +58,21 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
             raise HTTPException(422, "Manifest dataset identity mismatch")
         expected_dataset_version = str(getattr(version, "version", "") or "").strip() or None
         expected_dataset_version_metadata = getattr(version, "metadata_json", None)
-        profile = await resolve_profile(session, spec.dataset, manifest.id, spec.compilation_id)
+        compiled = copy.deepcopy(compilation.payload)
+        compiled_config = compiled.get("config") or {}
+        profile = await resolve_profile(
+            session,
+            spec.dataset,
+            manifest.id,
+            spec.compilation_id,
+            family=PROFILE_FAMILY_BY_SUBCOMMAND.get(compiled_config.get("subcommand")),
+        )
         if not profile:
             raise HTTPException(
                 422,
                 "Versioned tool/scorer profile required for selected manifest. "
                 "请先为该数据集登记评分规则（Profile）后再提交。",
             )
-        compiled = copy.deepcopy(compilation.payload)
         resource_ids = compiled.get("runtime_config", {}).get("resource_ids")
         from autoeval.evaluation.resource_allocation import allocate_resource
 
@@ -201,6 +207,21 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                 "请配置节点的工具版本、镜像和数据挂载。模板匹配后，平台会自动创建独立容器。",
             )
         assigned_resource, template = assignment
+        if assigned_resource is not None:
+            scoped_manifests = await allowed_manifest_ids(
+                session,
+                dataset_name=spec.dataset,
+                compilation_id=spec.compilation_id,
+                config=config,
+                runtime_config=compiled.get("runtime_config") or {},
+                archived_manifest_ids=settings.archived_manifest_ids,
+                resource_ids=[assigned_resource],
+            )
+            if str(manifest.id) not in scoped_manifests:
+                raise HTTPException(
+                    422,
+                    "所选样本清单与当前执行镜像关联的数据集版本不匹配，请重新选择样本范围",
+                )
         if template is not None:
             if config["subcommand"] in {"harbor_agent", "pier_agent"} and template.get(
                 "python_executable"

@@ -531,6 +531,38 @@ def test_concurrent_publish_keeps_both_releases(tmp_path):
     }
 
 
+def test_build_manifest_records_optional_image_content_id():
+    content_id = "sha256:" + HEX_A
+    manifest = build_manifest(
+        tool="ais_bench",
+        scenario="llm_accuracy",
+        runtime_version="v3.1-20261013-master",
+        arch="x86_64",
+        image_id=_image_id(),
+        base_image=BASE_IMAGE,
+        base_digest=BASE_DIGEST,
+        build_commit="1c077f8d757711a7f7ad533eb1485979f49f840b",
+        objects=[
+            PackageObject(name, 1, HEX_B) for name in PAYLOAD_NAMES
+        ],
+        image_content_id=content_id,
+    )
+    assert manifest["image_content_id"] == content_id
+    with pytest.raises(ContractError):
+        build_manifest(
+            tool="ais_bench",
+            scenario="llm_accuracy",
+            runtime_version="v3.1-20261013-master",
+            arch="x86_64",
+            image_id=_image_id(),
+            base_image=BASE_IMAGE,
+            base_digest=BASE_DIGEST,
+            build_commit="1c077f8d757711a7f7ad533eb1485979f49f840b",
+            objects=[PackageObject(name, 1, HEX_B) for name in PAYLOAD_NAMES],
+            image_content_id="invalid",
+        )
+
+
 def test_ed25519_rfc8032_vector():
     from autoeval_adaptor.environment.signature import ed25519_sign, ed25519_verify
 
