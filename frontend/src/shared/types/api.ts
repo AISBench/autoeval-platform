@@ -3994,6 +3994,15 @@ export interface components {
             /** Request Id */
             request_id: string;
         };
+        /** PageEnvelope[ServiceView] */
+        PageEnvelope_ServiceView_: {
+            /** Data */
+            data: components["schemas"]["ServiceView"][];
+            /** Next Offset */
+            next_offset: number | null;
+            /** Request Id */
+            request_id: string;
+        };
         /** Parameters */
         Parameters: {
             /** Output */
@@ -4599,6 +4608,12 @@ export interface components {
         };
         /** ServiceUpdate */
         ServiceUpdate: {
+            /** Base Url */
+            base_url?: string | null;
+            /** Remote Model */
+            remote_model?: string | null;
+            /** Credential Ref */
+            credential_ref?: string | null;
             /** Service Kind */
             service_kind?: ("local" | "official") | null;
             /** Service Name */
@@ -4608,6 +4623,37 @@ export interface components {
              * @default false
              */
             archived: boolean;
+        };
+        /** ServiceView */
+        ServiceView: {
+            /** Id */
+            id: string;
+            /** Model Id */
+            model_id: string;
+            /** Model Key */
+            model_key: string;
+            /** Model Name */
+            model_name: string;
+            /** Model Version Id */
+            model_version_id: string;
+            /** Model Version */
+            model_version: string;
+            /** Tokenizer Version */
+            tokenizer_version?: string | null;
+            /** Default Config Version Id */
+            default_config_version_id: string | null;
+            /** Base Url */
+            base_url: string;
+            /** Remote Model */
+            remote_model: string;
+            /** Service Kind */
+            service_kind: ("local" | "official") | null;
+            /** Service Name */
+            service_name: string;
+            /** Archived */
+            archived: boolean;
+            /** Credential Configured */
+            credential_configured: boolean;
         };
         /** SharedImage */
         SharedImage: {
@@ -8499,7 +8545,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["PageEnvelope_ServiceView_"];
                 };
             };
             /** @description Validation Error */
