@@ -2,6 +2,10 @@
 
 适用于已有数据的 Linux AMD64 / ARM64 内网单机 Compose 部署。[升级脚本](../../deploy/intranet/update-platform.sh)要求显式指定完整 Git 提交。前端、后端镜像和数据库迁移均从该提交构建。
 
+### 已部署模型服务版本的数据库
+
+从 `0055_target_versions` 升级时，保留原迁移记录。新版本通过 `0061_merge_site_targets` 汇合模型服务版本与运行时、数据集重复测评两条迁移线。请先在隔离副本运行 `alembic current`、`alembic heads`、`alembic upgrade head`，确认升级后只有一个目标版本。不要通过手动 stamp 跳过迁移。核对旧模型服务 ID、历史任务中的绑定和报告摘要，确认旧样本的 `repeat_index` 为 1。旧快照没有 `target_version_id` 时按原 `target_id` 解析，编辑服务后的新任务会固定新版本。
+
 ## 一、构建平台包
 
 在与目标架构一致的 Linux 构建机上，从 AutoEval 仓库根目录执行。需要 Git、Node.js 22+、Docker、uv 和 Python 3.12/pip；构建环境应与后端基础镜像的 Linux ABI 兼容，能够访问锁定的依赖与镜像。REL 为尚不存在的绝对目录。
@@ -30,6 +34,8 @@ bash "$SCRIPT" check
 ```
 
 check 校验包、架构和提交，导入本地镜像，在新目录解包网页并验证网关配置；临时 API 容器读取当前迁移版本和目标 head。此阶段不切换服务。检查输出中的服务清单；运行中与 API 使用同一镜像的可选 Worker 会被纳入。其他需要同步升级的同项目角色在 check 前设置，例如 `export EXTRA_SERVICES=langfuse`。独立 Compose 项目中的进程需单独协调。
+
+启用[执行器离线分词依赖](../catalog/tokenizers.md#执行器离线依赖)时，在运行 `check` 和 `apply` 的同一主机上导出 `AE_EXECUTOR_TOKENIZERS_WHEEL`，指向持久保存、容器运行用户可读的 Linux wheel 绝对路径。该文件不包含模型词表。脚本为本次更新中启用的 API、planning、planning-execution、monitored、probe、result 和 reconciler 配置只读挂载，并在停服前通过 API 容器校验运行时打包和文件摘要。未指定时沿用已有配置。取消挂载时须同步移除原 Compose 覆盖文件中的挂载和环境变量。自定义 Compose 拓扑请按同样原则单独适配，尤其要核对实际承担任务的 Worker。
 
 在执行 check 前完成以下准备。离线升级包必须携带本次源码的升级脚本。
 

@@ -5,8 +5,8 @@ import json
 import tarfile
 from pathlib import Path
 
-from autoeval.config import get_settings
-from autoeval.datasets import storage
+from autoeval.catalog.datasets import storage
+from autoeval.infrastructure.config import get_settings
 
 
 def main():
