@@ -248,55 +248,63 @@ def _parse_predictions_file(
 ) -> dict[str, list[CaseRecord]]:
     by_dataset: dict[str, list[CaseRecord]] = {}
     skipped = 0
+    timezone_mismatch = 0
     try:
-        # 只按 \n 切分：case 内容里可能含 U+2028/U+2029，str.splitlines() 会误切。
-        lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
+        # 只按 \n 逐行读取：case 内容里可能含 U+2028/U+2029，避免误切与整文件占内存。
+        with path.open("r", encoding="utf-8", errors="replace", newline="\n") as handle:
+            for index, line in enumerate(handle):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    skipped += 1
+                    continue
+                if not isinstance(row, dict):
+                    skipped += 1
+                    continue
+
+                tokens = _parse_token_counts(row)
+                if tokens is None:
+                    skipped += 1
+                    continue
+                input_tokens, output_tokens = tokens
+
+                dataset_key = str(row.get("data_abbr") or path.stem)
+                duration, mismatch = _duration_with_timezone_mismatch(
+                    row.get("start_time"), row.get("end_time")
+                )
+                if mismatch:
+                    timezone_mismatch += 1
+                overhead = _overhead_sec(
+                    duration, output_tokens, observed_concurrency, decode_tps
+                )
+                case_id = str(row["id"]) if row.get("id") is not None else f"case_{index}"
+                status = "success" if row.get("success", True) else "failed"
+
+                by_dataset.setdefault(dataset_key, []).append(
+                    CaseRecord(
+                        case_id=case_id,
+                        attempt=1,
+                        input_tokens=input_tokens,
+                        output_tokens=output_tokens,
+                        duration_sec=duration,
+                        overhead_sec=overhead,
+                        started_at=_iso_or_none(row.get("start_time")),
+                        finished_at=_iso_or_none(row.get("end_time")),
+                        status=status,
+                    )
+                )
     except OSError as exc:
         raise LibraryError(f"读取 {path} 失败: {exc}") from exc
 
-    for index, line in enumerate(lines):
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            skipped += 1
-            continue
-        if not isinstance(row, dict):
-            skipped += 1
-            continue
-
-        input_tokens = row.get("input_tokens")
-        output_tokens = row.get("output_tokens")
-        if input_tokens is None and output_tokens is None:
-            skipped += 1
-            continue
-
-        dataset_key = str(row.get("data_abbr") or path.stem)
-        duration = _duration_sec(row.get("start_time"), row.get("end_time"))
-        overhead = _overhead_sec(
-            duration, int(output_tokens or 0), observed_concurrency, decode_tps
-        )
-        case_id = str(row["id"]) if row.get("id") is not None else f"case_{index}"
-        status = "success" if row.get("success", True) else "failed"
-
-        by_dataset.setdefault(dataset_key, []).append(
-            CaseRecord(
-                case_id=case_id,
-                attempt=1,
-                input_tokens=int(input_tokens or 0),
-                output_tokens=int(output_tokens or 0),
-                duration_sec=duration,
-                overhead_sec=overhead,
-                started_at=_iso_or_none(row.get("start_time")),
-                finished_at=_iso_or_none(row.get("end_time")),
-                status=status,
-            )
-        )
-
     if skipped:
         summary.warnings.append(f"{path.name}: 跳过 {skipped} 行无效/缺少 token 的记录")
+    if timezone_mismatch:
+        summary.warnings.append(
+            f"{path.name}: {timezone_mismatch} 条记录的起止时间时区格式不一致，已按缺失时长处理"
+        )
     return by_dataset
 
 
@@ -320,6 +328,7 @@ def _read_harbor_run(
         attempts: dict[str, int] = {}
         cases: list[CaseRecord] = []
         missing = 0
+        timezone_mismatch = 0
         for trial_dir in trial_dirs:
             result_path = trial_dir / "result.json"
             if not result_path.is_file():
@@ -341,7 +350,11 @@ def _read_harbor_run(
             attempts[case_id] = attempt
 
             input_tokens, output_tokens = _harbor_tokens(payload)
-            duration = _duration_sec(payload.get("started_at"), payload.get("finished_at"))
+            duration, mismatch = _duration_with_timezone_mismatch(
+                payload.get("started_at"), payload.get("finished_at")
+            )
+            if mismatch:
+                timezone_mismatch += 1
             cases.append(
                 CaseRecord(
                     case_id=case_id,
@@ -361,6 +374,10 @@ def _read_harbor_run(
         if missing:
             summary.warnings.append(
                 f"{details}: 跳过 {missing} 个缺少或损坏 result.json 的 trial 目录"
+            )
+        if timezone_mismatch:
+            summary.warnings.append(
+                f"{details}: {timezone_mismatch} 条记录的起止时间时区格式不一致，已按缺失时长处理"
             )
         datasets[dataset_key] = cases
     return datasets
@@ -414,7 +431,12 @@ def _read_unified_result(
     for index, item in enumerate(payload.get("cases") or []):
         if not isinstance(item, dict):
             continue
-        case_id = str(item.get("case_id") or item.get("trial_name") or f"case_{index}")
+        case_id_value = item.get("case_id")
+        if case_id_value is None:
+            case_id_value = item.get("trial_name")
+        if case_id_value is None:
+            case_id_value = f"case_{index}"
+        case_id = str(case_id_value)
         duration = item.get("duration_sec")
         cases.append(
             CaseRecord(
@@ -473,12 +495,54 @@ def _iso_or_none(value: object) -> str | None:
     return str(value) if isinstance(value, str) and value else None
 
 
+def _parse_token_counts(row: dict) -> tuple[int, int] | None:
+    raw_input = row.get("input_tokens")
+    raw_output = row.get("output_tokens")
+    if raw_input is None and raw_output is None:
+        return None
+    input_tokens = _parse_token_value(raw_input)
+    output_tokens = _parse_token_value(raw_output)
+    if input_tokens is None or output_tokens is None:
+        return None
+    return input_tokens, output_tokens
+
+
+def _parse_token_value(value: object) -> int | None:
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float):
+        if not value.is_integer() or value < 0:
+            return None
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if text.isascii() and text.isdigit():
+            return int(text)
+        return None
+    return None
+
+
 def _duration_sec(start: object, end: object) -> float | None:
+    duration, _ = _duration_with_timezone_mismatch(start, end)
+    return duration
+
+
+def _duration_with_timezone_mismatch(
+    start: object, end: object
+) -> tuple[float | None, bool]:
     start_dt = _parse_time(start)
     end_dt = _parse_time(end)
     if start_dt is None or end_dt is None:
-        return None
-    return max(0.0, (end_dt - start_dt).total_seconds())
+        return None, False
+    if (start_dt.tzinfo is None) != (end_dt.tzinfo is None):
+        return None, True
+    return max(0.0, (end_dt - start_dt).total_seconds()), False
 
 
 def _parse_time(value: object) -> datetime | None:

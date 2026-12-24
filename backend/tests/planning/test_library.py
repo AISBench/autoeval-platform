@@ -29,7 +29,10 @@ def _write_predictions(tmp_path, dataset_abbr="GPQA_diamond", rows=None):
         },
     ]
     path = predictions / f"{dataset_abbr}.jsonl"
-    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+    path.write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+        encoding="utf-8",
+    )
     return run_dir
 
 
@@ -177,6 +180,144 @@ def test_import_harbor_run(tmp_path):
         assert cases[0]["duration_sec"] == 600.0
         # 150 tokens * 16 / 2300 ≈ 1.04s，剩余 598.96s 计入 overhead
         assert cases[0]["overhead_sec"] > 590
+
+
+def test_mixed_timezone_duration_is_missing_with_warning(tmp_path):
+    run_dir = _write_predictions(
+        tmp_path,
+        rows=[
+            {
+                "data_abbr": "GPQA_diamond",
+                "id": 1,
+                "success": True,
+                "start_time": "2026-01-01T00:00:00+00:00",
+                "end_time": "2026-01-01T00:00:02+00:00",
+                "input_tokens": 100,
+                "output_tokens": 200,
+            },
+            {
+                "data_abbr": "GPQA_diamond",
+                "id": 2,
+                "success": True,
+                "start_time": "2026-01-01T00:00:00",
+                "end_time": "2026-01-01T00:00:01Z",
+                "input_tokens": 100,
+                "output_tokens": 200,
+            },
+        ],
+    )
+    with Library(tmp_path / "library.sqlite3") as library:
+        summary = import_source(
+            library,
+            run_dir,
+            task_type="ais_bench/llm_accuracy",
+            observed_concurrency=8,
+            decode_tps=1000.0,
+        )
+        assert summary.datasets[0].case_count == 2
+        assert any("时区格式不一致" in warning for warning in summary.warnings)
+        cases = {case["case_id"]: case for case in library.load_cases("GPQA_diamond")}
+        assert cases["1"]["duration_sec"] == 2.0
+        assert cases["2"]["duration_sec"] is None
+        assert cases["2"]["overhead_sec"] == 0.0
+
+
+def test_invalid_token_value_is_skipped_with_single_warning(tmp_path):
+    rows = [
+        {
+            "data_abbr": "GPQA_diamond",
+            "id": 1,
+            "start_time": "2026-01-01T00:00:00+00:00",
+            "end_time": "2026-01-01T00:00:02+00:00",
+            "input_tokens": 100,
+            "output_tokens": 200,
+        },
+        {
+            "data_abbr": "GPQA_diamond",
+            "id": 2,
+            "start_time": "2026-01-01T00:00:00+00:00",
+            "end_time": "2026-01-01T00:00:02+00:00",
+            "input_tokens": 100,
+            "output_tokens": "N/A",
+        },
+        {
+            "data_abbr": "GPQA_diamond",
+            "id": 3,
+            "start_time": "2026-01-01T00:00:00+00:00",
+            "end_time": "2026-01-01T00:00:02+00:00",
+            "input_tokens": 50,
+            "output_tokens": 300,
+        },
+    ]
+    run_dir = _write_predictions(tmp_path, rows=rows)
+    with Library(tmp_path / "library.sqlite3") as library:
+        summary = import_source(library, run_dir, task_type="ais_bench/llm_accuracy")
+        assert summary.datasets[0].case_count == 2
+        assert summary.datasets[0].output_tokens_total == 500
+        assert summary.warnings == [
+            "GPQA_diamond.jsonl: 跳过 1 行无效/缺少 token 的记录"
+        ]
+        assert library.count_cases("GPQA_diamond") == 2
+
+
+def test_unified_result_numeric_zero_case_id_is_preserved(tmp_path):
+    path = tmp_path / "run" / "unified_result.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "cases": [
+                    {
+                        "case_id": "first",
+                        "attempt": 1,
+                        "duration_sec": 1.0,
+                        "input_tokens": 10,
+                        "output_tokens": 5,
+                        "status": "success",
+                    },
+                    {
+                        "case_id": 0,
+                        "trial_name": "ignored",
+                        "attempt": 1,
+                        "duration_sec": 1.0,
+                        "input_tokens": 10,
+                        "output_tokens": 5,
+                        "status": "success",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with Library(tmp_path / "library.sqlite3") as library:
+        import_source(
+            library,
+            path,
+            task_type="ais_bench/harbor_agent",
+            alias="unified_test",
+        )
+        cases = library.load_cases("unified_test")
+        assert {case["case_id"] for case in cases} == {"first", "0"}
+
+
+def test_predictions_stream_keeps_unicode_line_separators(tmp_path):
+    rows = [
+        {
+            "data_abbr": "GPQA_diamond",
+            "id": 1,
+            "prompt": "line1\u2028line2\u2029line3",
+            "start_time": "2026-01-01T00:00:00+00:00",
+            "end_time": "2026-01-01T00:00:02+00:00",
+            "input_tokens": 100,
+            "output_tokens": 200,
+        }
+    ]
+    run_dir = _write_predictions(tmp_path, rows=rows)
+    with Library(tmp_path / "library.sqlite3") as library:
+        summary = import_source(library, run_dir, task_type="ais_bench/llm_accuracy")
+        assert summary.datasets[0].case_count == 1
+        assert summary.warnings == []
 
 
 def test_dry_run_does_not_write(tmp_path):
