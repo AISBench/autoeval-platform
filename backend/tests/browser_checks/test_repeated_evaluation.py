@@ -216,12 +216,12 @@ def test_multi_repeat_weighted_total_matches_catalog_and_detail(browser_page):
             actual_duration_sec: 20, validity: "partial", evidence_status: "verified",
             baseline_comparison: base,
             summary: { ...summary, accuracy: 50, expected_samples: 4,
-              successful_samples: 4, failed_samples: 2, missing_samples: 0,
+              successful_samples: 2, failed_samples: 2, missing_samples: 0,
               failed_samples_scored_zero: true,
               metric_conversion: "failed_as_zero_case_accuracy", scoring_status: "succeeded" } }
         ];
         report.summary = { ...summary, accuracy: (100 * 2 + 50 * 4) / 6,
-          expected_samples: 6, successful_samples: 6, failed_samples: 2, missing_samples: 0,
+          expected_samples: 6, successful_samples: 4, failed_samples: 2, missing_samples: 0,
           metric_scope: "selected_manifest", failed_samples_scored_zero: true };
         const chartFetch = window.fetch;
         window.fetch = async (requestUrl, ...args) => {
@@ -239,6 +239,7 @@ def test_multi_repeat_weighted_total_matches_catalog_and_detail(browser_page):
     row = page.locator(".reports-table tbody tr").filter(has_text="测试模型")
     expect(row).to_contain_text("66.67%")
     expect(row).to_contain_text("失败样本按 0 分计入")
+    page.screenshot(path=artifacts / "report-catalog-weighted-total.png", full_page=True)
     page.get_by_role("button", name="查看报告").click()
     expect(page).to_have_url(url + "/#report/chart-fixture")
     total = page.get_by_test_id("report-weighted-total")
