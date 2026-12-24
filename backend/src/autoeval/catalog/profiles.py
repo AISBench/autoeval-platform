@@ -6,7 +6,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import case, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import aliased
 
@@ -224,15 +224,13 @@ async def allowed_manifest_ids(
         cache, ("profiles", str(dataset_name), str(compilation_id)), load_profiles
     )
     if family:
-        matching_family = [
+        # 指定工具族后严格匹配；仅保留未声明工具族的旧 Profile 以兼容历史登记，
+        # 不再回退接受其它工具族的评分契约。
+        profile_rows = [
             profile
             for profile in profile_rows
-            if not isinstance(profile.contract, dict)
-            or not profile.contract.get("family")
-            or profile.contract.get("family") == family
+            if profile_matches_family(profile, family)
         ]
-        if matching_family:
-            profile_rows = matching_family
     allowed: set[str] = set()
     for profile in profile_rows:
         full = str(profile.full_manifest_id)
@@ -255,28 +253,48 @@ async def allowed_manifest_ids(
     return allowed - archived
 
 
+def profile_family(profile):
+    """读取 Profile 的工具族；未声明工具族的旧 Profile 返回 None。"""
+    contract = getattr(profile, "contract", None)
+    if not isinstance(contract, dict):
+        return None
+    return contract.get("family") or None
+
+
+def profile_matches_family(profile, family):
+    """旧 Profile 无工具族时保持兼容；已声明工具族时必须与当前工具族一致。"""
+    actual = profile_family(profile)
+    return actual is None or actual == family
+
+
 async def resolve_profile(session, dataset, manifest_id, compilation_id, *, family=None):
     conditions = [
         applicable_profile(dataset, compilation_id),
         (EvaluationProfile.full_manifest_id == manifest_id)
         | (EvaluationProfile.lite_manifest_id == manifest_id),
     ]
-    row = None
     if family:
-        row = await session.scalar(
+        family_expr = EvaluationProfile.contract["family"].astext
+        return await session.scalar(
             select(EvaluationProfile)
-            .where(*conditions, EvaluationProfile.contract["family"].astext == family)
-            .order_by(EvaluationProfile.created_at.desc(), EvaluationProfile.id)
+            .where(
+                *conditions,
+                or_(family_expr == family, family_expr.is_(None), family_expr == ""),
+            )
+            .order_by(
+                # 同名清单优先匹配当前工具族的 Profile，其次才是无工具族的兼容 Profile。
+                case((family_expr == family, 0), else_=1),
+                EvaluationProfile.created_at.desc(),
+                EvaluationProfile.id,
+            )
             .limit(1)
         )
-    if row is None:
-        row = await session.scalar(
-            select(EvaluationProfile)
-            .where(*conditions)
-            .order_by(EvaluationProfile.created_at.desc(), EvaluationProfile.id)
-            .limit(1)
-        )
-    return row
+    return await session.scalar(
+        select(EvaluationProfile)
+        .where(*conditions)
+        .order_by(EvaluationProfile.created_at.desc(), EvaluationProfile.id)
+        .limit(1)
+    )
 
 
 def profile_data(row):

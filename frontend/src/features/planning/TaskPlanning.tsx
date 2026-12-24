@@ -81,10 +81,10 @@ function blankChoice(previous?: DatasetChoice): DatasetChoice {
 }
 
 function chooseManifest(manifests: Options["manifests"], previous?: DatasetChoice) {
-  // 保留当前仍适用于该执行镜像/数据集版本的 Lite 选择；切换镜像或版本导致原清单不在时，
-  // 回退到新版本唯一的 full 清单，避免残留上一版本 Manifest。
+  // 保留当前仍适用于该执行镜像/数据集版本的 Lite 选择；已明确选择过清单但新配置不再允许时，
+  // 保持未选择并提示重新选择，避免自动扩大到全量。首次默认选择才回退到唯一的 full 清单。
   const requested = previous?.requestedManifest;
-  if (requested && manifests.some(m => m.id === requested)) return requested;
+  if (requested) return manifests.some(m => m.id === requested) ? requested : "";
   const full = manifests.filter(m => m.scope === "full");
   return full.length === 1 ? full[0].id : "";
 }

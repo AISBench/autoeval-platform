@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from autoeval.catalog.profiles import allowed_manifest_ids
+from autoeval.catalog.profiles import allowed_manifest_ids, resolve_profile
 
 
 class Result:
@@ -27,6 +27,39 @@ class FakeSession:
         sql = str(statement).lower()
         if "runtime_inventory" in sql:
             return uuid.uuid4() if self.runtime else None
+        if "evaluation_profile" in sql:
+            params = statement.compile().params
+            requested = params.get("param_1")
+            rows = []
+            for profile in self.profiles:
+                if profile.dataset_name != params.get("dataset_name_1"):
+                    continue
+                manifest_ids = {str(profile.full_manifest_id)}
+                if profile.lite_manifest_id:
+                    manifest_ids.add(str(profile.lite_manifest_id))
+                wanted = {
+                    str(value)
+                    for key, value in params.items()
+                    if key in {"full_manifest_id_1", "lite_manifest_id_1"}
+                }
+                if wanted and not manifest_ids & wanted:
+                    continue
+                family = (
+                    profile.contract.get("family")
+                    if isinstance(profile.contract, dict)
+                    else None
+                )
+                if requested and family not in {None, "", requested}:
+                    continue
+                rows.append(profile)
+            if requested:
+                rows.sort(
+                    key=lambda profile: 0
+                    if isinstance(profile.contract, dict)
+                    and profile.contract.get("family") == requested
+                    else 1
+                )
+            return rows[0] if rows else None
         raise AssertionError(sql)
 
     async def scalars(self, statement):
@@ -44,8 +77,9 @@ class FakeSession:
 
 
 def _profile(dataset, family, full, lite=None):
+    contract = {} if family is None else {"family": family}
     return SimpleNamespace(
-        contract={"family": family},
+        contract=contract,
         dataset_name=dataset,
         full_manifest_id=full,
         lite_manifest_id=lite,
@@ -156,3 +190,58 @@ async def test_legacy_environment_keeps_profile_fallback_but_filters_family():
         runtime_config={"resource_ids": [str(uuid.uuid4())]},
     )
     assert allowed == {str(full), str(lite)}
+
+
+@pytest.mark.asyncio
+async def test_manifests_and_resolution_empty_when_only_other_family_profile():
+    node = str(uuid.uuid4())
+    version = uuid.uuid4()
+    full, lite = uuid.uuid4(), uuid.uuid4()
+    harbor_profile = _profile("DeepSWE", "harbor", full, lite)
+    session = FakeSession(
+        runtime=True,
+        assets=[SimpleNamespace(dataset_key="deepswe", dataset_version="0b9fabb")],
+        profiles=[harbor_profile],
+        manifest_rows=[_manifest_row(full, version, "v1.1-0b9fabb")],
+    )
+    allowed = await allowed_manifest_ids(
+        session,
+        dataset_name="DeepSWE",
+        compilation_id=uuid.uuid4(),
+        config={"subcommand": "pier_agent"},
+        runtime_config={"resource_ids": [node]},
+    )
+    assert allowed == set()
+    resolved = await resolve_profile(
+        session, "DeepSWE", str(full), uuid.uuid4(), family="pier"
+    )
+    assert resolved is None
+
+
+@pytest.mark.asyncio
+async def test_legacy_profile_without_family_remains_compatible():
+    node = str(uuid.uuid4())
+    version = uuid.uuid4()
+    full, lite = uuid.uuid4(), uuid.uuid4()
+    legacy = _profile("DeepSWE", None, full, lite)
+    session = FakeSession(
+        runtime=True,
+        assets=[SimpleNamespace(dataset_key="deepswe", dataset_version="0b9fabb")],
+        profiles=[_profile("DeepSWE", "harbor", full, lite), legacy],
+        manifest_rows=[
+            _manifest_row(full, version, "v1.1-0b9fabb"),
+            _manifest_row(lite, version, "v1.1-0b9fabb"),
+        ],
+    )
+    allowed = await allowed_manifest_ids(
+        session,
+        dataset_name="DeepSWE",
+        compilation_id=uuid.uuid4(),
+        config={"subcommand": "pier_agent"},
+        runtime_config={"resource_ids": [node]},
+    )
+    assert allowed == {str(full), str(lite)}
+    resolved = await resolve_profile(
+        session, "DeepSWE", str(full), uuid.uuid4(), family="pier"
+    )
+    assert resolved is legacy

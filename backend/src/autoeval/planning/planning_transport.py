@@ -99,9 +99,9 @@ if subcommand == 'pier_agent':
                 aliases.setdefault(short, case_id)
                 aliases.setdefault('datacurve/' + short, case_id)
 states = {}
-scores = {}
+trial_scores = {}
 output = Path(os.environ.get('AE_JOB_OUTPUT_DIR', root / 'output'))
-for path in output.rglob('result.json'):
+for path in sorted(output.rglob('result.json')):
     if path.is_symlink() or not path.resolve().is_relative_to(output.resolve()):
         continue
     try:
@@ -127,20 +127,36 @@ for path in output.rglob('result.json'):
     if expected and case_id not in expected:
         continue
     failed = bool(result.get('exception_info'))
-    states[case_id] = 'failed' if failed or states.get(case_id) == 'failed' else 'succeeded'
     verifier = result.get('verifier_result')
     rewards = verifier.get('rewards') if isinstance(verifier, dict) else None
     reward = rewards.get('reward') if isinstance(rewards, dict) else None
-    if isinstance(reward, (int, float)) and not isinstance(reward, bool):
-        scores[case_id] = float(reward)
+    apply_failed = isinstance(rewards, dict) and rewards.get('apply_failed') == 1
+    if apply_failed:
+        failed = True
+    states.setdefault(case_id, []).append('failed' if failed else 'succeeded')
+    if (
+        isinstance(reward, (int, float))
+        and not isinstance(reward, bool)
+        and not apply_failed
+    ):
+        trial_scores.setdefault(case_id, []).append(float(reward))
 
 cases = []
 for case_id in sorted(states)[:1000]:
-    item = {'sample_id': case_id, 'state': states[case_id]}
-    if case_id in scores:
-        item['score'] = round(scores[case_id], 6)
+    trials = states[case_id]
+    item = {
+        'sample_id': case_id,
+        'state': 'failed' if 'failed' in trials else 'succeeded',
+    }
+    scores = sorted(trial_scores.get(case_id, []))
+    if scores:
+        item['score'] = round(sum(scores) / len(scores), 6)
     cases.append(item)
-observed_scores = [scores[case_id] for case_id in states if case_id in scores]
+observed_scores = [
+    score
+    for case_id in sorted(trial_scores)
+    for score in sorted(trial_scores[case_id])
+]
 payload = {
     'job_id': root.name,
     'source': 'harbor_result_files' if subcommand == 'harbor_agent' else 'pier_result_files',

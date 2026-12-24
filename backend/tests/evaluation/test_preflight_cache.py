@@ -481,11 +481,169 @@ def test_aisbench_url_strips_registered_v1_suffix():
     assert helper("http://10.10.22.22:1234/v1/") == "http://10.10.22.22:1234"
     assert helper("https://api.deepseek.com") == "https://api.deepseek.com"
 
+
+def test_model_endpoint_probe_reads_segmented_status_line(monkeypatch):
+    import socket
+
+    response = [b"HTTP/1.1 ", b"503 Service Unavailable\r\n"]
+
+    class FakeSocket:
+        def settimeout(self, timeout):
+            self.timeout = timeout
+
+        def sendall(self, payload):
+            self.payload = payload
+
+        def recv(self, size):
+            return response.pop(0) if response else b""
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 80))],
+    )
+    monkeypatch.setattr(socket, "create_connection", lambda *args, **kwargs: FakeSocket())
+    problem = planning_runtime.probe_model_endpoint("http://example.com/v1", timeout=1)
+    assert problem and "503" in problem["reason"]
+
+
+def test_model_endpoint_probe_rejects_partial_or_malformed_status_line(monkeypatch):
+    import socket
+
+    class PartialSocket:
+        def settimeout(self, timeout):
+            pass
+
+        def sendall(self, payload):
+            pass
+
+        def recv(self, size):
+            return b"HTTP/1.1 "
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 80))],
+    )
+    monkeypatch.setattr(socket, "create_connection", lambda *args, **kwargs: PartialSocket())
+    problem = planning_runtime.probe_model_endpoint("http://example.com/v1", timeout=1)
+    assert problem and "状态行" in problem["reason"]
+
+    malformed = planning_runtime.probe_model_endpoint("http://[::1/v1", timeout=0.5)
+    assert malformed and "地址格式无效" in malformed["reason"]
+
+
+@pytest.mark.parametrize(
+    ("subcommand", "kind", "endpoint_key"),
+    [("llm_perf", "inference", "url"), ("agentx", "agentx", "api_base")],
+)
+def test_performance_preflight_blocks_unreachable_endpoint(
+    tmp_path, monkeypatch, subcommand, kind, endpoint_key
+):
+    endpoint = "http://127.0.0.1:9/v1"
+    task = {
+        "task_id": "perf",
+        "dataset": "DeepSWE",
+        "tool": {"revision": "a" * 40},
+        "compilation": {
+            "config": {
+                "subcommand": subcommand,
+                "params": {
+                    "kind": kind,
+                    "ais_bench_root": str(tmp_path),
+                    endpoint_key: endpoint,
+                },
+            },
+            "runtime_config": {},
+        },
+    }
+    monkeypatch.setattr(planning_runtime, "tool_available", lambda _: ("a" * 40, [], []))
+    monkeypatch.setattr(planning_runtime.performance_adapter, "check_environment", lambda *_: None)
+    blocked = planning_runtime.inspect_dataset(
+        task,
+        networks=None,
+        validated={"DeepSWE"},
+        endpoint_probes={endpoint: {"reason": "Connection refused"}},
+    )
+    assert "model_endpoint_unreachable" in blocked["blocking_reasons"]
+    detail = next(
+        item for item in blocked["blocking_details"] if item["code"] == "model_endpoint_unreachable"
+    )
+    assert endpoint in detail["detail"]
+    reachable = planning_runtime.inspect_dataset(
+        task,
+        networks=None,
+        validated={"DeepSWE"},
+        endpoint_probes={endpoint: None},
+    )
+    assert "model_endpoint_unreachable" not in reachable["blocking_reasons"]
+
+
+@pytest.mark.parametrize(("help_output", "expected"), [
+    (b"usage: autoeval-adaptor [-h] --config CONFIG [--local]", ["--local"]),
+    (b"usage: autoeval-adaptor [-h] --config CONFIG", []),
+])
+def test_adaptor_options_follow_cli_help(monkeypatch, help_output, expected):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(planning_runtime, "installed_revision", lambda _: None)
+    monkeypatch.setattr(
+        planning_runtime.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=help_output, stderr=b""),
+    )
+    assert planning_runtime.adaptor_options(["autoeval-adaptor"]) == expected
+
+
 @pytest.mark.parametrize("current", [True, False])
-def test_adaptor_cli_flags_follow_installed_revision(monkeypatch, current):
+def test_adaptor_cli_flags_fall_back_to_installed_revision(monkeypatch, current):
     revision = planning_runtime.DEEPSWE_ADAPTOR if current else planning_runtime.ADAPTOR_REVISION
     monkeypatch.setattr(planning_runtime, "installed_revision", lambda _: revision)
-    assert planning_runtime.adaptor_options() == (["--local"] if current else [])
+    monkeypatch.setattr(
+        planning_runtime.subprocess,
+        "run",
+        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("missing adaptor")),
+    )
+    assert planning_runtime.adaptor_options(["autoeval-adaptor"]) == (
+        ["--local"] if current else []
+    )
+
+
+def test_adaptor_options_probe_failure_defaults_to_legacy_cli(monkeypatch):
+    monkeypatch.setattr(planning_runtime, "installed_revision", lambda _: None)
+    monkeypatch.setattr(
+        planning_runtime.subprocess,
+        "run",
+        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("missing adaptor")),
+    )
+    assert planning_runtime.adaptor_options(["autoeval-adaptor"]) == []
+
+
+def test_check_tool_environment_uses_shared_adaptor_options(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    calls = []
+    monkeypatch.setattr(planning_runtime, "adaptor_options", lambda command=None: ["--local"])
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(planning_runtime.subprocess, "run", fake_run)
+    ok = planning_runtime.check_tool_environment(
+        {"tool": "ais_bench", "subcommand": "llm_accuracy", "params": {}},
+        local=True,
+        python_executable="/opt/venv/bin/python",
+    )
+    assert ok
+    assert calls and "--local" in calls[-1] and "--python" in calls[-1]
+    assert calls[-1][calls[-1].index("--python") + 1] == "/opt/venv/bin/python"
 
 
 def test_offline_image_requires_registered_archive_and_pinned_identity(tmp_path):
