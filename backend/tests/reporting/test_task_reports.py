@@ -211,6 +211,24 @@ def test_observed_failed_cases_count_as_zero_only_for_complete_manifest():
     assert llm_summary["attempt_count"] == 5 and llm_summary["failed_cases"] == 1
 
 
+def test_deepswe_execution_failure_uses_failed_as_zero_for_mounted_recovery():
+    body, task = deep_swe()
+    target = next(
+        case for case in body["cases"] if case["status"] == "success" and case["score"] == 1
+    )
+    target.update(status="failed", score=None)
+    summary = tr.scored_summary(canonical_manifest(body), task)
+    assert summary["validity"] == "partial"
+    assert summary["failed_samples"] == 2 and summary["missing_samples"] == 0
+    assert summary["accuracy"] == pytest.approx(78 / 113 * 100)
+    assert summary["metric_conversion"] == "failed_as_zero_case_accuracy"
+    assert summary["failed_samples_scored_zero"] is True
+    assert (
+        tr.scored_summary(canonical_manifest(body), task, allow_failed_as_zero=False)["accuracy"]
+        is None
+    )
+
+
 async def test_multi_repeat_report_outputs_weighted_total_and_verifies(monkeypatch):
     _, first_task = partial_agent()
     first_task.update(

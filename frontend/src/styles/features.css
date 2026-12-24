@@ -2047,6 +2047,7 @@ textarea { font: inherit; }
   .precision-actions { gap: 10px; }
 }
 .report-datasets-tab, .report-analysis-view { padding-top: 8px; min-width: 0; }
+.report-accuracy-note { display: block; color: var(--muted); font-size: 12px; }
 .report-tab-heading { margin-bottom: 16px; }
 .report-tab-heading h3 { margin: 0; font-size: 18px; }
 .report-tab-heading p { margin: 6px 0 0; font-size: 13px; }
