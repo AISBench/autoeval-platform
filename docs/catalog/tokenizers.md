@@ -73,3 +73,22 @@ uv run --frozen python -c 'from autoeval.planning.planning_transport import WHEE
 | `PUT /versions/{model_version_id}/tokenizer` | JSON 请求体含 `expected_revision` 和 `tokenizer_id`，首次修订号为 0，解除绑定时 ID 传 null |
 
 拒绝跨模型引用。版本重名或绑定修订不符返回 409，过大返回 413，媒体类型错误返回 415，无法解析返回 422，归档校验失败返回 503。参见[真实数据复验](../acceptance/issue-14-tokenizers.md)。
+
+## 网关和独立执行镜像
+
+1. 给已绑定分词器的模型版本另建模型服务，选择网关实际返回的完整路由名。只将网关的 HTTPS 主机名加入本地 API 的允许列表，凭据通过凭据管理登记。保留原服务及历史任务快照。
+2. DeepSWE 使用 Pier 时，为该编译版本登记独立的 Pier 评测配置。手工模板沿用已登记节点的 Rootless Docker 辅助程序，设置 `private_docker=true`、`shared_trial_workdir=true`、`offline_case_images=true`，单独指定 Pier 的镜像摘要、工具版本、只读任务目录和该样本镜像归档。预检与执行均使用镜像内声明的 Pier Python。不要把 Harbor 镜像填入 Pier 模板。
+3. 模型服务名包含斜杠时，Mini-SWE-Agent 的 OpenAI 兼容调用保留整个路由。原始 Mini 配置和 ATIF 都记录同一冻结请求路由，且所有响应都来自同一部署时，允许返回的部署名和路由名不同。仍逐轮核对调用、工具、计数和分词结果。修复过的残缺 JSON 不走这条路径。
+4. AISBench 有一种双通道输出会在推理与正文之间插入 `</think>`。只有独立正文与末尾完全一致、分隔符唯一且原生推理计数通过分词核对，才按此格式拆分。单独一个闭标签不能证明分界。缺起止时间的历史预测还须与派发清单、模型、样本、原生用量和请求计时一致。缺项仍留空。
+5. 预检与执行均根据镜像中实际安装的适配器选择 CLI 参数。旧版 `955089a` 不接受 `--local`。编译版本和安装版本分别留存，要求精确匹配的过程指标适配器仍校验提交号。
+6. 采用私有 Rootless Docker 的 Pier 模板时，平台只对该容器内的 `pier run` 修正日志属主映射。内部 UID 0 映射到启动私有 daemon 的普通用户。直接把外层 UID 写入内层会导致控制器无法读取补丁。切勿对整个输出目录开放写权限。
+
+### Pier 归档中断恢复
+
+先核对原子任务、容器 ID、作业终态和挂载，再恢复原 Worker 的归档活动。新 Worker 会校验原容器并安装当前读取脚本。原有只包含路径和大小的受保护预览保持原状态，文件清单或内容冲突仍阻止归档。不要重新提交测评来重建证据。
+
+开发或测试环境中，已有首次执行的 Pier 权限错误报告可通过 `autoeval.reporting.process_backfill` 的 `--enrich-existing` 预览恢复。只读取报告截止前同一子任务封存的工作区，核验试次、样本、两个原生轨迹的路径、大小与 SHA-256，并逐轮核对原生用量。补充索引只保存统计和证据摘要，不改变原有状态、分数或预览权限。缺少封存工作区时保留缺失。参见[真实执行与离线复核](../acceptance/issue-14-all.md#远端真实模型验收)。
+
+AutomationBench 官方 Agent 需要显式设置 `agent_kwargs.base_url`，平台从已登记的 `api_base` 传入。启用直连请求预算保护的旧验收镜像不支持其他网关。遇到 `automationbench_sampling_mismatch` 时先核对服务地址、模型、输出上限与推理参数，选择允许目标服务的受控镜像。不要关闭预算检查。
+
+预检只检查执行环境。正式请求遇到支付错误时，先核查模型服务的计费状态，再决定是否追加尝试。Linux 执行器在 CLI 退出后遮盖 `.adaptor/*.py`、运行目录 `configs/*.py` 和输出根目录 `adaptor.log` 中的当前凭据。执行期仍需限制宿主机目录权限，异常中断后应检查残留配置，勿直接分享作业目录。

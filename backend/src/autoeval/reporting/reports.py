@@ -649,7 +649,7 @@ async def process_cases(
         (
             d
             for d in sections
-            if d["dataset_key"] == dataset_key and d.get("repeat_index", 1) == repeat_index
+            if d.get("dataset_key") == dataset_key and d.get("repeat_index", 1) == repeat_index
         ),
         None,
     )

@@ -39,7 +39,7 @@ from autoeval.reporting.native_observations import (
 from autoeval.reporting.process_metrics import project
 from autoeval.reporting.process_supplements import LEGACY, reference
 from autoeval.reporting.report_integrity import verify_report_body_sync
-from autoeval.reporting.task_reports import checksum, process_chunks
+from autoeval.reporting.task_reports import attach_selected_scores, checksum, process_chunks
 from autoeval_runtime.automation_events import tokenizer_for
 
 
@@ -114,8 +114,12 @@ def sections(frozen, body, records, read, *, existing=False):
         yield task, d["summary"], raw, history
 
 
-def build(store, row, records, artifacts=(), *, tokenizer=None, existing=False):
-    from autoeval.reporting.automation_projection import _pinned_case, _pinned_history
+def build(store, row, records, artifacts=(), *, tokenizer=None, existing=False, workspaces=None):
+    from autoeval.reporting.automation_projection import (
+        _pinned_case,
+        _pinned_history,
+        mark_tokenizer_status,
+    )
 
     snapshot = row[2]
     frozen = snapshot.canonical_body
@@ -154,10 +158,16 @@ def build(store, row, records, artifacts=(), *, tokenizer=None, existing=False):
         elif raw["subcommand"] in ("harbor_agent", "pier_agent"):
             if minis is None:
                 minis = trial_index(row[0], jobs, read)
-            raw = dict(
-                raw, cases=[mini_case(store, c, minis, proofs, tokenizer) for c in raw["cases"]]
+            restore = partial(
+                mini_case,
+                store,
+                candidates=minis,
+                proofs=proofs,
+                binding=tokenizer,
+                workspaces=workspaces if raw["subcommand"] == "pier_agent" else None,
             )
-            history = [mini_case(store, c, minis, proofs, tokenizer) for c in history]
+            raw = dict(raw, cases=[restore(c) for c in raw["cases"]])
+            history = [restore(c) for c in history]
         if raw["subcommand"] == "llm_accuracy":
             if timings is None:
                 # Native timing is optional. A damaged prediction file must not
@@ -176,13 +186,11 @@ def build(store, row, records, artifacts=(), *, tokenizer=None, existing=False):
             continue
         dataset = task["dataset"]
         key = f"{task.get('repeat_index', 1)}:{dataset}"
+        if frozen.get(POINTER):
+            mark_tokenizer_status(data, expected, tokenizer)
         cases = data.pop("process_cases")
         if body["schema_version"] in LEGACY:
-            scores = {(c["case_id"], c["attempt"]): c.get("score") for c in raw["cases"]}
-            for item in cases:
-                attempts = item["selected"]["attempts"]
-                if attempts and item["failed"] is False:
-                    item["score"] = scores.get((item["sample_id"], attempts[0]["attempt"]))
+            attach_selected_scores(cases, raw)
         entries[key] = dict(
             data,
             dataset_key=dataset,

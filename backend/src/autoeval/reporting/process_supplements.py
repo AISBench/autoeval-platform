@@ -73,6 +73,14 @@ def _attach(section, entries):
 
 
 def with_backfill(settings, report, body):
+    if body and body.get("schema_version") == "planned-report.v1" and body.get("process_section"):
+        section = dict(
+            body["process_section"],
+            summary=body["summary"],
+            validity=body["validity"],
+            evidence_status="verified",
+        )
+        body = dict(body, supplemental=True, datasets=[section])
     digest = getattr(settings, "process_backfill_sha256", None)
     if not digest or settings.environment not in {"development", "test"} or not body:
         return body
@@ -100,7 +108,7 @@ def with_backfill(settings, report, body):
                 body,
                 datasets=[_attach(d, entries) if d.get("archive") else d for d in body["datasets"]],
             )
-        if len(entries) == 1:
+        if len(entries) == 1 and not body.get("process_section"):
             entry = next(iter(entries.values()))
             section = _attach(
                 {

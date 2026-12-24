@@ -259,6 +259,23 @@ def prediction_process(item, binding, remote):
     if not isinstance(text, str) or "[REDACTED]" in text or item.get("tool_calls"):
         return proc
     thought = item.get("reasoning_content")
+    # AISBench Output._concate_reasoning_content inserts only a separator between
+    # two channels. Never infer the boundary from a lone closing tag in free text.
+    body = item.get("content")
+    if (
+        thought is None
+        and item.get("success") is True
+        and item.get("uuid")
+        and item.get("data_abbr")
+        and not chunks
+        and isinstance(body, str)
+        and body
+        and text.endswith("</think>" + body)
+        and len(TAG.findall(text)) == 1
+    ):
+        thought, text = text.removesuffix("</think>" + body), body
+        if not thought:
+            return proc
     if thought is not None:
         if not isinstance(thought, str) or "[REDACTED]" in thought or TAG.search(text):
             return proc

@@ -13,7 +13,7 @@ from sqlalchemy import select, text
 
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, storage
 from autoeval.catalog.tokenizers import POINTER
-from autoeval.evaluation.models import EvaluationReport
+from autoeval.evaluation.models import DatasetExecution, EvaluationReport
 from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.reporting.process_backfill import Supplements, build, evidence
@@ -221,8 +221,27 @@ async def inspect_report(session, store, row, index, options, tokens, audit):
     }
     records, artifacts = await evidence(session, report)
     binding = tokens.get(frozen.get("remote_model")) if POINTER not in frozen else None
+    workspaces = {}
+    if options.enrich_existing and any(
+        t.get("compilation", {}).get("config", {}).get("subcommand") == "pier_agent"
+        for t in frozen.get("inputs", {}).get("tasks", [])
+    ):
+        jobs = await session.scalars(
+            select(DatasetExecution).where(
+                DatasetExecution.run_id == report.run_id,
+                DatasetExecution.finished_at <= report.created_at,
+                DatasetExecution.workspace_sha256.is_not(None),
+            )
+        )
+        workspaces = {str(job.id): job for job in jobs}
     reason, entries = build(
-        store, row, records, artifacts, tokenizer=binding, existing=options.enrich_existing
+        store,
+        row,
+        records,
+        artifacts,
+        tokenizer=binding,
+        existing=options.enrich_existing,
+        workspaces=workspaces,
     )
     if not entries:
         audit["unavailable"] = [

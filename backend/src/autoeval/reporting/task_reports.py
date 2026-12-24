@@ -542,6 +542,38 @@ async def archive_process_cases(settings, run_id, sections):
         section["process_archives"] = refs
 
 
+def attach_selected_scores(cases, raw):
+    scores = {(c["case_id"], c["attempt"]): c.get("score") for c in raw["cases"]}
+    for item in cases:
+        attempts = item["selected"]["attempts"]
+        if attempts and item["failed"] is False:
+            item["score"] = scores.get((item["sample_id"], attempts[0]["attempt"]))
+
+
+async def attach_single_gpqa_process(session, settings, run_id, frozen, report):
+    """Freeze diagnostics beside the v1 GPQA score without changing the scoring contract."""
+    (task,) = frozen["inputs"]["tasks"]
+    row = await session.scalar(
+        select(UnifiedCollection).where(
+            UnifiedCollection.run_id == run_id,
+            UnifiedCollection.collection_key == task["task_id"],
+        )
+    )
+    if row is None:
+        return
+    raw = await asyncio.to_thread(read_manifest, settings, row)
+    if raw.get("subcommand") != "llm_accuracy" or not raw.get("cases"):
+        return
+    projection = await project_for_report(
+        session, settings, run_id, task, report["summary"], raw, frozen=frozen
+    )
+    if not projection:
+        return
+    attach_selected_scores(projection["process_cases"], raw)
+    await archive_process_cases(settings, run_id, [projection])
+    report["process_section"] = {"dataset_key": task["dataset"], **projection}
+
+
 async def publish_task_report(
     session, settings, run_id, *, revision_ids=(), expected_report_sha256=None
 ):

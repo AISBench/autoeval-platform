@@ -18,6 +18,48 @@ ROOT = "/var/lib/autoeval/artifacts"
 MARKER = ".autoeval-storage-id"
 OUTPUT_ROOTS = ("output", "outputs")
 LIMIT = 64 * 1024
+
+
+def scrub_generated_configs(output, credential):
+    """Mask literal API keys in generated AISBench configs and the adaptor's own log."""
+    if not credential or not output.is_dir() or output.is_symlink():
+        return 0
+    secret = credential.encode()
+    changed = 0
+    for directory, dirs, names, parent in os.fwalk(output, follow_symlinks=False):
+        parts = Path(directory).relative_to(output).parts
+        if parts:
+            if parts != (".adaptor",) and not (len(parts) == 2 and parts[1] == "configs"):
+                dirs[:] = ["configs"] if len(parts) == 1 and "configs" in dirs else []
+                continue
+            dirs.clear()
+        for name in names:
+            if not (name.endswith(".py") if parts else name == "adaptor.log"):
+                continue
+            meta = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1:
+                continue
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(name, flags, dir_fd=parent), "rb") as src:
+                if not os.path.samestat(meta, os.fstat(src.fileno())):
+                    continue
+                if not any(secret in line for line in src):
+                    continue
+                src.seek(0)
+                temp = ".masked-" + uuid.uuid4().hex
+                fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+                try:
+                    with os.fdopen(fd, "wb") as dst:
+                        for line in src:
+                            dst.write(line.replace(secret, b"[REDACTED]"))
+                    os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
+                    changed += 1
+                except OSError:
+                    os.unlink(temp, dir_fd=parent)
+                    raise
+    return changed
+
+
 PROTECTED = re.compile(
     r"credential|private[-_]?(?:config|key)|secret|password|\.(?:pem|key|p12|pfx|jks)$"
     r"|^\.(?:env(?:\.|$)|git$|ssh$|aws$|docker$|kube$|npmrc$|netrc$|pypirc$|redaction\.json$|process-tokenizer\.json$)"

@@ -3,6 +3,7 @@
 import hashlib
 import json
 from collections import defaultdict
+from contextlib import closing
 from pathlib import PurePosixPath
 
 from autoeval.reporting.automation_backfill import INVALID, _read_file
@@ -39,7 +40,38 @@ def trial_index(report, jobs, read):
     return candidates
 
 
-def mini_case(store, case, candidates, proofs, binding):
+def _workspace_pair(store, prefix, job, entry, peer, case):
+    """Read only the two sealed Pier files for a trial with a permission failure."""
+    from autoeval.evaluation.workspace_archive import load_index
+    from autoeval_runtime.automation_events import SHA
+
+    require(prefix == f"job-outputs/{job.run_id}/{job.id}")
+    require(job.payload["compilation"]["config"]["subcommand"] == "pier_agent")
+    require(job.payload["dataset"] == case["dataset"])
+    require(any(s["sample_id"] == case["case_id"] for s in job.payload["samples"]))
+    index = load_index(store.settings, job.run_id, job)
+    require(index["payload"] == job.payload)
+
+    def read(item, name):
+        require(item["state"] == "protected" and set(item) == {"path", "size", "state"})
+        path = PurePosixPath(item["path"])
+        require(path.parts[:1] == ("output",) and ".." not in path.parts)
+        require(path.parts[-3:] == (case["trial_name"], "agent", name))
+        info = index["files"][item["path"]]
+        digest = info["sha256"]
+        require(SHA.fullmatch(digest) and 0 < item["size"] == info["size"] <= LIMIT)
+        key = f"workspaces/{job.run_id}/{job.id}/{digest}"
+        with closing(
+            store.client.get_object(Bucket=store.settings.s3_bucket, Key=key)["Body"]
+        ) as f:
+            raw = f.read(LIMIT + 1)
+        require(len(raw) == info["size"] and hashlib.sha256(raw).hexdigest() == digest)
+        return raw
+
+    return read(entry, "mini-swe-agent.trajectory.json"), json.loads(read(peer, "trajectory.json"))
+
+
+def mini_case(store, case, candidates, proofs, binding, *, workspaces=None):
     name = case.get("trial_name") or case.get("trial_dir")
     try:
         ((prefix, entry, peers, sha),) = candidates.get(name, [])
@@ -47,14 +79,25 @@ def mini_case(store, case, candidates, proofs, binding):
         native = json.loads(files["result.json"])
         require(native["trial_name"] == name and native["finished_at"] == case["finished_at"])
         require(native["task_name"] in (case["case_id"], "datacurve/" + case["case_id"]))
-        if "agent/trajectory.json" in files:
-            trajectory = json.loads(files["agent/trajectory.json"])
-        else:
+        workspace = {}
+        if workspaces and entry.get("state") == "protected":
+            require(
+                case["exception_type"]
+                == native["exception_info"]["exception_type"]
+                == "PermissionError"
+            )
             (peer,) = peers
-            trajectory = json.loads(_read_file(store, prefix, peer))
-        proc = parse_mini(
-            _read_file(store, prefix, entry, LIMIT), trajectory, binding, recover=True
-        )
+            job = workspaces[prefix.rsplit("/", 1)[1]]
+            raw, trajectory = _workspace_pair(store, prefix, job, entry, peer, case)
+            workspace["workspace_sha256"] = job.workspace_sha256
+        else:
+            raw = _read_file(store, prefix, entry, LIMIT)
+            if "agent/trajectory.json" in files:
+                trajectory = json.loads(files["agent/trajectory.json"])
+            else:
+                (peer,) = peers
+                trajectory = json.loads(_read_file(store, prefix, peer))
+        proc = parse_mini(raw, trajectory, binding, recover=not workspace)
         prior = case.get("process") or {}
         if prior.get("events_sha256"):
             require(prior["events_sha256"] in (proc["events_sha256"], entry.get("original_sha256")))
@@ -66,6 +109,7 @@ def mini_case(store, case, candidates, proofs, binding):
                 "manifest_sha256": sha,
                 "events_sha256": proc["events_sha256"],
                 "verification": proc["rule_version"],
+                **workspace,
             }
         )
         return dict(case, **updated)
@@ -103,7 +147,8 @@ def prediction_index(artifacts, read, binding, remote):
                     )
                     proc = prediction_process(item, binding, remote)
                     usage = {k: number(item.get(k)) for k in ("input_tokens", "output_tokens")}
-                    found[key] = None if key in found else (usage, proc)
+                    contract = payload.get("contract") or {}
+                    found[key] = None if key in found else (usage, proc, contract)
         except INVALID:
             continue
     return found
@@ -127,9 +172,31 @@ def prediction_case(task, case, index):
         case.get("status") == "success",
     )
     obs = index.get(key)
-    if not obs or not (key[2] and key[3]):
+    if not obs:
         return case
-    usage, obs = obs
+    usage, obs, contract = obs
+    if not (key[2] and key[3]):
+        # Some AISBench releases omit both timestamps. Only accept a unique
+        # dispatch with the same frozen IDs, two native counts and request timer.
+        seconds = obs.get("inference_seconds")
+        if not (
+            key[2:4] == (None, None)
+            and key[4]
+            and case.get("attempt") == 1
+            and sample
+            and contract.get("dataset") == dataset
+            and contract.get("dataset_abbr") == abbr
+            and params.get("abbr")
+            and contract.get("model_abbr") == params["abbr"]
+            and isinstance(contract.get("case_ids"), list)
+            and identifier in contract["case_ids"]
+            and isinstance(contract.get("sample_ids"), dict)
+            and contract["sample_ids"].get(identifier) == case["case_id"]
+            and seconds
+            and seconds == (case.get("process") or {}).get("inference_seconds")
+            and all(v is not None and case.get(k) == v for k, v in usage.items())
+        ):
+            return case
     if any(case.get(k) is not None and case[k] != v for k, v in usage.items()):
         return case
     prior = case.get("process") or {}

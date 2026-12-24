@@ -317,6 +317,51 @@ def test_prediction_matches_identity_and_timing_only_once():
     assert llm_timings(task, raw, timing) == raw
 
 
+@pytest.mark.asyncio
+async def test_single_gpqa_freezes_process_evidence_without_an_index(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from autoeval.reporting import task_reports
+
+    task = {"dataset": "GPQA", "task_id": "gpqa", "samples": [{"sample_id": "one"}]}
+    frozen = {"inputs": {"tasks": [task]}}
+    summary = {"accuracy": 0, "executed_attempts": 1, "expected_samples": 1}
+    report = {"schema_version": "planned-report.v1", "validity": "complete", "summary": summary}
+    raw = {
+        "subcommand": "llm_accuracy",
+        "cases": [
+            {
+                "case_id": "one",
+                "attempt": 1,
+                "score": 0,
+                "status": "success",
+                "input_tokens": 164,
+                "output_tokens": 520,
+            }
+        ],
+    }
+    saved = {}
+    row = SimpleNamespace(object_key="original")
+    session = SimpleNamespace(scalar=AsyncMock(return_value=row))
+    monkeypatch.setattr(task_reports, "write_manifest", lambda _, k, b: saved.update({k: b}))
+    monkeypatch.setattr(
+        task_reports,
+        "read_manifest",
+        lambda _, ref: raw if ref is row else json.loads(saved[ref.object_key]),
+    )
+    original = deepcopy(report)
+    await task_reports.attach_single_gpqa_process(session, None, "run", frozen, report)
+    assert {k: report[k] for k in original} == original
+    view = with_backfill(SimpleNamespace(environment="production"), None, report)
+    assert view["supplemental"]
+    (section,) = view["datasets"]
+    assert section["process_metrics"]["metrics"]["accuracy"]["value"] == 0
+    (ref,) = section["process_archives"]
+    (item,) = json.loads(saved[ref["object_key"]])["cases"]
+    assert item["score"] == 0
+    assert item["selected"]["total"] == item["cumulative"]["total"] == 684
+
+
 def test_replay_planned_gpqa_and_refuse_wrong_dataset():
     from autoeval.reporting.legacy_process import legacy_section
 

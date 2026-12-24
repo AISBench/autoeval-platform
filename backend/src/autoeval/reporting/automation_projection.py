@@ -131,6 +131,18 @@ def _pinned_history(row, expected):
     return dict(row, archived_trial=trial)
 
 
+def mark_tokenizer_status(data, expected, binding):
+    if expected and data:
+        used = any(
+            t.get("tokenizer_version") == expected
+            for row in data["process_cases"]
+            for t in row["selected"]["attempts"]
+        )
+        data["process_metrics"]["tokenizer_status"] = (
+            "used" if used else "insufficient_evidence" if binding else "unavailable"
+        )
+
+
 async def project_for_report(
     session, settings, run_id, task, summary, body, history=(), records=(), *, frozen=None
 ):
@@ -153,15 +165,7 @@ async def project_for_report(
 
     def publish(selected, past):
         data = project(task, summary, dict(body, cases=selected), past)
-        if ref and data:
-            used = any(
-                t.get("tokenizer_version") == expected
-                for row in data["process_cases"]
-                for t in row["selected"]["attempts"]
-            )
-            data["process_metrics"]["tokenizer_status"] = (
-                "used" if used else "insufficient_evidence" if binding else "unavailable"
-            )
+        mark_tokenizer_status(data, expected, binding)
         return data
 
     if not any(_missing(c.get("process") or {}, binding) for c in cases) and not any(

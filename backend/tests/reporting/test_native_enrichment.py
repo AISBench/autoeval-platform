@@ -12,6 +12,75 @@ from autoeval.reporting.reports import case_page
 from autoeval_runtime.debug_files import redact_json
 from autoeval_runtime.mini_events import live_mini, parse_mini
 from autoeval_runtime.native_predictions import prediction_process
+
+
+def test_pier_archive_recovers_only_verified_workspace_pair(monkeypatch):
+    from autoeval.evaluation import workspace_archive
+    from autoeval.reporting.native_observations import mini_case
+
+    job = SimpleNamespace(
+        id="child",
+        run_id="run",
+        workspace_sha256="f" * 64,
+        payload={
+            "dataset": "DeepSWE",
+            "samples": [{"sample_id": "x"}],
+            "compilation": {"config": {"subcommand": "pier_agent"}},
+        },
+    )
+    native = {
+        "trial_name": "trial",
+        "task_name": "datacurve/x",
+        "finished_at": "t",
+        "exception_info": {"exception_type": "PermissionError"},
+    }
+    case = {
+        "case_id": "x",
+        "dataset": "DeepSWE",
+        "trial_name": "trial",
+        "attempt": 1,
+        "exception_type": "PermissionError",
+        "status": "failed",
+        "finished_at": "t",
+        "harbor_artifact": {"files": {"result.json": json.dumps(native)}},
+    }
+    blobs, files, entries = {}, {}, []
+    for filename, data in zip(
+        ("mini-swe-agent.trajectory.json", "trajectory.json"), sample(), strict=True
+    ):
+        path = "output/job/trial/agent/" + filename
+        raw = json.dumps(data).encode()
+        sha = hashlib.sha256(raw).hexdigest()
+        blobs["workspaces/run/child/" + sha] = raw
+        entries.append({"path": path, "size": len(raw), "state": "protected"})
+        files[path] = {"size": len(raw), "sha256": sha}
+    monkeypatch.setattr(
+        workspace_archive, "load_index", lambda *_: {"files": files, "payload": job.payload}
+    )
+    client = SimpleNamespace(get_object=lambda **kw: {"Body": BytesIO(blobs[kw["Key"]])})
+    store = SimpleNamespace(settings=SimpleNamespace(s3_bucket="b"), client=client)
+    index = {"trial": [("job-outputs/run/child", entries[0], entries[1:], "a" * 64)]}
+    proofs = []
+
+    def read():
+        return mini_case(store, case, index, proofs, binding(), workspaces={"child": job})
+
+    result = read()
+    assert result["status"] == "failed" and result["process"]["reasoning_tokens"] == 6
+    assert proofs[0]["workspace_sha256"] == job.workspace_sha256
+    assert "reasoning_content" not in json.dumps(result)
+    assert mini_case(store, case, index, [], binding()) is case
+    assert read()["process"]["iterations_complete"]
+    job.run_id = "different"
+    assert read() is case
+    job.run_id = "run"
+    entries[0]["preview_error"] = "invalid_json"
+    assert read() is case
+    entries[0].pop("preview_error")
+    blobs[next(iter(blobs))] += b"x"
+    assert read() is case
+
+
 from autoeval_runtime.process_observer import attach_timings, observe_completions
 
 
@@ -62,6 +131,29 @@ def binding():
     )
 
 
+def test_mini_gateway_checks_both_request_identities_and_per_turn_counts():
+    data, tr = sample()
+    route = "openai/provider/route"
+    tr["agent"]["model_name"] = route
+    pinned = ("provider/route", *binding()[1:])
+    with pytest.raises(ValueError):
+        parse_mini(json.dumps(data).encode(), tr, pinned)
+    data["info"] = {"config": {"model": {"model_name": route}}}
+    raw = json.dumps(data).encode()
+    assert parse_mini(raw, tr, pinned)["rule_version"] == "mini-route-v1"
+    assert parse_mini(raw, tr, pinned)["content_tokens"] == 4
+    with pytest.raises(ValueError):
+        parse_mini(raw, tr, binding())
+    second = data["messages"][1]["extra"]["response"]
+    second["choices"][0]["message"]["reasoning_content"] = "longer"
+    proc = parse_mini(json.dumps(data).encode(), tr, pinned)
+    assert proc["iterations"][1]["split_reason"] == "token_mismatch"
+    assert "content_tokens" not in proc
+    second["model"] = "another-deployment"
+    with pytest.raises(ValueError):
+        parse_mini(json.dumps(data).encode(), tr, pinned)
+
+
 @pytest.mark.parametrize("command", ["harbor_agent", "pier_agent"])
 def test_agent_partial_coverage(command, tmp_path):
     data, tr = sample()
@@ -101,6 +193,38 @@ def test_duplicate_or_damaged_recovery():
         parse_mini(raw.replace(b"private-0", b"private-1"), tr, recover=True)
     with pytest.raises(ValueError):
         parse_mini(raw.replace(b'"prompt_tokens": 100', b'"prompt_tokens": 42'), tr, recover=True)
+
+
+def test_aisbench_channel_separator_requires_independent_content_and_native_count():
+    tokenizer = SimpleNamespace(encode=lambda s, **kw: SimpleNamespace(ids=list(s)))
+    item = {
+        "uuid": "id",
+        "data_abbr": "example",
+        "success": True,
+        "prediction": "abc</think>xy",
+        "content": "xy",
+        "reasoning_tokens": 3,
+        "output_tokens": 6,
+    }
+
+    def process(**changes):
+        return prediction_process({**item, **changes}, ("m", "sha256-test", tokenizer), "m")
+
+    result = process()
+    assert [result[k + "_tokens"] for k in ("think", "content", "other")] == [3, 2, 1]
+    assert result["rule_version"] == "channels-v1"
+    for change in (
+        {"reasoning_tokens": 2},
+        {"content": "y"},
+        {"content": None},
+        {"success": False},
+        {"model": "other"},
+        {"prediction": "<think>abc</think>xy"},
+        {"output_tokens": 4},
+        {"prediction": "abc</think>xy</think>xy"},
+        {"prediction": "[REDACTED]</think>xy"},
+    ):
+        assert "content_tokens" not in process(**change)
 
 
 @pytest.mark.parametrize(
@@ -229,6 +353,43 @@ def test_prediction_recovery_requires_unique_frozen_attempt():
     assert "input_tokens" not in prediction_case(task, dict(case, finished_at=None), idx)
     duplicate = prediction_index([artifact, artifact], read, None, None)
     assert prediction_case(task, case, duplicate) == case
+
+    # A missing timestamp pair can only be matched by an independent dispatch
+    # contract plus the exact request timer and both native token observations.
+    row.update(start_time=None, end_time=None, inference_seconds=2.3)
+    raw = json.dumps([row])
+    task["compilation"] = {"config": {"params": {"abbr": "model"}}}
+    case.update(
+        attempt=1,
+        started_at=None,
+        finished_at=None,
+        input_tokens=120,
+        process={"inference_seconds": 2.3},
+    )
+    payload = read(artifact)
+    payload["contract"].update(
+        dataset="MMMU-Pro",
+        dataset_abbr="mmmu_pro",
+        model_abbr="model",
+        case_ids=["8"],
+        sample_ids={"8": "s"},
+    )
+    idx = prediction_index([artifact], lambda _: payload, None, None)
+    assert prediction_case(task, case, idx)["process"]["generations_complete"]
+    for change in (
+        {"input_tokens": 121},
+        {"attempt": 2},
+        {"process": {"inference_seconds": 2.31}},
+    ):
+        updated = dict(case, **change)
+        assert prediction_case(task, updated, idx) == updated
+    duplicate = prediction_index([artifact, artifact], lambda _: payload, None, None)
+    assert prediction_case(task, case, duplicate) == case
+    payload["contract"]["model_abbr"] = "another"
+    assert (
+        prediction_case(task, case, prediction_index([artifact], lambda _: payload, None, None))
+        == case
+    )
 
 
 def test_audit_is_read_only_until_all_checks_pass(tmp_path):

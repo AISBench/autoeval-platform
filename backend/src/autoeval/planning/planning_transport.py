@@ -15,6 +15,7 @@ import stat
 import uuid
 from pathlib import Path, PurePosixPath
 
+from autoeval.evaluation.tool_dispatch import AGENT_FAMILIES
 from autoeval.planning import container_accounts, output_mount
 from autoeval.planning.debug_storage import ROOT as ARTIFACT_ROOT
 from autoeval.planning.debug_storage import storage_preflight, verify_store
@@ -954,8 +955,11 @@ else:
                             "--entrypoint", "/bin/sh", self.image_id, "-c", "exec sleep infinity",
                         ]
                     elif helper := self.template.get("rootless_docker_helper"):
+                        if self.template["family"] == "pier":
+                            argv += ["--env", "AE_PIER_ROOTLESS=1"]
+                        # A cold daemon also imports and verifies the probe and sidecar images.
                         socket = self.control.command(
-                            client, [helper, "ensure", self.owner]
+                            client, [helper, "ensure", self.owner], timeout=120
                         ).decode().strip()
                         socket_path = PurePosixPath(socket)
                         if (
@@ -1129,7 +1133,9 @@ raise SystemExit(1)
             if extra:
                 tasks = [{**task, **extra} for task in tasks]
         result = await super().preflight(tasks, retained_storage=False)
-        if self.template["family"] != "harbor" or not result["execution_ready"]:
+        if not result["execution_ready"] or (
+            self.template["family"] != "harbor" and not self.template.get("rootless_docker_helper")
+        ):
             return result
 
         if self.template.get("host_docker_helper"):
@@ -1217,10 +1223,15 @@ finally:
             validate_spec(spec)
 
     async def lookup(self, submission_key):
-        # Submission installs the runtime. Inspecting an existing job is read-only.
+        # Ordinary inspection stays read-only. After an interrupted archive the new
+        # Worker may need its own reader next to the original content-addressed files.
         from autoeval.infrastructure.contracts import JobObservation, JobRef
 
         job = JobRef(external_job_id=submission_key, submission_key=submission_key)
+        if getattr(self, "restore_archive_reader", False):
+            await self.validate({"kind": "framework_smoke"})
+            await self.install_runtime()
+            self.restore_archive_reader = False
         result = await self._invoke("status", submission_key)
         return JobObservation(job=job, state=result["state"], reason=result.get("reason"))
 
@@ -1247,7 +1258,7 @@ finally:
                 return False
             helper = self.template.get("host_docker_helper") or self.template.get("rootless_docker_helper")
             if helper:
-                self.control.command(client, [helper, "remove", self.owner])
+                self.control.command(client, [helper, "remove", self.owner], timeout=120)
                 if self.template.get("shared_trial_workdir"):
                     self._shared_workdir_command(client, "remove")
             # A recovered worker can observe a removed container before the host
@@ -1416,7 +1427,8 @@ def execution_template(settings, resource_id, task):
     helper = entry.get("rootless_docker_helper")
     if helper is not None:
         if (
-            family != "harbor"
+            family not in AGENT_FAMILIES
+            or entry.get("private_docker") is not True
             or not isinstance(helper, str)
             or not re.fullmatch(r"/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+", helper)
             or any(part in {".", ".."} for part in helper.split("/"))
@@ -1479,7 +1491,7 @@ def _dataset_mount_priority(task, template):
     family = template["family"]
     if family == "aisbench":
         directory = compilation.get("runtime_config", {}).get("datasets_dir")
-    elif family == "harbor":
+    elif family in AGENT_FAMILIES:
         directory = compilation["config"].get("params", {}).get("path")
     else:
         return 0

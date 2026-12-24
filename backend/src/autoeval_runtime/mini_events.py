@@ -43,8 +43,11 @@ def responses(raw, expected, *, recover=False):
             raise
         marks = list(re.finditer(r'(?m)^        "response": (?=\{)', text))
         require(len(marks) == expected)
-        return [decoder.raw_decode(text, m.end())[0] for m in marks], True
-    return [m["extra"]["response"] for m in root["messages"] if m["role"] == "assistant"], False
+        return [decoder.raw_decode(text, m.end())[0] for m in marks], True, None
+    requested = ((root.get("info") or {}).get("config") or {}).get("model")
+    route = requested.get("model_name") if isinstance(requested, dict) else None
+    replies = [m["extra"]["response"] for m in root["messages"] if m["role"] == "assistant"]
+    return replies, False, route
 
 
 def number(v):
@@ -89,8 +92,20 @@ def parse_mini(raw, trajectory, binding=None, *, recover=False):
     require(trajectory["final_metrics"]["total_steps"] == len(steps))
     agents = [s for s in steps if s["source"] == "agent"]
     require(agents and len({str(s["step_id"]) for s in agents}) == len(agents))
-    replies, repaired = responses(raw, len(agents), recover=recover)
+    replies, repaired, requested = responses(raw, len(agents), recover=recover)
     require(len(replies) == len(agents))
+    # A gateway's response model can be a deployment ID. Bind the request only
+    # when both native records agree with the frozen OpenAI-compatible route.
+    # Never infer aliases from similar names or from a repaired JSON fragment.
+    agent_model = trajectory["agent"]["model_name"]
+    routed = bool(
+        binding
+        and "/" in binding[0]
+        and requested == agent_model == "openai/" + binding[0]
+        and replies[0]["model"] != binding[0]
+    )
+    if routed:
+        require(len({r["model"] for r in replies}) == 1)
     rounds, events, seen = [], [], set()
     for st, resp in zip(agents, replies, strict=True):
         require(st.get("llm_call_count", 1) == 1)
@@ -102,7 +117,8 @@ def parse_mini(raw, trajectory, binding=None, *, recover=False):
         require(
             isinstance(model, str)
             and model
-            and trajectory["agent"]["model_name"] in (model, "openai/" + model)
+            and "[REDACTED]" not in model
+            and (routed or agent_model in (model, "openai/" + model))
         )
         (choice,) = resp["choices"]
         msg = choice["message"]
@@ -139,7 +155,7 @@ def parse_mini(raw, trajectory, binding=None, *, recover=False):
         duration = resp.get("duration_ms")
         if type(duration) in (int, float) and math.isfinite(duration) and duration >= 0:
             row["inference_seconds"] = duration / 1000
-        failure = split(row, msg, model, binding)
+        failure = split(row, msg, binding[0] if routed else model, binding)
         if failure:
             row["split_reason"] = failure
         rounds.append(row)
@@ -150,7 +166,9 @@ def parse_mini(raw, trajectory, binding=None, *, recover=False):
         "generations": events,
         "generations_complete": True,
         "events_sha256": hashlib.sha256(raw).hexdigest(),
-        "rule_version": "mini-recovered-v1" if repaired else "mini-response-v1",
+        "rule_version": (
+            "mini-recovered-v1" if repaired else "mini-route-v1" if routed else "mini-response-v1"
+        ),
     }
     if all(s["reasoning_tokens"] is not None for s in rounds):
         proc["reasoning_tokens"] = sum(s["reasoning_tokens"] for s in rounds)

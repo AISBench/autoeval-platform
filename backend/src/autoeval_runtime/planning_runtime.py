@@ -222,6 +222,8 @@ def tool_available(spec):
     expected = tool.get("revision")
     if config.get("subcommand") == "pier_agent":
         # Pier 场景不依赖 AISBench 源码根：只核对镜像内 Pier 与控制端可用
+        if not params.get("python_executable"):
+            params = {**params, "python_executable": scenario_python("pier", "pier_agent")}
         if not pier_available(params):
             return None, ["pier_unavailable"], warnings
         revision = pier_actual_version(params)
@@ -285,19 +287,37 @@ def adaptor_options():
     )
 
 
+def configured_adaptor(path):
+    return [*adaptor_command(), "--config", str(path), *adaptor_options()]
+
+
 class AutomationSamplingMismatch(ValueError):
     """Request parameters conflict with the registered acceptance image."""
 
 
-def prepare_automation_sampling(params):
-    """Preserve the guarded DeepSeek wire format through Verifiers' token conversion."""
-    from urllib.parse import urlsplit
+def openai_gateway_model(name):
+    # Keep the complete registered route on the wire. LiteLLM otherwise consumes
+    # the first segment of e.g. "volcengine/model" as a provider name.
+    return f"openai/{name}" if name and not name.startswith("openai/") else name
 
+
+def prepare_automation_sampling(params):
+    """Route the official scaffold explicitly and respect the image's HTTP budget guard."""
+    if params.get("agent_import_path") != "automationbench_adapter.agent:AutomationBenchOfficialAgent":
+        return
+    # This agent ignores the top-level api_base and otherwise defaults to the
+    # public endpoint. Never let a gateway credential follow that default.
+    base = (params.get("api_base") or "").rstrip("/")
+    options = params.get("agent_kwargs") or {}
+    guarded = bool(os.getenv("AE_ACCEPTANCE_MAX_REQUESTS"))
     if (
-        params.get("agent_import_path") != "automationbench_adapter.agent:AutomationBenchOfficialAgent"
-        or not os.getenv("AE_ACCEPTANCE_MAX_REQUESTS")
-        or urlsplit(params.get("api_base") or "").hostname != "api.deepseek.com"
+        not base
+        or (options.get("base_url") or base).rstrip("/") != base
+        or (guarded and base != "https://api.deepseek.com/v1")
     ):
+        raise AutomationSamplingMismatch("automationbench_sampling_mismatch")
+    params["agent_kwargs"] = {**options, "base_url": base}
+    if not guarded:
         return
     sampling = (params.get("agent_kwargs") or {}).get("sampling_args") or {}
     extra = sampling.get("extra_body") or {}
@@ -328,28 +348,11 @@ def check_tool_environment(config, *, local=False, python_executable=None):
         path = Path(directory) / "config.json"
         path.write_text(json.dumps(value), encoding="utf-8")
         path.chmod(0o600)
-        if local:
-            # 部署合成模板的执行环境就是当前容器，适配器直接在本机检查依赖
-            extra = ["--local"]
-            if python_executable:
-                extra += ["--python", python_executable]
-        else:
-            extra = (
-                ["--local"]
-                if installed_revision("autoeval-benchmark-adaptor")
-                in LOCAL_CLI_ADAPTORS
-                else []
-            )
+        command = configured_adaptor(path)
+        if local and python_executable:
+            command += ["--python", python_executable]
         result = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                "from autoeval_adaptor.cli import main; raise SystemExit(main())",
-                "--config",
-                str(path),
-                "--preflight-only",
-                *extra,
-            ],
+            [*command, "--preflight-only"],
             capture_output=True,
             check=False,
             timeout=10,
@@ -460,9 +463,11 @@ AGENT_SCENARIOS = {
 }
 
 
-def deployed_template(task):
-    """冻结模板是否由平台部署结果合成（决定适配器在本机执行并指定镜像内解释器）。"""
-    return bool((task.get("execution_template") or {}).get("deployed_runtime"))
+def uses_scenario_python(task):
+    """独立 Pier 镜像和平台部署的执行器都使用场景内的解释器。"""
+    return task["compilation"]["config"].get("subcommand") == "pier_agent" or bool(
+        (task.get("execution_template") or {}).get("deployed_runtime")
+    )
 
 
 def aisbench_url(base_url):
@@ -672,8 +677,8 @@ def blocking_detail(code, context):
         return {
             "code": code,
             "title": "AutomationBench 请求参数与镜像限制不符",
-            "detail": "模型、输出 Token 上限或推理参数与当前镜像的验收配置不一致。",
-            "action": "请核对标准配置和镜像允许的请求参数后重新预检。",
+            "detail": "服务地址、模型、输出 Token 上限或推理参数与当前镜像的验收配置不一致。",
+            "action": "核对模型服务地址与 Agent 的 base_url，选择支持该地址和请求参数的镜像后重新预检。",
         }
     if code == "harbor_agent_bundle_unavailable":
         return {
@@ -816,7 +821,7 @@ def inspect_dataset(task, *, networks, validated):
         except (ImportError, KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             reasons.append("dataset_mount_content_mismatch")
     if not reasons and config.get("subcommand") in {"harbor_agent", "pier_agent"}:
-        deployed = deployed_template(task)
+        deployed = uses_scenario_python(task)
         subcommand = config["subcommand"]
         agent_python = (
             params.get("python_executable")
@@ -1166,6 +1171,37 @@ def controlled_failure_reason(spec, exc):
     return "remote_probe_failed"
 
 
+def missing_prediction_diagnostic(output):
+    """Only expose a fixed reason, never model responses or credentials from native logs."""
+    fallback = (
+        "AISBench exited successfully but produced no unified cases "
+        "or native prediction files for the frozen selection."
+    )
+    try:
+        for index, path in enumerate(output.glob("*/logs/infer/*/*.out")):
+            if index >= 16:
+                break
+            if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(
+                output.resolve()
+            ):
+                continue
+            with path.open("rb") as stream:
+                stream.seek(max(0, os.fstat(stream.fileno()).st_size - 65536))
+                for line in stream.read(65536).splitlines():
+                    if (
+                        b"TINFER-RUNTIME-001" in line
+                        and b"all warmup requests failed" in line
+                        and b"Payment Required" in line
+                    ):
+                        return (
+                            "AISBench 模型预热失败（Payment Required），未生成预测。"
+                            "请检查模型服务的余额、额度及计费状态。"
+                        )
+    except (OSError, RuntimeError):
+        pass
+    return fallback
+
+
 def read_unified_result(output, credential):
     candidates = list(output.rglob("unified_result.json"))
     if len(candidates) != 1 or candidates[0].is_symlink() or not candidates[0].is_file():
@@ -1422,6 +1458,23 @@ def attach_harbor_evidence(output, result, budget, credential=None, *, include_t
                 "relative_path": str(path.relative_to(output)),
                 "sha256": hashlib.sha256(value.encode()).hexdigest(),
             }
+
+
+PIER_ROOTLESS_HOOK = """\
+import os
+import shlex
+import sys
+
+if os.path.basename(sys.argv[0]) == "pier" and sys.argv[1:2] == ["run"]:
+    from pier.environments.docker.docker import DockerEnvironment
+
+    async def _restore_owner(self, path, recursive=False):
+        # In the private daemon only uid/gid 0 maps to the controller account.
+        flags = "-hR" if recursive else "-h"
+        await self.exec(f"chown {flags} 0:0 -- {shlex.quote(path)}", user="root")
+
+    DockerEnvironment._chown_to_host_user = _restore_owner
+"""
 
 
 def scope_harbor_compose(folder, environment):
@@ -1690,6 +1743,7 @@ def execute(folder, spec):
     if str(folder.parent) in {"/var/lib/autoeval/artifacts", os.getenv("AE_RETAINED_JOB_ROOT")}:
         private = Path("/tmp") / ("autoeval-private-" + folder.name)
     agent_config_path = None
+    output = None
     secret_path = private / "credential.json"
     key = json.loads(secret_path.read_text())["value"]
     try:
@@ -1813,11 +1867,8 @@ def execute(folder, spec):
         output.mkdir(exist_ok=True)
         config["params"]["work_dir"] = str(output)
         config_path = private / "private-config.json"
-        command = adaptor_command()
-        command += ["--config", str(config_path)]
-        if spec["compilation"]["adaptor_revision"] in LOCAL_CLI_ADAPTORS:
-            command.append("--local")
-        if deployed_template(spec):
+        command = configured_adaptor(config_path)
+        if uses_scenario_python(spec):
             # 部署合成模板的镜像解释器未必带场景工具，按场景声明指定
             subcommand = config.get("subcommand")
             scenario = AGENT_SCENARIOS.get(subcommand)
@@ -1849,6 +1900,11 @@ def execute(folder, spec):
         )
         environment = dict(os.environ)
         if config.get("subcommand") == "pier_agent":
+            # Pier has its own virtualenv without MMEngine. Do not import it here.
+            (compatibility / "sitecustomize.py").write_text(
+                PIER_ROOTLESS_HOOK if environment.get("AE_PIER_ROOTLESS") == "1" else "",
+                encoding="utf-8",
+            )
             # Pier 在进程内用 tempfile 生成额外的 compose 资源覆盖文件（含 Node CPU clamp 挂载）。
             # 容器内 /tmp 对宿主机 Docker daemon 不可见，改到宿主与容器同路径挂载的输出目录。
             pier_tmp = output / ".autoeval-tmp"
@@ -1888,10 +1944,7 @@ def execute(folder, spec):
             ):
                 # Harbor also consumes the model name before constructing the installed agent.
                 if params.get("model_names"):
-                    params["model_names"] = [
-                        f"openai/{name}" if name and "/" not in name else name
-                        for name in params["model_names"]
-                    ]
+                    params["model_names"] = list(map(openai_gateway_model, params["model_names"]))
                 environment["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
                 params["agent_env"] = {
                     **(params.get("agent_env") or {}),
@@ -2105,10 +2158,7 @@ def execute(folder, spec):
         if completed.returncode:
             result_diagnostic = diagnostic
         elif contract and contract["case_ids"] and not result.get("cases") and not native_files:
-            result_diagnostic = (
-                "AISBench exited successfully but produced no unified cases "
-                "or native prediction files for the frozen selection."
-            )
+            result_diagnostic = missing_prediction_diagnostic(output)
         else:
             result_diagnostic = None
         return {
@@ -2132,6 +2182,15 @@ def execute(folder, spec):
             agent_config_path.unlink(missing_ok=True)
         secret_path.unlink(missing_ok=True)
         (private / "private-config.json").unlink(missing_ok=True)
+        if output is not None and key:
+            if __package__:
+                from .debug_files import scrub_generated_configs
+            else:
+                from debug_files import scrub_generated_configs
+            try:
+                scrub_generated_configs(output, key)
+            except OSError:
+                print("Generated configuration cleanup incomplete", flush=True)
 
 
 if __name__ == "__main__":

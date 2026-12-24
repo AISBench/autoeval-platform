@@ -178,6 +178,10 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                 )
                 if environment:
                     adapters[child.id].host_output_path = environment.host_output_path
+                    if environment.container_id and (child.summary or {}).get("archive_pending"):
+                        # A replacement Worker may have a different runtime digest.
+                        # Restore only the reader in the recorded container, never submit again.
+                        adapters[child.id].restore_archive_reader = True
                 continue
             if not item.get("assigned_resource_id") and adapter is None:
                 adapter = await transport(session, settings, inputs)
@@ -1007,6 +1011,10 @@ async def finish(sessions, settings, run_id, frozen, children, cancelled, *, rou
             and "parameters" in frozen
         )
         if single_gpqa:
+            from botocore.exceptions import BotoCoreError, ClientError
+
+            from autoeval.reporting.task_reports import attach_single_gpqa_process
+
             result.update(
                 snapshot_sha256=digest(frozen),
                 summary=datasets[0]["summary"] or {},
@@ -1016,6 +1024,10 @@ async def finish(sessions, settings, run_id, frozen, children, cancelled, *, rou
                 and (children[0].summary or {}).get("scoring_status") == "succeeded"
                 else "partial",
             )
+            try:
+                await attach_single_gpqa_process(session, settings, run_id, frozen, result)
+            except (BotoCoreError, ClientError, OSError, ValueError, KeyError, TypeError):
+                logging.getLogger(__name__).warning("GPQA process evidence unavailable for %s", run_id)
         performance = frozen.get("task_type") == "performance"
         if performance:
             child = children[0]

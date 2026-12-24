@@ -2,6 +2,7 @@
 
 import os
 from math import ceil
+from urllib.parse import urlencode
 from uuid import UUID
 
 import pytest
@@ -104,7 +105,12 @@ def test_archived_process_reports(live_page):
         if ref and any(d["process_metrics"].get("tokenizer_status") for d in datasets):
             from playwright.sync_api import expect
 
-            page.goto(url + f"/#report/{report['id']}?process=AutomationBench&scope=selected")
+            selected = next(d for d in datasets if d["process_metrics"].get("tokenizer_status"))
+            label = selected["dataset_key"]
+            if selected.get("repeat_count", 1) > 1:
+                label += f" · 第 {selected['repeat_index']} 次"
+            params = urlencode({"process": label, "scope": "selected"})
+            page.goto(url + f"/#report/{report['id']}?{params}")
             notice = page.locator(".process-tokenizer")
             expect(notice).to_contain_text(ref["version"])
             expect(notice).to_contain_text(ref["sha256"])

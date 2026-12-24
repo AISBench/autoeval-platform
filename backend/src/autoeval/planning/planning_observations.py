@@ -267,10 +267,36 @@ async def archive_output_previews(settings, adapter, run_id, child_id, entries, 
     return saved
 
 
+def retain_protected_previews(entries, previous):
+    """Retrying an archive must never promote a protected preview after a chmod."""
+    protected = {
+        (item["path"], item["size"])
+        for item in previous
+        if item.get("state") == "protected" and set(item) == {"path", "size", "state"}
+    }
+    return [
+        dict(item, state="protected")
+        if set(item) == {"path", "size"} and (item["path"], item["size"]) in protected
+        else item
+        for item in entries
+    ]
+
+
 async def archive_native(
     sessions, settings, run_id, child, result, secret, *, adapter=None, model_secret=None
 ):
     if outputs := result.get("job_outputs"):
+        if (child.summary or {}).get("archive_pending"):
+            async with sessions() as session:
+                old = await session.scalar(
+                    select(UnifiedArtifact).where(
+                        UnifiedArtifact.run_id == run_id,
+                        UnifiedArtifact.collection_key == f"job-outputs:{child.id}",
+                    )
+                )
+                if old:
+                    previous = await asyncio.to_thread(read_manifest, settings, old)
+                    outputs = retain_protected_previews(outputs, previous["files"])
         outputs = await archive_output_previews(
             settings, adapter, run_id, child.id, outputs, (secret, model_secret)
         )
