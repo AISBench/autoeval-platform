@@ -2192,14 +2192,17 @@ def execute(folder, spec):
             if harbor_contract:
                 with (compatibility / "sitecustomize.py").open("a", encoding="utf-8") as stream:
                     stream.write(
-                        "from sample_dispatch import install_harbor, is_task_process\n"
-                        f"if is_task_process({tool_root!r}, 'harbor_agent'):\n"
+                        "from sample_dispatch import install_harbor, is_task_process, is_inline_harbor\n"
+                        f"_agent_worker = is_task_process({tool_root!r}, 'harbor_agent')\n"
+                        "if _agent_worker:\n"
                         "    from harbor.trial.trial import Trial\n"
                         f"    install_harbor(Trial, {str(folder / 'sample-dispatch')!r}, "
                         f"{harbor_contract['aliases']!r})\n"
                     )
                     if observe:
                         stream.write(
+                            f"if _agent_worker or is_inline_harbor({tool_root!r}):\n"
+                            "    from harbor.trial.trial import Trial\n"
                             "    from process_observer import observe_harbor\n"
                             f"    observe_harbor(Trial, {str(folder)!r}, {harbor_contract['aliases']!r})\n"
                         )
@@ -2214,6 +2217,17 @@ def execute(folder, spec):
                         )
             scope_harbor_compose(folder, environment)
         if config.get("subcommand") == "pier_agent":
+            harbor_contract = spec.get("harbor_dispatch_contract")
+            if observe and harbor_contract:
+                with (compatibility / "sitecustomize.py").open("a", encoding="utf-8") as stream:
+                    stream.write(
+                        "\nimport os, sys\n"
+                        "if os.path.basename(sys.argv[0]) == 'pier' and sys.argv[1:2] == ['run']:\n"
+                        "    from pier.trial.trial import Trial\n"
+                        "    from process_observer import observe_harbor\n"
+                        f"    observe_harbor(Trial, {str(folder)!r}, "
+                        f"{harbor_contract['aliases']!r}, pier=True)\n"
+                    )
             # Pier 同样用 docker compose 起 trial/verifier，限定项目名后再做 Docker I/O
             scope_harbor_compose(folder, environment)
         from urllib.parse import urlsplit

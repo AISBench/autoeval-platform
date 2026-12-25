@@ -213,13 +213,31 @@ def observe_evaluator(evaluator, folder, count):
     evaluator.evaluate = evaluate
 
 
-def observe_harbor(trial, folder, aliases):
+def observe_harbor(trial, folder, aliases, *, pier=False):
+    # The two pinned CLIs have different Trial APIs. Observe only the outer
+    # single-task methods, not verifier retries or individual multi-step calls.
+    phases = (
+        {"_execute_agent": "inference", "_run_verification": "judging"}
+        if pier
+        else {
+            "_run_agent_phase": "inference",
+            "_run_shared_verifier": "judging",
+            "_run_separate_verifier": "judging",
+        }
+    )
+
     def wrap(original, phase):
         @wraps(original)
         async def observe(self, *args, **kwargs):
-            case = aliases.get(self.task.name)
+            task = getattr(self, "_task" if pier else "task", None)
+            case = aliases.get(getattr(task, "name", None))
             name = self.config.trial_name
-            if case is None or kwargs.get("step_cfg") is not None or not name:
+            if (
+                case is None
+                or kwargs.get("step_cfg") is not None
+                or not name
+                or (pier and getattr(task, "has_steps", False))
+            ):
                 return await original(self, *args, **kwargs)
             key = hashlib.sha256(json.dumps([phase, case, name]).encode()).hexdigest()
             event = {
@@ -239,15 +257,9 @@ def observe_harbor(trial, folder, aliases):
 
         return observe
 
-    for attr in ("_run_agent_phase", "_run_shared_verifier", "_run_separate_verifier"):
+    for attr, phase in phases.items():
         if hasattr(trial, attr):
-            setattr(
-                trial,
-                attr,
-                wrap(
-                    getattr(trial, attr), "inference" if attr == "_run_agent_phase" else "judging"
-                ),
-            )
+            setattr(trial, attr, wrap(getattr(trial, attr), phase))
 
 
 def _read(path):

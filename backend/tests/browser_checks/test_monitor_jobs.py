@@ -7,7 +7,8 @@ from playwright.sync_api import expect
 
 
 @pytest.mark.parametrize("theme", ["紫色", "金黄色"])
-def test_monitor_jobs(browser_page, theme):
+@pytest.mark.parametrize("last_status,label", [("succeeded", "执行成功"), ("completed", "已完成")])
+def test_monitor_jobs(browser_page, theme, last_status, label):
     page, url, artifacts = browser_page
     measurements = [{"dataset": "GPQA", "repeat_index": i, "repeat_count": 2} for i in (1, 2)]
     datasets = [
@@ -99,7 +100,7 @@ def test_monitor_jobs(browser_page, theme):
                     for index, attempt, status in [
                         (0, 1, "failed"),
                         (1, 2, "failed"),
-                        (1, 3, "succeeded"),
+                        (1, 3, last_status),
                     ]
                 ],
             }
@@ -124,8 +125,9 @@ def test_monitor_jobs(browser_page, theme):
     expect(rows).to_have_count(2)
     expect(rows.first).to_contain_text("执行失败")
     second = rows.nth(1)
-    for text in ["第 2 次", "执行成功", "1 个", "5 / 5", "已归档", "已回收"]:
+    for text in ["第 2 次", label, "1 个", "5 / 5", "已归档", "已回收"]:
         expect(second).to_contain_text(text)
+    expect(second.locator(".run-status.success")).to_have_text(label)
     expect(jobs_view.locator("details[open]")).to_have_count(0)
     second.hover()
     second.press("Enter")
@@ -139,7 +141,7 @@ def test_monitor_jobs(browser_page, theme):
     expect(opened.get_by_role("button", name="复制路径")).to_have_count(2)
     page.set_viewport_size({"width": 390, "height": 900})
     assert jobs_view.evaluate("el => el.scrollWidth <= el.clientWidth")
-    jobs_view.screenshot(path=artifacts / f"monitor-jobs-{theme}.png")
+    jobs_view.screenshot(path=artifacts / f"monitor-jobs-{theme}-{last_status}.png")
     second.press("Space")
     expect(opened).to_have_count(0)
     page.get_by_role("button", name="查看原始数据").click()

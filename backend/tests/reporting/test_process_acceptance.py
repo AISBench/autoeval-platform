@@ -12,6 +12,7 @@ from autoeval.reporting.process_metrics import project, selected_policy
 from autoeval.reporting.reports import case_page
 from autoeval.reporting.unified_outputs import parse_output
 from autoeval_runtime import process_observer as observer
+from autoeval_runtime.sample_dispatch import is_inline_harbor
 
 FIXTURES = Path(__file__).parents[1] / "fixtures/process_metrics"
 POLICY = {"n": 2, "selector_version": "transformers-4.57.6-beam-search-lp1"}
@@ -102,6 +103,18 @@ def test_independent_split_sources_and_v1_lookup():
     assert lookup("think_estimated")[0]["value"] == 50
 
 
+def test_single_harbor_job_is_observed_inside_the_pinned_cli(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    args = ["python", "-m", "ais_bench.benchmark.cli.main", "/out/ais_bench_harbor_agent_123.py"]
+    command = [*args, "-m", "agent", "--work-dir", "/out"]
+    monkeypatch.setattr("sys.orig_argv", command)
+    assert is_inline_harbor(tmp_path)
+    assert not is_inline_harbor(tmp_path.parent)
+    assert not is_inline_harbor(tmp_path, [*args, "-m", "eval"])
+    assert not is_inline_harbor(tmp_path, [*args[:3], "other.py", "-m", "agent"])
+    assert not is_inline_harbor(tmp_path, ["python", "-c", "pass"])
+
+
 def test_harbor_uses_all_trials_and_keeps_timeouts(tmp_path):
     class Trial:
         task = SimpleNamespace(name="full/x")
@@ -127,6 +140,32 @@ def test_harbor_uses_all_trials_and_keeps_timeouts(tmp_path):
     assert phases["inference"]["status"] == "succeeded"
     assert phases["judging"]["status"] == "timeout"
     assert observer.harbor_stages(tmp_path, ["other"], 1) == {}
+
+
+def test_pier_observes_the_single_task_agent_and_verifier_separately(tmp_path):
+    def stages():
+        return observer.harbor_stages(tmp_path, ["x"], 1)
+
+    class Trial:
+        config = SimpleNamespace(trial_name="x-abc", verifier=SimpleNamespace(disable=False))
+        _task = SimpleNamespace(name="datacurve/x", has_steps=False)
+
+        async def _execute_agent(self):
+            assert stages()["inference"]["status"] == "running"
+            assert stages()["judging"]["status"] == "waiting"
+
+        async def _run_verification(self):
+            assert stages()["inference"]["status"] == "succeeded"
+            assert stages()["judging"]["status"] == "running"
+            raise asyncio.CancelledError()
+
+    observer.observe_harbor(Trial, tmp_path, {"datacurve/x": "x"}, pier=True)
+    trial = Trial()
+    asyncio.run(trial._execute_agent())
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(trial._run_verification())
+    assert stages()["judging"]["events"] == [{"sample_id": "x", "status": "cancelled"}]
+    assert stages()["inference"]["events"] == [{"sample_id": "x", "status": "succeeded"}]
 
 
 def test_batch_judging_never_invents_per_case_time(tmp_path):

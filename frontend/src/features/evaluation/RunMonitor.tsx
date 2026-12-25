@@ -70,6 +70,7 @@ const STATUS_LABEL: Record<string, string> = {
   waiting: "等待中", running: "执行中", cancelled: "已取消", timeout: "已超时",
   finish: "已完成",
   finished: "已完成",
+  completed: "已完成",
   inferencing: "推理中",
   processing: "处理中",
   pending: "等待中",
@@ -422,7 +423,7 @@ function MonitorJob({ name, result, attempts, group, terminal, error }: {
   const latest = group?.latest;
   const env = attempts.at(-1)?.environment;
   const status = latest?.tool_status;
-  const tone = !status ? "neutral" : ["finish", "finished", "succeeded"].includes(status) ? "success"
+  const tone = !status ? "neutral" : ["finish", "finished", "completed", "succeeded"].includes(status) ? "success"
     : status === "failed" ? "error" : "info";
   const errors = result?.outcome?.case_error_count;
   const saved = datasetSampleProgress(result);

@@ -244,7 +244,7 @@ def workspace_phases(settings, job):
 
 
 def supplement_stages(settings, jobs, bindings, projection):
-    """Overlay only missing terminal phases on the corresponding job's read view."""
+    """Recover missing phases or confirm stale observations on the job's read view."""
     by_id = {str(job.id): job for job in jobs}
     for binding, item in zip(bindings, projection["datasets"], strict=True):
         job = by_id.get(binding.identity.get("child_id"))
@@ -259,11 +259,12 @@ def supplement_stages(settings, jobs, bindings, projection):
         ):
             continue
         prior = item.get("stages") or {}
+        terminal = ("succeeded", "failed", "timeout", "cancelled")
         missing = {
             key
             for key in ("inference", "judging")
-            if (prior.get(key) or {}).get("status")
-            not in ("succeeded", "failed", "timeout", "cancelled")
+            if (prior.get(key) or {}).get("status") not in terminal
+            or (prior.get(key) or {}).get("stale")
         }
         if not missing:
             continue
@@ -283,6 +284,10 @@ def supplement_stages(settings, jobs, bindings, projection):
         additions = {}
         for key in missing & recovered.keys():
             current, final = prior.get(key) or {}, recovered[key]
+            if current.get("status") in terminal and any(
+                current.get(field) != value for field, value in final.items() if field != "source"
+            ):
+                continue
             if current.get("total_count") not in (None, final["total_count"]):
                 continue
             if any(

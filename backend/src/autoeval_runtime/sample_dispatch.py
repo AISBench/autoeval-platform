@@ -22,6 +22,23 @@ def is_task_process(tool_root, kind, argv=None):
     return Path(arguments[0]).resolve() == (Path(tool_root) / scripts[kind]).resolve()
 
 
+def is_inline_harbor(tool_root, argv=None):
+    """The pinned CLI executes a single Harbor job inside the launcher.
+
+    During sitecustomize, sys.argv[0] is still '-m'. Use the interpreter's
+    original arguments to distinguish agent mode from inference and scoring.
+    """
+    args = sys.orig_argv if argv is None else argv
+    return bool(
+        tool_root
+        and len(args) >= 6
+        and args[1:3] == ["-m", "ais_bench.benchmark.cli.main"]
+        and args[4:6] == ["-m", "agent"]
+        and Path(args[3]).match("ais_bench_harbor_agent_*.py")
+        and Path.cwd().resolve() == Path(tool_root).resolve()
+    )
+
+
 def install_harbor(trial, journal, aliases):
     original = trial.run
     journal = Path(journal)

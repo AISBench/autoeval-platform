@@ -93,8 +93,11 @@ def test_overlay_scoped_by_job_and_sealed_payload(monkeypatch, command):
         monitor_counts, "storage", lambda _: NS(get_object=get_object, close=lambda: None)
     )
 
-    def read():
+    def read(prior=None):
         view = {"task_name": str(child), "datasets": [{"task_name": str(child)}]}
+        if prior:
+            for item in (view, view["datasets"][0]):
+                item["stages"] = prior
         monitor_counts.supplement_stages(NS(s3_bucket="test"), [job], [binding], view)
         assert view.get("stages") == view["datasets"][0].get("stages")
         return view.get("stages")
@@ -103,6 +106,10 @@ def test_overlay_scoped_by_job_and_sealed_payload(monkeypatch, command):
     for key in ("inference", "judging"):
         assert phases[key]["finish_count"] == phases[key]["total_count"] == 1
         assert phases[key]["source"] == "workspace-native-v1"
+    last = dict(phases["judging"], source="previous", stale=True)
+    assert read({"judging": last})["judging"] == phases["judging"]
+    for prior in (dict(last, stale=False), dict(last, status="failed"), dict(last, failed_count=1)):
+        assert read({"judging": prior})["judging"] == prior
     if command == "llm_accuracy":
         record["stages"]["inference"]["events"].append({"sample_id": "x", "status": "failed"})
         body = json.dumps(record).encode()

@@ -160,6 +160,12 @@ def test_selection_requires_frozen_policy_and_supports_zero():
     distributions = data["selected"]["case_token_distribution"]
     assert distributions["total"]["value"] == 180
     assert distributions["think_estimated"]["value"] == 50 and "think" not in distributions
+    # A gateway can accept n=2 yet return just choices[0] with no selector.
+    ordinary = project(task, {}, {"cases": [case], "choices": [{"index": 0}]})
+    metric = ordinary["process_metrics"]["metrics"]["best_of_n_accuracy"]
+    assert metric["observed"] == 0 and metric["value"] is None
+    assert metric["missing_reason"] == "incomplete_selection"
+    assert not ordinary["process_cases"][0].get("selection")
     body["best_of_n"]["n"] = 3
     assert (
         project(task, {}, body)["process_metrics"]["metrics"]["best_of_n_accuracy"]["value"] is None

@@ -85,11 +85,20 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 root = Path(sys.argv[1])
+progress = root / "progress.json"
+if progress.is_symlink():
+    raise ValueError("Invalid progress path")
+live = json.loads(progress.read_bytes()) if progress.is_file() else {}
+if live and live.get("job_id", root.name) != root.name:
+    raise ValueError("Progress belongs to another job")
+if sys.argv[2:] == ["--poll"] and (live.get("stage") != "tool_running" or live.get("source")):
+    print(json.dumps(live))
+    raise SystemExit(0)
 spec = json.loads((root / 'spec.json').read_text())
 config = spec.get('compilation', {}).get('config', {})
 subcommand = config.get('subcommand')
 if subcommand not in ('harbor_agent', 'pier_agent'):
-    print((root / 'progress.json').read_text())
+    print(json.dumps(live))
     raise SystemExit(0)
 
 contract = spec.get('harbor_dispatch_contract') or {}
@@ -182,6 +191,14 @@ if observed_scores:
         score_sum=round(sum(observed_scores), 6),
         average_score=round(sum(observed_scores) / len(observed_scores), 6),
     )
+if live.get("job_id") == root.name:
+    for phase, stage in (live.get("stages") or {}).items():
+        native = phases.get(phase, {})
+        if not native.get("status") or stage.get("status") in ("succeeded", "failed", "timeout", "cancelled"):
+            payload.setdefault("stages", {})[phase] = stage
+    for field in ("observed_at", "snapshot_kind", "tool_exit_code"):
+        if field in live:
+            payload[field] = live[field]
 print(json.dumps(payload))
 """
 
@@ -235,7 +252,8 @@ async def read_container_progress(adapter, job):
         root = await adapter.job_root(key)
     else:
         root = ARTIFACT_ROOT if getattr(adapter, "debug_storage", None) else "/work/autoeval-jobs"
-    script = "import pathlib,sys,json;p=pathlib.Path(sys.argv[1]);assert not p.is_symlink();print(p.read_text() if p.is_file() else '{}')"
+    # A separate SSH round trip for result files can span a short verifier
+    # phase. Read the live snapshot and its native counters together.
     raw = await asyncio.to_thread(
         adapter.command,
         [
@@ -243,29 +261,12 @@ async def read_container_progress(adapter, job):
             adapter.container_id,
             "python3",
             "-c",
-            script,
-            root + "/" + key + "/progress.json",
+            HARBOR_PROGRESS_SCRIPT,
+            root + "/" + key,
+            "--poll",
         ],
     )
     value = json.loads(raw)
-    if value.get("stage") == "tool_running" and not value.get("source"):
-        script = HARBOR_PROGRESS_SCRIPT
-        extra = await asyncio.to_thread(
-            adapter.command,
-            ["exec", adapter.container_id, "python3", "-c", script, root + "/" + key],
-        )
-        scanned = json.loads(extra)
-        if value.get("job_id") == key and scanned.get("job_id") == key:
-            for phase, stage in (value.get("stages") or {}).items():
-                native = scanned.get("stages", {}).get(phase, {})
-                if not native.get("status") or stage.get("status") in (
-                    "succeeded", "failed", "timeout", "cancelled"
-                ):
-                    scanned.setdefault("stages", {})[phase] = stage
-            for field in ("observed_at", "snapshot_kind", "tool_exit_code"):
-                if field in value:
-                    scanned[field] = value[field]
-        value = scanned
     if value and value.get("job_id") != key:
         raise ValueError("Progress belongs to another job")
     return value
