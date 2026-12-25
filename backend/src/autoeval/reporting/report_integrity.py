@@ -1,76 +1,209 @@
 """Report-object health is independent of immutable historical execution validity."""
 
 import asyncio
+import json
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from threading import Lock
 from types import SimpleNamespace
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from autoeval.catalog import datasets as catalog_datasets
 from autoeval.catalog.datasets import read_manifest
 from autoeval.evaluation.repetitions import repetition_fields, section_key
 
+# Reports and case evidence are immutable. Verification is expensive for large
+# follow-up reports, so keep a bounded per-process cache of successful results.
+_REPORT_BODY_CACHE: OrderedDict[tuple, tuple[str, dict]] = OrderedDict()
+_REPORT_BODY_CACHE_LOCK = Lock()
+_REPORT_BODY_CACHE_LIMIT = 8
 
-async def report_evidence_status(settings, report, run, snapshot):
-    status, _ = await verified_report_body(settings, report, run, snapshot)
+
+def _report_body_cache_key(
+    settings, report, run, snapshot, *, verify_performance_bytes, verify_case_evidence
+):
+    report_id = getattr(report, "id", None)
+    report_sha256 = getattr(report, "sha256", None)
+    s3_endpoint = getattr(settings, "s3_endpoint", None)
+    s3_bucket = getattr(settings, "s3_bucket", None)
+    if report_id is None or report_sha256 is None or s3_endpoint is None or s3_bucket is None:
+        return None
+    try:
+        summary = json.dumps(
+            report.summary, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+        )
+    except (TypeError, ValueError):
+        return None
+    return (
+        str(report_id),
+        report_sha256,
+        getattr(report, "object_key", None),
+        getattr(report, "snapshot_sha256", None),
+        getattr(report, "execution_origin", None),
+        getattr(report, "validity", None),
+        summary,
+        getattr(report, "execution_round", getattr(report, "version", 1)),
+        str(getattr(run, "id", None)),
+        getattr(snapshot, "sha256", None),
+        bool(verify_performance_bytes),
+        bool(verify_case_evidence),
+        s3_endpoint,
+        s3_bucket,
+    )
+
+
+async def report_evidence_status(
+    settings, report, run, snapshot, *, verify_case_evidence=True, use_cache=True
+):
+    status, _ = await verified_report_body(
+        settings,
+        report,
+        run,
+        snapshot,
+        verify_case_evidence=verify_case_evidence,
+        use_cache=use_cache,
+    )
     return status
 
 
-def verify_follow_up_cases(read, dataset, task, combined):
-    from autoeval.reporting.process_metrics import selected_policy
+def cached_verified_report_body(
+    settings, report, run, snapshot, *, verify_performance_bytes=False, verify_case_evidence=True
+):
+    cache_key = _report_body_cache_key(
+        settings,
+        report,
+        run,
+        snapshot,
+        verify_performance_bytes=verify_performance_bytes,
+        verify_case_evidence=verify_case_evidence,
+    )
+    if cache_key is None:
+        return None
+    with _REPORT_BODY_CACHE_LOCK:
+        cached = _REPORT_BODY_CACHE.get(cache_key)
+        if cached is None:
+            return None
+        _REPORT_BODY_CACHE.move_to_end(cache_key)
+        return cached[1]
 
-    choices = []
+
+def verify_follow_up_cases(read, dataset, task, combined, *, deep=True):
     index = dataset["case_index"]
     if [entry["sample_id"] for entry in index] != [
         sample["sample_id"] for sample in task["samples"]
     ]:
         return False
-    cases = []
+    references = []
     seen = set()
     for entry in index:
         for reference in entry["attempts"]:
             if reference["id"] in seen:
                 return False
             seen.add(reference["id"])
-            record = read(SimpleNamespace(**reference))
-            if (
-                record.get("schema_version") != "unified-case.v1"
-                or record.get("dataset_key") != task["dataset"]
-                or record.get("repeat_index", 1) != task.get("repeat_index", 1)
-                or record.get("sample_id") != entry["sample_id"]
-            ):
+            references.append((entry["sample_id"], reference))
+
+    def load(item):
+        sample_id, reference = item
+        record = read(SimpleNamespace(**reference))
+        if (
+            record.get("schema_version") != "unified-case.v1"
+            or record.get("dataset_key") != task["dataset"]
+            or record.get("repeat_index", 1) != task.get("repeat_index", 1)
+            or record.get("sample_id") != sample_id
+        ):
+            raise ValueError("Archived follow-up case identity differs")
+        return record, {
+            **record["raw"],
+            "dataset": record["dataset_key"],
+            "case_id": record["sample_id"],
+            "attempt": record["attempt_no"],
+        }
+
+    if not deep and "best_of_n" not in combined:
+        # Fast path for read-only dashboards: the immutable dataset archive itself is
+        # checksum-verified above. Verify its case index structure and counts without
+        # re-downloading every case-evidence object on each page view.
+        if any(
+            not isinstance(reference.get(field), str) or not reference.get(field)
+            for _, reference in references
+            for field in ("id", "object_key", "sha256")
+        ):
+            return False
+        expected_counts = {}
+        for sample_id, _ in references:
+            expected_counts[sample_id] = expected_counts.get(sample_id, 0) + 1
+        observed_counts = {}
+        for case in combined.get("cases", []):
+            if not isinstance(case, dict) or not isinstance(case.get("case_id"), str):
                 return False
-            choices.append(record)
-            cases.append(
-                {
-                    **record["raw"],
-                    "dataset": record["dataset_key"],
-                    "case_id": record["sample_id"],
-                    "attempt": record["attempt_no"],
-                }
-            )
+            sample_id = case["case_id"]
+            observed_counts[sample_id] = observed_counts.get(sample_id, 0) + 1
+        return observed_counts == expected_counts
+
+    workers = min(32, len(references))
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            cases = list(pool.map(load, references))
+    else:
+        cases = [load(item) for item in references]
+    from autoeval.reporting.process_metrics import selected_policy
+
     return (
-        cases == combined["cases"]
-        and selected_policy(choices).get("best_of_n") == combined.get("best_of_n")
+        [case for _, case in cases] == combined["cases"]
+        and selected_policy([record for record, _ in cases]).get("best_of_n")
+        == combined.get("best_of_n")
     )
 
 
 async def verified_report_body(
-    settings, report, run, snapshot, *, verify_performance_bytes=False, include_scores=False
+    settings,
+    report,
+    run,
+    snapshot,
+    *,
+    verify_performance_bytes=False,
+    verify_case_evidence=True,
+    use_cache=True,
+    include_scores=False,
 ):
     return await asyncio.to_thread(
         verify_report_body_sync, settings, report, run, snapshot,
         verify_performance_bytes=verify_performance_bytes,
+        verify_case_evidence=verify_case_evidence,
+        use_cache=use_cache,
         include_scores=include_scores,
     )
 
 
 def verify_report_body_sync(
-    settings, report, run, snapshot, *,
-    verify_performance_bytes=False, include_scores=False, client=None
+    settings, report, run, snapshot, *, verify_performance_bytes=False, client=None,
+    verify_case_evidence=True, use_cache=True, include_scores=False
 ):
-    options = {"client": client} if client is not None else {}
-    read = partial(read_manifest, settings, **options)
+    cache_key = None
+    if client is None and use_cache and not include_scores:
+        cache_key = _report_body_cache_key(
+            settings,
+            report,
+            run,
+            snapshot,
+            verify_performance_bytes=verify_performance_bytes,
+            verify_case_evidence=verify_case_evidence,
+        )
+        if cache_key is not None:
+            with _REPORT_BODY_CACHE_LOCK:
+                cached = _REPORT_BODY_CACHE.get(cache_key)
+                if cached is not None:
+                    _REPORT_BODY_CACHE.move_to_end(cache_key)
+                    return cached
+    s3 = client
     try:
+        # One S3 client for all manifest/case-evidence reads in this verification.
+        # Creating a client per case made report detail checks take minutes.
+        if s3 is None:
+            s3 = catalog_datasets.storage(settings, max_pool_connections=32)
+        read = partial(read_manifest, settings, client=s3)
         body = read(report)
         if (
             not isinstance(body, dict)
@@ -99,12 +232,13 @@ def verify_report_body_sync(
             files = body["summary"]["performance"]["files"]
             if not files:
                 return "missing", body
-            if not check_files(settings, files, verify_performance_bytes, **options):
+            if not check_files(settings, files, verify_performance_bytes, client=s3):
                 return "invalid", None
         if body.get("schema_version") == "task-report.v2":
             from autoeval.catalog.datasets import canonical_manifest
             from autoeval.reporting.task_reports import (
                 aggregate_accuracy,
+                aggregate_weighted_accuracy,
                 any_failed_samples_scored_zero,
                 checksum,
                 dataset_context,
@@ -119,6 +253,10 @@ def verify_report_body_sync(
                 return "invalid", None
             tasks = snapshot.canonical_body["inputs"]["tasks"]
             datasets = body.get("datasets", [])
+            if include_scores:
+                # Case scores belong to this view only, never to the cached report.
+                datasets = [dict(section) for section in datasets]
+                body = dict(body, datasets=datasets)
             if len(tasks) != len(datasets) or len({section_key(d) for d in datasets}) != len(
                 tasks
             ):
@@ -154,7 +292,9 @@ def verify_report_body_sync(
                         != d["summary"]
                     ):
                         return "invalid", None
-                    if follow_up and not verify_follow_up_cases(read, d, task, raw):
+                    if follow_up and not verify_follow_up_cases(
+                        read, d, task, raw, deep=verify_case_evidence
+                    ):
                         return "invalid", None
                     if include_scores:
                         d["_case_scores"] = scores
@@ -162,7 +302,14 @@ def verify_report_body_sync(
                     return "invalid", None
             summary = body["summary"]
             summary_accuracy = summary.get("accuracy")
-            expected_accuracy = aggregate_accuracy(datasets)
+            is_follow_up = any(
+                (d.get("archive") or {}).get("kind") == "follow_up" for d in datasets
+            )
+            expected_accuracy = (
+                aggregate_weighted_accuracy(datasets)
+                if is_follow_up and "metric_scope" in summary
+                else aggregate_accuracy(datasets)
+            )
             new_scoring_format = (
                 "metric_scope" in summary
                 or "failed_samples_scored_zero" in summary
@@ -179,6 +326,12 @@ def verify_report_body_sync(
                 any_failed_samples_scored_zero(datasets)
             ):
                 return "invalid", None
+        if cache_key is not None:
+            with _REPORT_BODY_CACHE_LOCK:
+                _REPORT_BODY_CACHE[cache_key] = ("verified", body)
+                _REPORT_BODY_CACHE.move_to_end(cache_key)
+                while len(_REPORT_BODY_CACHE) > _REPORT_BODY_CACHE_LIMIT:
+                    _REPORT_BODY_CACHE.popitem(last=False)
         return "verified", body
     except ClientError as exc:
         return (
@@ -190,3 +343,6 @@ def verify_report_body_sync(
         return "unavailable", None
     except (AttributeError, ValueError, TypeError, OSError, KeyError, StopIteration):
         return "invalid", None
+    finally:
+        if client is None and s3 is not None:
+            s3.close()

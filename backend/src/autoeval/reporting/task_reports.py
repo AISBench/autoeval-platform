@@ -123,6 +123,31 @@ def any_failed_samples_scored_zero(datasets):
     return any((d.get("summary") or {}).get("failed_samples_scored_zero") is True for d in datasets)
 
 
+def aggregate_weighted_accuracy(datasets):
+    """Weighted accuracy across all archived datasets, including multi-dataset follow-up."""
+    if not datasets:
+        return None
+    scores = []
+    for dataset in datasets:
+        summary = dataset.get("summary") or {}
+        accuracy = summary.get("accuracy")
+        expected = summary.get("expected_samples")
+        if (
+            not dataset.get("archive")
+            or type(accuracy) not in (int, float)
+            or not math.isfinite(accuracy)
+            or type(expected) is not int
+            or expected <= 0
+        ):
+            return None
+        scores.append((accuracy, expected))
+    if len(scores) == 1:
+        return scores[0][0]
+    return sum(accuracy * expected for accuracy, expected in scores) / sum(
+        expected for _, expected in scores
+    )
+
+
 def native_summary_accuracy(body, task, cases, summary):
     """Return a native score only when it covers the exact frozen manifest."""
     expected = summary.get("expected_cases")
@@ -873,7 +898,9 @@ async def republish_native_summary(
         if current.id != source.id:
             from autoeval.reporting.report_integrity import verified_report_body
 
-            status, body = await verified_report_body(settings, current, run, snapshot)
+            status, body = await verified_report_body(
+                settings, current, run, snapshot, use_cache=False
+            )
             revision = (body or {}).get("report_revision", {})
             if (
                 status == "verified"
@@ -985,7 +1012,9 @@ async def apply_recovered_state(session, settings, report):
     snapshot = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run.id))
     if (
         report.validity != "complete"
-        or await report_evidence_status(settings, report, run, snapshot) != "verified"
+        or await report_evidence_status(
+            settings, report, run, snapshot, use_cache=False
+        ) != "verified"
     ):
         raise ValueError("Verified complete report required for recovery completion")
     events = list(

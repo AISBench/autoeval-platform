@@ -295,7 +295,7 @@ async def test_cancelled_scope_and_conflicting_confirmations(
         return Executor()
 
     if not live_storage:
-        monkeypatch.setattr("autoeval.catalog.datasets.storage", lambda _: Storage())
+        monkeypatch.setattr("autoeval.catalog.datasets.storage", lambda _, **kwargs: Storage())
     monkeypatch.setattr("autoeval.evaluation.orchestration.transport", fixture_adapter)
     monkeypatch.setattr("autoeval.evaluation.resume_preview.transport", fixture_adapter)
     monkeypatch.setattr(
