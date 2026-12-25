@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
 from autoeval.evaluation.repetitions import repetition_fields, section_key
 from autoeval.reporting.task_reports import (
-    aggregate_accuracy,
+    aggregate_weighted_accuracy,
     any_failed_samples_scored_zero,
     checksum,
     dataset_context,
@@ -79,7 +79,7 @@ async def build_follow_up_report(settings, run_id, frozen, case_evidence, histor
             }
         )
     complete = all(dataset["validity"] == "complete" for dataset in datasets)
-    accuracy = aggregate_accuracy(datasets)
+    accuracy = aggregate_weighted_accuracy(datasets)
     summary = {
         "accuracy": accuracy,
         "dataset_count": len({d["dataset_key"] for d in datasets}),

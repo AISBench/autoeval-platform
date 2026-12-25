@@ -1,5 +1,7 @@
 import copy
 import json
+import threading
+import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,8 +10,16 @@ from unittest.mock import AsyncMock
 import pytest
 
 from autoeval.catalog.datasets import canonical_manifest
+from autoeval.reporting import report_integrity
 from autoeval.reporting import task_reports as tr
 from autoeval.reporting.report_integrity import report_evidence_status
+
+
+def stub_integrity_storage(monkeypatch):
+    monkeypatch.setattr(
+        "autoeval.reporting.report_integrity.storage",
+        lambda settings, **kwargs: SimpleNamespace(close=lambda: None),
+    )
 
 
 def inputs():
@@ -286,7 +296,9 @@ async def test_multi_repeat_report_outputs_weighted_total_and_verifies(monkeypat
     ]
     objects = dict(payloads)
     added = []
-    monkeypatch.setattr(tr, "read_manifest", lambda settings, row: objects[row.object_key])
+    monkeypatch.setattr(
+        tr, "read_manifest", lambda settings, row, **kwargs: objects[row.object_key]
+    )
     monkeypatch.setattr(
         tr, "write_manifest", lambda settings, key, raw: objects.__setitem__(key, json.loads(raw))
     )
@@ -313,6 +325,7 @@ async def test_multi_repeat_report_outputs_weighted_total_and_verifies(monkeypat
     assert body["datasets"][2]["summary"]["metric_conversion"] == "failed_as_zero_case_accuracy"
 
     monkeypatch.setattr("autoeval.reporting.report_integrity.read_manifest", tr.read_manifest)
+    stub_integrity_storage(monkeypatch)
     assert await report_evidence_status(None, report, run, snap) == "verified"
 
     original_body = copy.deepcopy(body)
@@ -420,11 +433,15 @@ async def test_legacy_report_republish_is_idempotent(monkeypatch):
     )
     objects = {"raw": raw_body, "old": old_body}
     writes, added = [], []
-    monkeypatch.setattr(tr, "read_manifest", lambda settings, item: objects[item.object_key])
+    monkeypatch.setattr(
+        tr, "read_manifest", lambda settings, item, **kwargs: objects[item.object_key]
+    )
     monkeypatch.setattr(
         tr,
         "write_manifest",
-        lambda settings, key, data: writes.append(key) or objects.__setitem__(key, json.loads(data)),
+        lambda settings, key, data: (
+            writes.append(key) or objects.__setitem__(key, json.loads(data))
+        ),
     )
     session = SimpleNamespace(
         get=AsyncMock(return_value=run),
@@ -435,6 +452,7 @@ async def test_legacy_report_republish_is_idempotent(monkeypatch):
     assert await tr.publish_task_report(session, None, run.id) is old
     assert not writes and not added
     monkeypatch.setattr("autoeval.reporting.report_integrity.read_manifest", tr.read_manifest)
+    stub_integrity_storage(monkeypatch)
     assert await report_evidence_status(None, old, run, snap) == "verified"
 
 
@@ -478,7 +496,7 @@ async def test_one_report_multiple_datasets_idempotent_and_integrity(monkeypatch
     g = SimpleNamespace(id=uuid.uuid4(), object_key="g", sha256=tr.checksum(gbody))
     objects = {"a": abody, "g": gbody}
     added = []
-    reader = lambda settings, row: objects[row.object_key]
+    reader = lambda settings, row, **kwargs: objects[row.object_key]
     monkeypatch.setattr(tr, "read_manifest", reader)
     monkeypatch.setattr(
         tr, "write_manifest", lambda settings, key, raw: objects.__setitem__(key, json.loads(raw))
@@ -497,8 +515,10 @@ async def test_one_report_multiple_datasets_idempotent_and_integrity(monkeypatch
     session.scalar = AsyncMock(side_effect=[snap, report, a, g])
     assert await tr.publish_task_report(session, None, run.id) is report
     monkeypatch.setattr("autoeval.reporting.report_integrity.read_manifest", reader)
+    stub_integrity_storage(monkeypatch)
     assert await report_evidence_status(None, report, run, snap) == "verified"
     objects["a"]["cases"][0]["score"] = 0
+    report_integrity._REPORT_BODY_CACHE.clear()
     assert await report_evidence_status(None, report, run, snap) == "invalid"
 
 
@@ -639,8 +659,9 @@ async def test_native_summary_republish_preserves_history_rounds_and_integrity(m
 
     monkeypatch.setattr(
         "autoeval.reporting.report_integrity.read_manifest",
-        lambda settings, row: objects[row.object_key],
+        lambda settings, row, **kwargs: objects[row.object_key],
     )
+    stub_integrity_storage(monkeypatch)
     assert await report_evidence_status(None, source, run, snap) == "verified"
     assert await report_evidence_status(None, report, run, snap) == "verified"
 
@@ -745,3 +766,295 @@ def test_mmmu_overview_uses_verified_cases_when_native_accuracy_absent(score):
     native["raw_accuracy"] = None
     task["samples"].append({"sample_id": "missing"})
     assert gpqa_report_summary(summary, body, task)["accuracy"] is None
+
+
+def test_aggregate_weighted_accuracy_across_datasets():
+    datasets = [
+        {
+            "dataset_key": "GPQA",
+            "archive": {"kind": "follow_up"},
+            "summary": {"accuracy": 90.0, "expected_samples": 100},
+        },
+        {
+            "dataset_key": "MMMU-Pro",
+            "archive": {"kind": "follow_up"},
+            "summary": {"accuracy": 60.0, "expected_samples": 300},
+        },
+    ]
+    assert tr.aggregate_accuracy(datasets) is None
+    assert tr.aggregate_weighted_accuracy(datasets) == pytest.approx(67.5)
+    assert tr.aggregate_weighted_accuracy([]) is None
+    assert tr.aggregate_weighted_accuracy([{**datasets[0], "archive": None}]) is None
+    assert (
+        tr.aggregate_weighted_accuracy(
+            [{**datasets[0], "summary": {"accuracy": None, "expected_samples": 100}}]
+        )
+        is None
+    )
+    assert (
+        tr.aggregate_weighted_accuracy(
+            [{**datasets[0], "summary": {"accuracy": 90.0, "expected_samples": 0}}]
+        )
+        is None
+    )
+    assert (
+        tr.aggregate_weighted_accuracy(
+            [{**datasets[0], "summary": {"accuracy": float("nan"), "expected_samples": 100}}]
+        )
+        is None
+    )
+
+
+async def test_large_multi_dataset_follow_up_weighted_total_cache_and_parallel_verification(
+    monkeypatch,
+):
+    from autoeval.reporting import follow_up_reports
+
+    specs = [
+        ("job-gpqa-1", "GPQA", 1, 2, 600, 555),
+        ("job-gpqa-2", "GPQA", 2, 2, 600, 536),
+        ("job-mmmu", "MMMU-Pro", 1, 1, 600, 489),
+        ("job-deepswe", "DeepSWE", 1, 1, 439, 357),
+    ]
+    tasks = []
+    for task_id, dataset, repeat_index, repeat_count, count, correct in specs:
+        task = {
+            "task_id": task_id,
+            "dataset": dataset,
+            "samples": [{"sample_id": f"{dataset}-{index}"} for index in range(count)],
+            "compilation": {"config": {"subcommand": "harbor_agent", "params": {}}},
+            "manifest_id": "m",
+            "manifest_sha256": "a" * 64,
+            "compilation_id": "c",
+            "tool": {"revision": "pinned"},
+            "subset_scope": "full",
+            "concurrency": 12,
+            "dataset_samples": count,
+            "attempts": 1,
+        }
+        if repeat_count > 1:
+            task.update(repeat_index=repeat_index, repeat_count=repeat_count)
+        tasks.append((task, count, correct))
+
+    run_id = uuid.uuid4()
+    frozen = {
+        "remote_model": "model",
+        "execution_origin": "real",
+        "inputs": {"tasks": [task for task, _, _ in tasks]},
+    }
+    snap = SimpleNamespace(canonical_body=frozen, sha256=tr.checksum(frozen))
+    run = SimpleNamespace(id=run_id, state="completed")
+    settings = SimpleNamespace(s3_endpoint="http://fixture-s3", s3_bucket="fixture-bucket")
+    objects = {}
+    case_evidence = {}
+    for task, count, correct in tasks:
+        section = tr.section_key(task)
+        for index in range(count):
+            sample_id = task["samples"][index]["sample_id"]
+            evidence = {
+                "schema_version": "unified-case.v1",
+                "dataset_key": task["dataset"],
+                "repeat_index": task.get("repeat_index", 1),
+                "sample_id": sample_id,
+                "attempt_no": 1,
+                "raw": {
+                    "case_id": sample_id,
+                    "attempt": 1,
+                    "status": "success",
+                    "score": 1.0 if index < correct else 0.0,
+                },
+            }
+            object_key = f"case/{task['task_id']}/{sample_id}.json"
+            objects[object_key] = evidence
+            case_evidence[(section, sample_id)] = [
+                SimpleNamespace(
+                    id=uuid.uuid4(),
+                    object_key=object_key,
+                    sha256=tr.checksum(evidence),
+                    attempt_no=1,
+                )
+            ]
+
+    lock = threading.Lock()
+    state = {"reads": [], "active": 0, "max_active": 0, "delay": 0.0}
+
+    def fake_read(settings, row, **kwargs):
+        with lock:
+            state["reads"].append(row.object_key)
+            state["active"] += 1
+            state["max_active"] = max(state["max_active"], state["active"])
+        try:
+            if state["delay"] and row.object_key.startswith("case/"):
+                time.sleep(state["delay"])
+            value = objects[row.object_key]
+            if getattr(row, "sha256", None) is not None and row.sha256 != tr.checksum(value):
+                raise ValueError("Manifest integrity mismatch")
+            return value
+        finally:
+            with lock:
+                state["active"] -= 1
+
+    monkeypatch.setattr(follow_up_reports, "read_manifest", fake_read)
+    monkeypatch.setattr(
+        follow_up_reports,
+        "write_manifest",
+        lambda settings, key, raw: objects.__setitem__(key, json.loads(raw)),
+    )
+    monkeypatch.setattr(report_integrity, "read_manifest", fake_read)
+    monkeypatch.setattr(
+        report_integrity,
+        "storage",
+        lambda settings, **kwargs: SimpleNamespace(close=lambda: None),
+    )
+
+    built = await follow_up_reports.build_follow_up_report(
+        settings, run_id, frozen, case_evidence, "completed"
+    )
+    body = {
+        **built,
+        "schema_version": "task-report.v2",
+        "run_id": str(run_id),
+        "snapshot_sha256": snap.sha256,
+        "execution_origin": "real",
+        "round": 1,
+    }
+    assert [d["summary"]["expected_samples"] for d in body["datasets"]] == [600, 600, 600, 439]
+    assert sum(d["summary"]["expected_samples"] for d in body["datasets"]) == 2239
+    expected_weighted = (
+        sum(d["summary"]["accuracy"] * d["summary"]["expected_samples"] for d in body["datasets"])
+        / 2239
+    )
+    assert body["summary"]["accuracy"] == pytest.approx(expected_weighted)
+    assert body["summary"]["metric_scope"] == "selected_manifest"
+
+    objects["report"] = body
+    report = SimpleNamespace(
+        id=uuid.uuid4(),
+        object_key="report",
+        sha256=tr.checksum(body),
+        snapshot_sha256=snap.sha256,
+        execution_origin="real",
+        summary=body["summary"],
+        validity=body["validity"],
+        execution_round=1,
+    )
+
+    report_integrity._REPORT_BODY_CACHE.clear()
+    state["reads"].clear()
+    state["max_active"] = 0
+    state["delay"] = 0.002
+    started = time.perf_counter()
+    assert (
+        await report_evidence_status(settings, report, run, snap, verify_case_evidence=True)
+        == "verified"
+    )
+    elapsed = time.perf_counter() - started
+    state["delay"] = 0.0
+    assert len(state["reads"]) == 1 + 4 + 2239
+    assert sum(key.startswith("case/") for key in state["reads"]) == 2239
+    assert state["max_active"] >= 2
+    assert elapsed < 2.0
+
+    state["reads"].clear()
+    assert (
+        await report_evidence_status(settings, report, run, snap, verify_case_evidence=False)
+        == "verified"
+    )
+    shallow_reads = list(state["reads"])
+    assert len(shallow_reads) == 5
+    assert not any(key.startswith("case/") for key in shallow_reads)
+
+    state["reads"].clear()
+    assert (
+        await report_evidence_status(settings, report, run, snap, verify_case_evidence=False)
+        == "verified"
+    )
+    assert state["reads"] == []
+
+    assert (
+        await report_evidence_status(settings, report, run, snap, verify_case_evidence=True)
+        == "verified"
+    )
+    assert state["reads"] == []
+
+    state["reads"].clear()
+    client = SimpleNamespace(close=lambda: None)
+    assert report_integrity.verify_report_body_sync(
+        settings, report, run, snap, client=client, verify_case_evidence=False
+    ) == ("verified", body)
+    assert len(state["reads"]) == 5
+
+    legacy_body = copy.deepcopy(body)
+    legacy_body["summary"].pop("metric_scope")
+    legacy_body["summary"]["accuracy"] = None
+    objects["legacy"] = legacy_body
+    legacy_report = SimpleNamespace(
+        id=uuid.uuid4(),
+        object_key="legacy",
+        sha256=tr.checksum(legacy_body),
+        snapshot_sha256=snap.sha256,
+        execution_origin="real",
+        summary=legacy_body["summary"],
+        validity=legacy_body["validity"],
+        execution_round=1,
+    )
+    state["reads"].clear()
+    assert (
+        await report_evidence_status(settings, legacy_report, run, snap, verify_case_evidence=False)
+        == "verified"
+    )
+    assert len(state["reads"]) == 5
+
+    wrong_body = copy.deepcopy(body)
+    wrong_body["summary"]["accuracy"] = 99.0
+    objects["wrong"] = wrong_body
+    wrong_report = SimpleNamespace(
+        id=uuid.uuid4(),
+        object_key="wrong",
+        sha256=tr.checksum(wrong_body),
+        snapshot_sha256=snap.sha256,
+        execution_origin="real",
+        summary=wrong_body["summary"],
+        validity=wrong_body["validity"],
+        execution_round=1,
+    )
+    assert (
+        await report_evidence_status(settings, wrong_report, run, snap, verify_case_evidence=False)
+        == "invalid"
+    )
+
+    tampered_body = copy.deepcopy(body)
+    reference = tampered_body["datasets"][0]["case_index"][0]["attempts"][0]
+    flipped = copy.deepcopy(objects[reference["object_key"]])
+    flipped["raw"]["score"] = 1.0 - flipped["raw"]["score"]
+    tampered_key = "case/tampered/flipped.json"
+    objects[tampered_key] = flipped
+    reference["object_key"] = tampered_key
+    reference["sha256"] = tr.checksum(flipped)
+    objects["tampered"] = tampered_body
+    tampered_report = SimpleNamespace(
+        id=uuid.uuid4(),
+        object_key="tampered",
+        sha256=tr.checksum(tampered_body),
+        snapshot_sha256=snap.sha256,
+        execution_origin="real",
+        summary=tampered_body["summary"],
+        validity=tampered_body["validity"],
+        execution_round=1,
+    )
+    state["reads"].clear()
+    assert (
+        await report_evidence_status(
+            settings, tampered_report, run, snap, verify_case_evidence=False
+        )
+        == "verified"
+    )
+    assert len(state["reads"]) == 5
+    state["reads"].clear()
+    assert (
+        await report_evidence_status(
+            settings, tampered_report, run, snap, verify_case_evidence=True
+        )
+        == "invalid"
+    )
+    assert len(state["reads"]) == 1 + 1 + 600

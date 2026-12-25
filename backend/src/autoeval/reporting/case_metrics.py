@@ -40,7 +40,8 @@ async def current_metrics(session, settings, run_id, rows):
     if (
         run is None
         or snapshot is None
-        or await report_evidence_status(settings, report, run, snapshot) != "verified"
+        or await report_evidence_status(settings, report, run, snapshot, verify_case_evidence=False)
+        != "verified"
     ):
         raise ValueError("Current case metrics require verified task report evidence")
     for section in body["datasets"]:
