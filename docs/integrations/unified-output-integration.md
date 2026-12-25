@@ -77,7 +77,24 @@ AISBench LLM 预测行的 `data_abbr`、`uuid`、布尔 `success` 与 `predictio
 |---|---|
 |llm_accuracy|使用冻结清单及工具样本 ID 关联 predictions 目录的 JSON、JSONL 和评估结果。保留请求边界计时和原生结束原因。多模态输入用原生计数。已有预测缺少可核验时间或身份时不能跨尝试推断。|
 |harbor_agent|优先读官方事件或同试次的 Mini 响应、ATIF 轨迹及 verifier 时间。同步且非流式的 LiteLLM 调用可按响应 ID 摘要关联单调时钟耗时。工具等待、整场执行时长都不能代替模型耗时。|
-|pier_agent|复用兼容的 result、verifier、ATIF 和 Mini 响应。阶段状态仅来自实际结果中的 agent_status、奖励或明确超时。未提供判断分母时只报告已知数量。|
+|pier_agent|复用兼容的 result、verifier、ATIF 和 Mini 响应。阶段状态和计时按下述规则独立核验。|
+
+Harbor 和 Pier 按冻结的工具样本 ID、试次目录及原生试次身份去重，达到计划试次数才计入该例终态。推理可使用显式 Agent 状态、明确超时，或用本试次范围内完整的 `agent_execution` 起止时间和 `agent_result` 核验成功。判分独立核对 verifier 奖励（包括 0）和超时。只有各例均明确启用 verifier 且试次齐全才从结果文件给出判分分母。
+
+终态任务查询监控时，平台可从作业归档中的 AISBench `progress.json` 或 Agent `result.json` 补充缺失阶段。需匹配任务、子作业、测评序号、冻结输入和样本集合，并校验索引与对象的 SHA-256。来源为 `workspace-native-v1`，页面标记「作业归档」。不覆盖已有终态，不写回历史快照或报告。证据不全或冲突时保留原观测。
+
+### Mini-SWE-Agent 请求计时
+
+仅适用于 Mini-SWE-Agent 2.4.6 与 LiteLLM 1.96.2 的独立虚拟环境。安装脚本核对版本和调用位置，在同步 `_query` 边界用单调时钟计时。一次 `query` 只有一个成功返回且响应 ID 匹配时，才在原生响应中补充 `duration_ms`。已有计时优先。统计不使用工具耗时、相邻轮次间隔或整个 Agent 阶段时间。旧轨迹缺少请求计时时保持缺失。
+
+- Harbor 按 [DeepSWE 镜像构建说明](deepswe/deepswe-task-deployment.md) 重建含 `mini_timing.py` 的原生依赖包。若任务模板挂载外部依赖包，还需更新只读挂载并核对摘要。
+- 独立 Pier 从已核验且本地可用的固定基础镜像派生，在仓库根目录执行以下命令。先将 `PIER_BASE` 设为该镜像的固定引用，确认虚拟环境为 `/opt/venvs/mini-swe-agent`。验收后按新镜像 ID 登记，保留旧模板供回滚。
+
+```sh
+docker build --network=none --pull=false --build-arg BASE="$PIER_BASE" \
+  -f deploy/executors/deepswe/native/Dockerfile.pier-timing \
+  -t autoeval/pier:mini-timing deploy/executors/deepswe/native
+```
 
 Mini 的两份文件分别为 `agent/mini-swe-agent.trajectory.json` 和 `agent/trajectory.json`。逐轮核对试次、步数、模型、唯一响应、工具 ID、消息与原生计数。历史文件只有出现脱敏标记且能逐条独立解析并与 ATIF 交叉验证时才可恢复。单份 JSON 解析上限为 64 MiB。作业 JSON/JSONL 按解码后的字段脱敏并校验，失败时保护文件。补充对象只含诊断所需的身份、摘要和计数，不复制提示、思考原文或参数。
 

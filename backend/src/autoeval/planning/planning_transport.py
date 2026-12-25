@@ -79,7 +79,8 @@ with tempfile.NamedTemporaryFile(dir='tmp', suffix='_params.py') as f:
 """
 
 # Harbor/Pier 作业的运行中观测脚本：按 result.json 统计完成数，并给出逐 case 状态
-HARBOR_PROGRESS_SCRIPT = """import json, math, os, sys
+HARBOR_PROGRESS_SCRIPT = RUNTIME.with_name("agent_stages.py").read_text(encoding="utf-8") + """
+import json, math, os, sys
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -103,8 +104,7 @@ if subcommand == 'pier_agent':
                 aliases.setdefault(short, case_id)
                 aliases.setdefault('datacurve/' + short, case_id)
 states = {}
-inferred = []
-judged = []
+phase_records = []
 trial_scores = {}
 output = Path(os.environ.get('AE_JOB_OUTPUT_DIR', root / 'output'))
 for path in sorted(output.rglob('result.json')):
@@ -132,17 +132,7 @@ for path in sorted(output.rglob('result.json')):
         case_id = aliases.get(name, aliases.get(bare, bare))
     if expected and case_id not in expected:
         continue
-    if subcommand in ('harbor_agent','pier_agent'):
-        verifier = result.get('verifier_result')
-        agent = result.get('agent_status')
-        if subcommand=='pier_agent' and agent in ('succeeded','success','failed','timeout','cancelled'):
-            inferred.append({'sample_id':case_id,'status':'succeeded' if agent=='success' else agent})
-        error = result.get('exception_info')
-        code = error.get('exception_type') if isinstance(error, dict) else None
-        if code == 'VerifierTimeoutError':
-            judged.append({'sample_id':case_id,'status':'timeout'})
-        elif isinstance(verifier,dict) and isinstance(verifier.get('rewards'),dict) and verifier['rewards']:
-            judged.append({'sample_id':case_id,'status':'succeeded'})
+    phase_records.append(trial_phases(case_id, path.parent.name, result))
     failed = bool(result.get('exception_info'))
     verifier = result.get('verifier_result')
     rewards = verifier.get('rewards') if isinstance(verifier, dict) else None
@@ -177,13 +167,11 @@ observed_scores = [
     for case_id in sorted(trial_scores)
     for score in sorted(trial_scores[case_id])
 ]
+phases = agent_stages(phase_records, expected, config.get('params', {}).get('n_attempts', 1))
 payload = {
     'job_id': root.name,
     'source': 'harbor_result_files' if subcommand == 'harbor_agent' else 'pier_result_files',
-    **({'stages':phases} if (phases := {
-        **({'judging':{'events':judged}} if judged else {}),
-        **({'inference':{'events':inferred,'planned_ids':sorted(expected)}} if inferred and expected else {})
-    }) else {}),
+    **({'stages': phases} if phases else {}),
     'finish_count': len(states), 'total_count': len(expected) or None,
     'observed_at': datetime.now(timezone.utc).isoformat(), 'snapshot_kind': 'live',
     'cases': cases,
@@ -267,8 +255,13 @@ async def read_container_progress(adapter, job):
             ["exec", adapter.container_id, "python3", "-c", script, root + "/" + key],
         )
         scanned = json.loads(extra)
-        if value.get("job_id") == key and value.get("stages"):
-            scanned.setdefault("stages", {}).update(value["stages"])
+        if value.get("job_id") == key and scanned.get("job_id") == key:
+            for phase, stage in (value.get("stages") or {}).items():
+                native = scanned.get("stages", {}).get(phase, {})
+                if not native.get("status") or stage.get("status") in (
+                    "succeeded", "failed", "timeout", "cancelled"
+                ):
+                    scanned.setdefault("stages", {})[phase] = stage
             for field in ("observed_at", "snapshot_kind", "tool_exit_code"):
                 if field in value:
                     scanned[field] = value[field]

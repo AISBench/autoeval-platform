@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
-from autoeval.evaluation.monitor_counts import ReportQuality, terminal_counts
+from autoeval.evaluation.monitor_counts import ReportQuality, supplement_stages, terminal_counts
 from autoeval.evaluation.repetitions import record_key, repetition_fields, section_key
 from autoeval.infrastructure.models import Base, EvaluationRun, Record
 from autoeval.infrastructure.responses import Envelope
@@ -384,7 +384,13 @@ def accept_observation(latest, observation):
             and total > 0
         )
 
-    if placeholder(latest) and counted_scan(observation):
+    if placeholder(latest) and (
+        counted_scan(observation)
+        or (
+            observation["source"] == "aisbench_native_predictions"
+            and observation["snapshot_kind"] == "final"
+        )
+    ):
         return True
     if counted_scan(latest) and placeholder(observation):
         return False
@@ -495,6 +501,8 @@ router = APIRouter(prefix="/api/autoeval/v1/runs", tags=["run monitoring"])
 
 
 class StageObservation(BaseModel, extra="allow"):
+    source: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    stale: bool | None = Field(default=None, exclude_if=lambda v: v is None)
     status: str | None
     finish_count: int | None
     total_count: int | None
@@ -619,6 +627,24 @@ async def latest(run_id: uuid.UUID, request: Request):
             )
             if quality:
                 projection["quality"] = quality
+            if frozen and any(b.identity.get("child_id") for b in dataset_bindings):
+                from autoeval.evaluation.models import DatasetExecution
+                from autoeval.reporting.task_reports import checksum
+
+                if checksum(frozen.canonical_body) == frozen.sha256:
+                    jobs = await session.scalars(
+                        select(DatasetExecution).where(
+                            DatasetExecution.run_id == run_id,
+                            DatasetExecution.workspace_sha256.is_not(None),
+                        )
+                    )
+                    await asyncio.to_thread(
+                        supplement_stages,
+                        request.app.state.settings,
+                        list(jobs),
+                        [b for b in dataset_bindings if b.latest],
+                        projection,
+                    )
             if stages:
                 # Merge only into the matching legacy job, never rewrite stored snapshots.
                 target = frozen.canonical_body["monitor_identity"]["task_name"]

@@ -2,14 +2,17 @@
 
 import hashlib
 import json
+from contextlib import closing
 from pathlib import PurePosixPath
 
 from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import BaseModel
 
-from autoeval.catalog.datasets import read_manifest
+from autoeval.catalog.datasets import read_manifest, storage
+from autoeval.evaluation.repetitions import section_key
 from autoeval.reporting.process_supplements import with_backfill
 from autoeval.reporting.report_integrity import verify_report_body_sync
+from autoeval_runtime.agent_stages import agent_stages, trial_phases
 from autoeval_runtime.native_predictions import inference_events, matched_judgments, records
 
 QUALITY = ("case_failure_rate", "case_timeout_rate", "attempt_error_rate", "truncated_case_rate")
@@ -147,3 +150,148 @@ def terminal_counts(settings, report, run, snapshot, artifact):
     if status != "verified":
         return [], stages
     return report_quality(report, with_backfill(settings, report, body)), stages
+
+
+def workspace_phases(settings, job):
+    """Read a sealed job's final events, never infer stages from the report score."""
+    from autoeval.evaluation.task_monitor import stage_counts
+    from autoeval.evaluation.workspace_archive import load_index
+    from autoeval.planning.planning_observations import harbor_dispatch_contract
+
+    task = job.payload
+    config = task["compilation"]["config"]
+    command = config["subcommand"]
+    if command not in ("llm_accuracy", "harbor_agent", "pier_agent"):
+        return {}
+    index = load_index(settings, job.run_id, job)
+    if index["payload"] != task:
+        return {}
+    files = index["files"]
+    ids = {str(s["tool_case_id"]) for s in task["samples"]}
+    if not ids or len(ids) != len(task["samples"]):
+        return {}
+    with closing(storage(settings)) as client:
+
+        def read(path):
+            entry = files[path]
+            digest = entry["sha256"]
+            if (
+                entry["directory"]
+                or not 0 < entry["size"] <= 2**21
+                or len(digest) != 64
+                or any(c not in "0123456789abcdef" for c in digest)
+            ):
+                raise ValueError("Invalid stage evidence")
+            key = f"workspaces/{job.run_id}/{job.id}/{digest}"
+            with closing(client.get_object(Bucket=settings.s3_bucket, Key=key)["Body"]) as stream:
+                raw = stream.read(entry["size"] + 1)
+            if len(raw) != entry["size"] or hashlib.sha256(raw).hexdigest() != digest:
+                raise ValueError("Invalid stage evidence checksum")
+            return json.loads(raw)
+
+        if command == "llm_accuracy":
+            doc = read("progress.json")
+            if (
+                doc.get("job_id") != str(job.id)
+                or doc.get("source") != "aisbench_native_predictions"
+                or doc.get("snapshot_kind") != "final"
+                or set(doc["stages"]["inference"]["planned_ids"]) != ids
+            ):
+                return {}
+        else:
+            contract = harbor_dispatch_contract(task)
+            aliases = contract["aliases"]
+            attempts = task.get("attempts", 1)
+            if config["params"].get("n_attempts", attempts) != attempts:
+                return {}
+
+            def records():
+                for path in files:
+                    parts = PurePosixPath(path).parts
+                    if (
+                        len(parts) < 4
+                        or parts[0] != "output"
+                        or ".." in parts
+                        or parts[-1] != "result.json"
+                        or (parts[-3] != "details" and not parts[-3].startswith("pier_"))
+                    ):
+                        continue
+                    result = read(path)
+                    if result.get("trial_name") == parts[-2] and result.get("id"):
+                        yield trial_phases(aliases.get(result.get("task_name")), parts[-2], result)
+
+            doc = {"stages": agent_stages(records(), ids, attempts)}
+    # Do not apply last-write-wins to conflicting terminal observations.
+    valid = {}
+    for name, stage in doc["stages"].items():
+        plan = stage.get("planned_ids")
+        if not plan or not set(plan) <= ids or len(plan) != len(set(plan)):
+            continue
+        events = {(e["sample_id"], e["status"]) for e in stage["events"]}
+        if len(events) != len(plan) or {k for k, _ in events} != set(plan):
+            continue
+        if (stage.get("status") == "succeeded") != all(v == "succeeded" for _, v in events):
+            continue
+        valid[name] = stage
+    phases = stage_counts({"stages": valid}, ids) or {}
+    return {
+        k: dict(stage, source="workspace-native-v1")
+        for k, stage in phases.items()
+        if stage["finish_count"]
+        and stage["status"] in ("succeeded", "failed", "timeout", "cancelled")
+        and stage["finish_count"] == stage["total_count"]
+    }
+
+
+def supplement_stages(settings, jobs, bindings, projection):
+    """Overlay only missing terminal phases on the corresponding job's read view."""
+    by_id = {str(job.id): job for job in jobs}
+    for binding, item in zip(bindings, projection["datasets"], strict=True):
+        job = by_id.get(binding.identity.get("child_id"))
+        if (
+            not job
+            or not job.workspace_sha256
+            or job.run_id != binding.run_id
+            or str(job.id) != item.get("task_name")
+            or not (binding.identity.get("dataset_key") or binding.identity.get("dataset"))
+            or not (job.payload.get("dataset_key") or job.payload.get("dataset"))
+            or section_key(job.payload) != section_key(binding.identity)
+        ):
+            continue
+        prior = item.get("stages") or {}
+        missing = {
+            key
+            for key in ("inference", "judging")
+            if (prior.get(key) or {}).get("status")
+            not in ("succeeded", "failed", "timeout", "cancelled")
+        }
+        if not missing:
+            continue
+        try:
+            recovered = workspace_phases(settings, job)
+        except (
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            OSError,
+            RecursionError,
+            BotoCoreError,
+            ClientError,
+        ):
+            continue
+        additions = {}
+        for key in missing & recovered.keys():
+            current, final = prior.get(key) or {}, recovered[key]
+            if current.get("total_count") not in (None, final["total_count"]):
+                continue
+            if any(
+                (current.get(field) or 0) > final[field]
+                for field in ("finish_count", "failed_count", "timeout_count", "cancelled_count")
+            ):
+                continue
+            additions[key] = final
+        if additions:
+            item["stages"] = {**prior, **additions}
+            if projection.get("task_name") == str(job.id):
+                projection["stages"] = item["stages"]

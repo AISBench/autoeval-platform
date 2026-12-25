@@ -34,7 +34,7 @@ type Monitor = {
   attempt?: number;
   process_id?: number;
   tool_status?: string;
-  stages?: Record<string, { source?: string; stale?: boolean; status: string | null; finish_count: number | null; total_count: number | null; failed_count: number; timeout_count: number; cancelled_count?: number }>;
+  stages?: Record<string, components["schemas"]["StageObservation"]>;
   finish_count?: number | null;
   total_count?: number | null;
   score_count?: number | null;
@@ -308,7 +308,9 @@ function Truncation({ item }: {item?: Quality}) {
 function StageProgress({ value }: { value?: Pick<Monitor, "stages"> | null }) {
   return <>{Object.entries(value?.stages ?? {}).map(([key, stage]) => <p key={key}>
         {key === "inference" ? "推理" : "判分"} · {stage.status ? STATUS_LABEL[stage.status] || stage.status : "未采集状态"}
-        {stage.source === "cli-native-v1" && "（原生归档）"}{stage.stale && "（最后观测）"}{" · 完成 "}{stage.finish_count ?? "—"}{stage.total_count != null && " / " + stage.total_count}
+        {stage.source === "cli-native-v1" && "（原生归档）"}
+        {stage.source === "workspace-native-v1" && "（作业归档）"}
+        {stage.stale && "（最后观测）"}{" · 完成 "}{stage.finish_count ?? "—"}{stage.total_count != null && " / " + stage.total_count}
         {stage.finish_count != null && <> · 失败 {stage.failed_count}（超时 {stage.timeout_count}）{stage.cancelled_count != null && <> · 取消 {stage.cancelled_count}</>}</>}
       </p>)}</>;
 }

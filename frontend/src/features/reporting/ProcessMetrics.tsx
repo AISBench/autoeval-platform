@@ -406,7 +406,7 @@ export function ProcessPanel({ report, selected, select, showSamples }: { showSa
     </div>}
     <DistributionPanel showSamples={showSamples} key={endpoint} scope={scope} agent={data.agent} report={report} selected={selected} endpoint={endpoint} stats={data[scope]} />
     <div className="process-quality-heading"><h3>执行质量与评分</h3>
-      {!data.metrics.best_of_n_accuracy && <span>未启用 Best-of-N · 不适用</span>}
+      {!data.agent && !data.metrics.best_of_n_accuracy && <span>未启用 Best-of-N · 不适用</span>}
       {data.observation_rule && <span>历史补充规则 {data.observation_rule}</span>}
     </div><Cards keys={Object.keys(data.metrics).filter(k => !overview.includes(k) && !k.includes("seconds") && !k.includes("iterations"))} metrics={data.metrics} />
     <div className="process-usage-heading"><h3>尝试与轮次用量</h3><span>单位为 Token</span></div>

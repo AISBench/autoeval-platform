@@ -57,6 +57,43 @@ def run_script(root):
     return json.loads(completed.stdout)
 
 
+@pytest.mark.parametrize("command", ["pier_agent", "harbor_agent"])
+def test_scanned_phases_require_every_trial_and_keep_valid_zero(tmp_path, command):
+    write_json(
+        tmp_path / "spec.json",
+        {
+            "compilation": {"config": {"subcommand": command, "params": {"n_attempts": 2}}},
+            "harbor_dispatch_contract": {"case_ids": ["case-a"]},
+        },
+    )
+    for trial in ("one", "two"):
+        write_json(
+            tmp_path / "output" / "details" / trial / "result.json",
+            {
+                "task_name": "case-a",
+                "trial_name": trial,
+                "config": {"verifier": {"disable": False}},
+                "started_at": "2026-12-25T00:00:00Z",
+                "finished_at": "2026-12-25T00:01:00Z",
+                "agent_execution": {
+                    "started_at": "2026-12-25T00:00:02Z",
+                    "finished_at": "2026-12-25T00:00:22Z",
+                },
+                "agent_result": {"n_output_tokens": 31},
+                "verifier_result": {"rewards": {"reward": 0}},
+            },
+        )
+        payload = run_script(tmp_path)
+        if trial == "one":
+            assert "stages" not in payload
+    for phase in ("inference", "judging"):
+        assert payload["stages"][phase] == {
+            "planned_ids": ["case-a"],
+            "status": "succeeded",
+            "events": [{"sample_id": "case-a", "status": "succeeded"}],
+        }
+
+
 def test_harbor_progress_reports_finished_cases(tmp_path):
     root = tmp_path / "job"
     write_json(

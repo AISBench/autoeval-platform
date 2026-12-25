@@ -4670,6 +4670,10 @@ export interface components {
         };
         /** StageObservation */
         StageObservation: {
+            /** Source */
+            source?: string | null;
+            /** Stale */
+            stale?: boolean | null;
             /** Status */
             status: string | null;
             /** Finish Count */

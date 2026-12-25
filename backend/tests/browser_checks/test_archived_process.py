@@ -114,5 +114,26 @@ def test_archived_process_reports(live_page):
             notice = page.locator(".process-tokenizer")
             expect(notice).to_contain_text(ref["version"])
             expect(notice).to_contain_text(ref["sha256"])
+            process = selected["process_metrics"]
+            if process["agent"]:
+                expect(page.get_by_text("未启用 Best-of-N · 不适用")).to_have_count(0)
+                expect(page.get_by_role("heading", name="Agent 迭代")).to_be_visible()
+            else:
+                expect(page.get_by_role("heading", name="Agent 迭代")).to_have_count(0)
             page.locator(".process-table").get_by_role("button", name="查看详情").first.click()
             expect(page.get_by_role("dialog")).to_be_visible()
+            if os.environ.get("AE_PROCESS_CHECK_STAGES") == "1":
+                run = report["run_id"]
+                monitor = get(f"runs/{run}/monitor")
+                page.goto(url + f"/#run/{run}")
+                overview = page.locator(".run-summary")
+                for key, label in (("inference", "推理"), ("judging", "判分")):
+                    stage = monitor["stages"][key]
+                    assert stage["status"] == "succeeded"
+                    assert stage["finish_count"] == stage["total_count"] > 0
+                    line = overview.get_by_text(f"{label} ·").first
+                    expect(line).to_contain_text(
+                        f"完成 {stage['finish_count']} / {stage['total_count']}"
+                    )
+                    if stage.get("source") == "workspace-native-v1":
+                        expect(line).to_contain_text("（作业归档）")

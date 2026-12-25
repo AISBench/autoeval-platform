@@ -1,6 +1,8 @@
 import hashlib
 import json
+import runpy
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -180,6 +182,39 @@ def binding():
         "sha256-" + "a" * 64,
         SimpleNamespace(encode=lambda s, **kwargs: SimpleNamespace(ids=list(s))),
     )
+
+
+def test_installed_mini_times_only_the_matched_request(monkeypatch):
+    install = runpy.run_path(
+        str(Path(__file__).parents[3] / "deploy/executors/deepswe/native/mini_timing.py")
+    )["install"]
+    raw, trajectory = sample(1)
+    response = raw["messages"][0]["extra"]["response"]
+    del response["duration_ms"]
+
+    class Model:
+        def _query(self):
+            return response.copy()
+
+        def query(self, mode="single"):
+            copy = self._query()
+            if mode == "retry":
+                self._query()
+            if mode == "wrong":
+                copy["id"] = "other"
+            return {"role": "assistant", "extra": {"response": copy}}
+
+    clock = iter(range(10))
+    monkeypatch.setitem(install.__globals__, "time", SimpleNamespace(perf_counter=lambda: next(clock)))
+    install(Model)
+    install(Model)
+    raw["messages"] = [Model().query()]
+    proc = parse_mini(json.dumps(raw).encode(), trajectory, binding())
+    assert proc["inference_seconds"] == proc["iterations"][0]["inference_seconds"] == 1
+    for mode in ("retry", "wrong"):
+        assert "duration_ms" not in Model().query(mode)["extra"]["response"]
+    response["duration_ms"] = 0
+    assert Model().query()["extra"]["response"]["duration_ms"] == 0
 
 
 def test_mini_gateway_checks_both_request_identities_and_per_turn_counts():
