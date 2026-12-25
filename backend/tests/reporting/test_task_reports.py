@@ -811,10 +811,10 @@ async def test_large_multi_dataset_follow_up_weighted_total_cache_and_parallel_v
     from autoeval.reporting import follow_up_reports
 
     specs = [
-        ("job-gpqa-1", "GPQA", 1, 2, 600, 555),
-        ("job-gpqa-2", "GPQA", 2, 2, 600, 536),
-        ("job-mmmu", "MMMU-Pro", 1, 1, 600, 489),
-        ("job-deepswe", "DeepSWE", 1, 1, 439, 357),
+        ("job-gpqa-1", "GPQA", 1, 2, 6000, 5550),
+        ("job-gpqa-2", "GPQA", 2, 2, 6000, 5360),
+        ("job-mmmu", "MMMU-Pro", 1, 1, 6000, 4890),
+        ("job-deepswe", "DeepSWE", 1, 1, 4390, 3570),
     ]
     tasks = []
     for task_id, dataset, repeat_index, repeat_count, count, correct in specs:
@@ -917,11 +917,11 @@ async def test_large_multi_dataset_follow_up_weighted_total_cache_and_parallel_v
         "execution_origin": "real",
         "round": 1,
     }
-    assert [d["summary"]["expected_samples"] for d in body["datasets"]] == [600, 600, 600, 439]
-    assert sum(d["summary"]["expected_samples"] for d in body["datasets"]) == 2239
+    assert [d["summary"]["expected_samples"] for d in body["datasets"]] == [6000, 6000, 6000, 4390]
+    assert sum(d["summary"]["expected_samples"] for d in body["datasets"]) == 22390
     expected_weighted = (
         sum(d["summary"]["accuracy"] * d["summary"]["expected_samples"] for d in body["datasets"])
-        / 2239
+        / 22390
     )
     assert body["summary"]["accuracy"] == pytest.approx(expected_weighted)
     assert body["summary"]["metric_scope"] == "selected_manifest"
@@ -941,7 +941,7 @@ async def test_large_multi_dataset_follow_up_weighted_total_cache_and_parallel_v
     report_integrity._REPORT_BODY_CACHE.clear()
     state["reads"].clear()
     state["max_active"] = 0
-    state["delay"] = 0.002
+    state["delay"] = 0.001
     started = time.perf_counter()
     assert (
         await report_evidence_status(settings, report, run, snap, verify_case_evidence=True)
@@ -949,10 +949,10 @@ async def test_large_multi_dataset_follow_up_weighted_total_cache_and_parallel_v
     )
     elapsed = time.perf_counter() - started
     state["delay"] = 0.0
-    assert len(state["reads"]) == 1 + 4 + 2239
-    assert sum(key.startswith("case/") for key in state["reads"]) == 2239
+    assert len(state["reads"]) == 1 + 4 + 22390
+    assert sum(key.startswith("case/") for key in state["reads"]) == 22390
     assert state["max_active"] >= 2
-    assert elapsed < 2.0
+    assert elapsed < 8.0
 
     state["reads"].clear()
     assert (
@@ -1056,4 +1056,4 @@ async def test_large_multi_dataset_follow_up_weighted_total_cache_and_parallel_v
         )
         == "invalid"
     )
-    assert len(state["reads"]) == 1 + 1 + 600
+    assert len(state["reads"]) == 1 + 1 + 6000
