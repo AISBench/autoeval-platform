@@ -2385,6 +2385,72 @@ textarea { font: inherit; }
 .badcase-summary > div { display: flex; flex-direction: column; gap: 6px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: #fff; }
 .badcase-summary span { color: var(--muted); font-size: 12px; }
 .badcase-summary strong { color: var(--text); font-size: 20px; line-height: 1.2; }
+.badcase-summary small { color: var(--muted); font-size: 11px; }
+.badcase-subtasks { display: grid; gap: 12px; }
+.badcase-subtasks h3 { margin: 0; }
+.badcase-subtasks p { margin: 4px 0 0; }
+.badcase-subtask-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.badcase-subtask-card { display: flex; flex-direction: column; gap: 8px; }
+.badcase-subtask-card .badcase-subtask { flex: 1; width: 100%; }
+.badcase-subtask-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px; }
+.badcase-subtask-actions .inline { display: flex; flex-wrap: wrap; gap: 6px; }
+.badcase-subtask {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card, #fff);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.badcase-subtask:hover { border-color: var(--accent-border); background: var(--accent-hover); }
+.badcase-subtask.active { border-color: var(--accent-border); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent-border); }
+.badcase-subtask:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.badcase-subtask-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.badcase-subtask-head b { overflow-wrap: anywhere; }
+.badcase-subtask-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; color: var(--muted); font-size: 12px; }
+.badcase-subtask-stats b { color: var(--text); font-weight: 600; }
+.badcase-subtask-stats small { display: block; color: var(--muted); font-size: 11px; }
+.badcase-bandbar { display: flex; height: 8px; overflow: hidden; border-radius: 999px; background: var(--border); }
+.badcase-bandbar i { display: block; } 
+.badcase-bandbar i.high { background: #d97706; }
+.badcase-bandbar i.low { background: #2f6fde; }
+.badcase-bandbar i.normal { background: #8b93a8; }
+.badcase-bandbar i.missing { background: #cbd2e0; }
+.badcase-bandlegend { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--muted); font-size: 11px; }
+.badcase-bandlegend span { display: inline-flex; align-items: center; gap: 4px; }
+.badcase-bandlegend .dot { width: 7px; height: 7px; border-radius: 999px; display: inline-block; }
+.badcase-bandlegend .dot.high { background: #d97706; }
+.badcase-bandlegend .dot.low { background: #2f6fde; }
+.badcase-bandlegend .dot.normal { background: #8b93a8; }
+.badcase-bandlegend .dot.missing { background: #cbd2e0; }
+.precision-actions { position: relative; }
+.subtask-review-menu { position: relative; }
+.subtask-review-menu > summary { list-style: none; cursor: pointer; color: var(--primary); }
+.subtask-review-menu > summary::-webkit-details-marker { display: none; }
+.subtask-review-menu > summary::after { content: " ▾"; }
+.subtask-review-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  display: grid;
+  gap: 10px;
+  width: min(420px, 90vw);
+  max-height: 420px;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card, #fff);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.12);
+}
+.subtask-review-row { display: grid; gap: 6px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.subtask-review-row:last-of-type { border-bottom: 0; padding-bottom: 0; }
+.subtask-review-row > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.subtask-review-row .inline { display: flex; flex-wrap: wrap; gap: 6px; }
 .badcase-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 14px; }
 .badcase-toolbar > input { min-width: 180px; }
 .badcase-export-actions { margin-left: auto; }

@@ -7,6 +7,7 @@ are intentionally out of scope because history is restricted to the same model
 service and execution conditions.
 """
 
+import copy
 import hashlib
 import math
 import uuid
@@ -24,6 +25,15 @@ from autoeval.evaluation.repetitions import repetition_fields
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.reporting.models import CaseExecutionRecord
 from autoeval.reporting.report_integrity import verified_report_body
+from autoeval.reporting.subtask_reviews import (
+    CANONICAL_DATASETS,
+    HISTORY_REVIEW_STATUSES,
+    canonical_dataset_name,
+    section_repeat,
+    subtask_review_data,
+    subtask_review_entries,
+    subtask_review_status,
+)
 from autoeval.reporting.unified_outputs import parse_output
 
 ALPHA = 1.0
@@ -38,9 +48,14 @@ router = APIRouter(prefix="/api/autoeval/v1", tags=["badcase comparison"])
 
 
 def canonical_dataset(context):
-    identity = report_dataset(context)
-    # The platform currently evaluates GPQA-Diamond under both dataset_key spellings.
-    return "GPQA-Diamond" if identity in {"GPQA", "GPQA-Diamond"} else identity
+    tasks = context_tasks(context)
+    task_dataset = (
+        tasks[0].get("dataset")
+        if len(tasks) == 1 and isinstance(tasks[0], dict)
+        else None
+    )
+    identity = task_dataset or context.get("dataset_key") or report_dataset(context)
+    return canonical_dataset_name(identity)
 
 
 def context_tasks(context):
@@ -473,10 +488,74 @@ def sort_cases(cases):
     )
 
 
+def legacy_task_context(frozen, task):
+    """把历史 planned-run.v1 快照中的单个子任务投影为独立上下文。"""
+    value = copy.deepcopy(frozen)
+    inputs = value.get("inputs") if isinstance(value.get("inputs"), dict) else {}
+    value["inputs"] = {**inputs, "tasks": [copy.deepcopy(task)]}
+    value["dataset_key"] = task.get("dataset")
+    value["samples"] = task.get("samples") or []
+    value["manifest_id"] = task.get("manifest_id")
+    value["manifest_sha256"] = task.get("manifest_sha256")
+    value["config_version_id"] = task.get("compilation_id")
+    value["tool"] = task.get("tool")
+    return value
+
+
+def legacy_task_summary(report, frozen, task):
+    summary = report.summary if isinstance(report.summary, dict) else {}
+    results = summary.get("dataset_results")
+    if isinstance(results, list) and results:
+        dataset_key = canonical_dataset(legacy_task_context(frozen, task))
+        repeat_index = task.get("repeat_index", 1)
+        repeat_count = task.get("repeat_count", 1)
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            item_dataset = CANONICAL_DATASETS.get(str(item.get("dataset_key")), None)
+            if item_dataset != dataset_key:
+                continue
+            if repeat_count > 1 and item.get("repeat_index", 1) != repeat_index:
+                continue
+            inner = item.get("summary")
+            if isinstance(inner, dict):
+                return inner
+    if len(context_tasks(frozen)) == 1:
+        return summary
+    return {"validity": report.validity, "accuracy": None}
+
+
 def report_sections(report, snapshot, body):
     if body.get("schema_version") == "task-report.v2":
-        return body.get("datasets") or []
+        sections = []
+        for section in body.get("datasets") or []:
+            context = section.get("context") or {}
+            dataset_key = CANONICAL_DATASETS.get(
+                str(section.get("dataset_key") or ""), canonical_dataset(context)
+            )
+            sections.append({**section, "dataset_key": dataset_key})
+        return sections
     context = snapshot.canonical_body
+    tasks = context_tasks(context)
+    if len(tasks) > 1:
+        sections = []
+        for task in tasks:
+            if not isinstance(task, dict):
+                continue
+            task_context = legacy_task_context(context, task)
+            summary = legacy_task_summary(report, context, task)
+            sections.append(
+                {
+                    "dataset_key": canonical_dataset(task_context),
+                    **repetition_fields(task),
+                    "summary": summary,
+                    "validity": (summary or {}).get("validity") or report.validity,
+                    "context": task_context,
+                    "archive": None,
+                }
+            )
+        if sections:
+            return sections
     return [
         {
             "dataset_key": canonical_dataset(context),
@@ -498,9 +577,13 @@ async def selected_report(session, run_id, report_id=None):
     return report
 
 
-async def comparable_history(session, settings, history_rows, dataset_key, config):
+async def comparable_history(
+    session, settings, history_rows, dataset_key, config, repeat_index=None
+):
     """Count each matching measurement once while keeping report counts distinct."""
-    history_reports = set()
+    seen = set()
+    report_ids = set()
+    report_statuses = {}
     history_scores = {}
     for history_report, history_run, history_snapshot in history_rows:
         if history_report.execution_origin != "real":
@@ -510,15 +593,31 @@ async def comparable_history(session, settings, history_rows, dataset_key, confi
         )
         if status != "verified" or history_body is None:
             continue
+        report_id = str(history_report.id)
         for history_section in report_sections(history_report, history_snapshot, history_body):
             history_context = history_section["context"]
-            if canonical_dataset(history_context) != dataset_key:
+            section_dataset = history_section.get(
+                "dataset_key"
+            ) or canonical_dataset(history_context)
+            if section_dataset != dataset_key:
                 continue
             if not same_config(config, config_view(history_context)):
                 continue
-            history_key = (str(history_report.id), history_section.get("repeat_index", 1))
-            if history_key in history_reports:
+            task = section_task(history_context) or {}
+            history_repeat = section_repeat(history_section, task)
+            if repeat_index is not None and history_repeat != repeat_index:
                 continue
+            review_status = subtask_review_status(
+                history_report, section_dataset, history_repeat
+            )
+            if review_status not in HISTORY_REVIEW_STATUSES:
+                continue
+            history_key = (report_id, section_dataset, history_repeat)
+            if history_key in seen:
+                continue
+            seen.add(history_key)
+            report_ids.add(report_id)
+            report_statuses.setdefault(report_id, set()).add(review_status)
             try:
                 history_cases, _ = await _section_cases_async(
                     settings, history_context, history_section.get("archive")
@@ -529,21 +628,36 @@ async def comparable_history(session, settings, history_rows, dataset_key, confi
                 history_cases, _ = await _fallback_cases(
                     session, history_report.run_id, history_context, dataset_key
                 )
-            history_reports.add(history_key)
             for sample_id, case in history_cases.items():
                 if case.get("score") is None:
                     continue
                 history_scores.setdefault(sample_id, []).append(
                     {
-                        "report_id": str(history_report.id),
-                        **repetition_fields(history_section),
+                        "report_id": report_id,
+                        "review_status": review_status,
+                        **repetition_fields(history_section or task),
                         "attempt_no": case.get("attempt_no"),
                         "run_id": str(history_report.run_id),
                         "created_at": history_report.created_at.isoformat(),
                         "score": case["score"],
                     }
                 )
-    return sorted({report_id for report_id, _ in history_reports}), history_scores
+    ordered = sorted(report_ids)
+    approved_ids = [
+        rid for rid in ordered if "approved" in report_statuses.get(rid, set())
+    ]
+    pending_ids = [
+        rid for rid in ordered if rid not in set(approved_ids)
+    ]
+    return {
+        "report_ids": ordered,
+        "approved_reports": len(approved_ids),
+        "approved_report_ids": approved_ids,
+        "pending_reports": len(pending_ids),
+        "pending_report_ids": pending_ids,
+        "total_reports": len(ordered),
+        "scores": history_scores,
+    }
 
 
 async def comparison(session, settings, run_id, report_id=None):
@@ -566,9 +680,12 @@ async def comparison(session, settings, run_id, report_id=None):
             .join(RunSnapshot, RunSnapshot.run_id == EvaluationRun.id)
             .where(
                 EvaluationReport.run_id != run_id,
-                EvaluationReport.review_status == "approved",
+                EvaluationReport.is_current.is_(True),
                 EvaluationReport.execution_origin == "real",
                 EvaluationReport.validity == "complete",
+                EvaluationRun.trigger_scope.in_(
+                    ["local-operator:evaluation", "local-operator:orchestration"]
+                ),
             )
             .order_by(EvaluationReport.created_at)
         )
@@ -578,14 +695,22 @@ async def comparison(session, settings, run_id, report_id=None):
     history_cache = {}
     for section in current_sections:
         context = section["context"]
-        dataset_key = canonical_dataset(context)
+        dataset_key = section.get("dataset_key") or canonical_dataset(context)
         config = config_view(context)
-        history_key = (dataset_key, config_signature(config))
+        task = section_task(context) or {}
+        repeat_index = section_repeat(section, task)
+        history_key = (dataset_key, config_signature(config), repeat_index)
         if history_key not in history_cache:
             history_cache[history_key] = await comparable_history(
-                session, settings, history_rows, dataset_key, config
+                session,
+                settings,
+                history_rows,
+                dataset_key,
+                config,
+                repeat_index=repeat_index,
             )
-        report_ids, history_scores = history_cache[history_key]
+        history_meta = history_cache[history_key]
+        history_scores = history_meta["scores"]
 
         current_cases, _ = await dataset_cases(
             session, settings, run_id, context, section.get("archive"), dataset_key
@@ -629,14 +754,41 @@ async def comparison(session, settings, run_id, report_id=None):
             counts[row["verdict"]["band"]] += 1
             if row["current"].get("missing"):
                 counts["missing"] += 1
+        summary = section.get("summary") if isinstance(section.get("summary"), dict) else {}
+        if not summary and len(current_sections) == 1 and isinstance(report.summary, dict):
+            summary = report.summary
+        history_cases = sum(1 for row in rows if row["history"]["n"] > 0)
+        report_summary = {
+            "accuracy": summary.get("accuracy"),
+            "validity": summary.get("validity") or section.get("validity") or report.validity,
+            "expected_samples": summary.get("expected_samples", len(rows)),
+            "successful_samples": summary.get("successful_samples"),
+            "failed_samples": summary.get("failed_samples"),
+            "missing_samples": summary.get("missing_samples", counts["missing"]),
+            "metric_conversion": summary.get("metric_conversion"),
+            "failed_samples_scored_zero": summary.get("failed_samples_scored_zero"),
+            "subset_scope": summary.get("subset_scope"),
+            "actual_duration_sec": section.get(
+                "actual_duration_sec", summary.get("actual_duration_sec")
+            ),
+        }
+        task = section_task(context) or {}
+        repeat_index = section_repeat(section, task)
         datasets.append(
             {
                 "dataset_key": dataset_key,
-                **repetition_fields(section_task(context) or {}),
+                **repetition_fields(section or task),
                 "config": {**config, "signature_sha256": history_key[1]},
+                "review": subtask_review_data(report, dataset_key, repeat_index),
+                "report_summary": report_summary,
+                "history_coverage": round(history_cases / len(rows), 4) if rows else 0.0,
                 "history": {
-                    "approved_reports": len(report_ids),
-                    "report_ids": report_ids,
+                    "approved_reports": history_meta["approved_reports"],
+                    "approved_report_ids": history_meta["approved_report_ids"],
+                    "pending_reports": history_meta["pending_reports"],
+                    "pending_report_ids": history_meta["pending_report_ids"],
+                    "total_reports": history_meta["total_reports"],
+                    "report_ids": history_meta["report_ids"],
                 },
                 "summary": counts,
                 "cases": rows,
@@ -651,6 +803,7 @@ async def comparison(session, settings, run_id, report_id=None):
             "validity": report.validity,
             "evidence_status": current_status,
             "review_status": report.review_status,
+            "subtask_reviews": subtask_review_entries(report),
             "remote_model": snapshot.canonical_body.get("remote_model"),
             "created_at": report.created_at.isoformat(),
         },
@@ -660,6 +813,13 @@ async def comparison(session, settings, run_id, report_id=None):
             "beta": BETA,
             "min_history": MIN_HISTORY,
             "p_threshold": P_THRESHOLD,
+        },
+        "history_policy": {
+            "review_statuses": list(HISTORY_REVIEW_STATUSES),
+            "excluded_review_statuses": ["revoked"],
+            "review_granularity": "subtask",
+            "current_report_only": True,
+            "legacy_formats": ["gpqa-report.v1", "planned-report.v1", "planned-run.v1"],
         },
         "datasets": datasets,
     }
@@ -692,22 +852,27 @@ async def report_case(session, settings, run_id, dataset_key, sample_id, attempt
     if status != "verified" or body is None:
         return None
     for section in report_sections(report, snapshot, body):
-        if section.get("repeat_index", 1) != repeat_index or canonical_dataset(section["context"]) != dataset_key:
+        section_context = section["context"]
+        section_repeat_index = section_repeat(section, section_task(section_context))
+        if (
+            section_repeat_index != repeat_index
+            or canonical_dataset(section_context) != dataset_key
+        ):
             continue
         try:
             cases, _ = await _section_cases_async(
-                settings, section["context"], section.get("archive")
+                settings, section_context, section.get("archive")
             )
         except (ValueError, KeyError, TypeError, OSError):
             cases = {}
         if not cases and not section.get("archive"):
             cases, _ = await _fallback_cases(
-                session, run_id, section["context"], dataset_key
+                session, run_id, section_context, dataset_key
             )
-        for case in cases.values():
-            if case["sample_id"] != sample_id:
+        for case_sample_id, case in cases.items():
+            if case_sample_id != sample_id:
                 continue
-            if attempt_no is not None and case["attempt_no"] != attempt_no:
+            if attempt_no is not None and case.get("attempt_no") != attempt_no:
                 continue
             return case
     return None
