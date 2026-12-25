@@ -16,13 +16,42 @@ from autoeval.reporting.task_reports import (
 
 
 async def _load_evidence(settings, client, records):
-    semaphore = asyncio.Semaphore(32)
+    if not records:
+        return []
+    results = [None] * len(records)
+    state = {"next": 0, "stop": False, "error": None}
 
-    async def load(record):
-        async with semaphore:
-            return await asyncio.to_thread(read_manifest, settings, record, client=client)
+    async def worker():
+        while True:
+            if state["stop"]:
+                return
+            index = state["next"]
+            if index >= len(records):
+                return
+            state["next"] = index + 1
+            try:
+                results[index] = await asyncio.to_thread(
+                    read_manifest, settings, records[index], client=client
+                )
+            except Exception as exc:  # noqa: BLE001 - fail fast on any archive read failure
+                if state["error"] is None:
+                    state["error"] = exc
+                state["stop"] = True
+                return
 
-    return await asyncio.gather(*(load(record) for record in records))
+    workers = [asyncio.create_task(worker()) for _ in range(min(32, len(records)))]
+    pending = set(workers)
+    try:
+        while pending:
+            _, pending = await asyncio.wait(pending)
+    except BaseException:
+        state["stop"] = True
+        if pending:
+            await asyncio.wait(pending)
+        raise
+    if state["error"] is not None:
+        raise state["error"]
+    return results
 
 
 async def build_follow_up_report(settings, run_id, frozen, case_evidence, historical_state):

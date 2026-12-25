@@ -410,7 +410,7 @@ async def review(
                 ):
                     raise HTTPException(409, "Only complete real reports can be approved")
                 status, _ = await verified_report_body(
-                    request.app.state.settings, row, run, snapshot
+                    request.app.state.settings, row, run, snapshot, use_cache=False
                 )
                 if status != "verified":
                     reason = {

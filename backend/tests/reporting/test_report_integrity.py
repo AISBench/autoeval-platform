@@ -86,6 +86,7 @@ async def test_leaderboard_excludes_unverified_objects_even_with_complete_databa
     result = await leaderboards.leaderboard(request, dataset_key="GPQA", metric_name="accuracy")
     assert result["data"] == [] and result["excluded_unverified_reports"] == 1
     assert rank.call_args.args[0] == []
+    assert checker.call_args.kwargs["use_cache"] is False
 
 
 async def test_report_verification_cache_reuses_and_separates_verification_modes(monkeypatch):
@@ -454,3 +455,125 @@ async def test_report_read_endpoints_use_structural_verification(monkeypatch):
     result = await reports.detail(uuid.uuid4(), request)
     assert result["data"] == {"id": "fixture"}
     assert captured[-1] == {"verify_performance_bytes": True, "verify_case_evidence": False}
+
+
+async def test_live_verification_bypasses_warm_cache_when_archive_is_missing(monkeypatch):
+    report_integrity._REPORT_BODY_CACHE.clear()
+    run = SimpleNamespace(id=uuid.uuid4())
+    snapshot = SimpleNamespace(sha256="a" * 64)
+    summary = {"accuracy": 37}
+    body = {
+        "schema_version": "gpqa-report.v1",
+        "run_id": str(run.id),
+        "snapshot_sha256": snapshot.sha256,
+        "execution_origin": "simulation",
+        "summary": summary,
+        "validity": "complete",
+    }
+    report = SimpleNamespace(
+        id=uuid.uuid4(),
+        object_key="report",
+        sha256="b" * 64,
+        snapshot_sha256=snapshot.sha256,
+        execution_origin="simulation",
+        summary=summary,
+        validity="complete",
+    )
+    state = {"missing": False}
+    reads = []
+
+    def read(settings, row, **kwargs):
+        reads.append(row.object_key)
+        if state["missing"]:
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+        return body
+
+    monkeypatch.setattr(report_integrity, "read_manifest", read)
+    monkeypatch.setattr(
+        "autoeval.catalog.datasets.storage",
+        lambda settings, **kwargs: SimpleNamespace(close=lambda: None),
+    )
+    settings = SimpleNamespace(s3_endpoint="http://s3-a", s3_bucket="bucket-a")
+    assert await report_integrity.report_evidence_status(settings, report, run, snapshot) == "verified"
+    state["missing"] = True
+    assert await report_integrity.report_evidence_status(settings, report, run, snapshot) == "verified"
+    assert len(reads) == 1
+    assert (
+        await report_integrity.report_evidence_status(
+            settings, report, run, snapshot, use_cache=False
+        )
+        == "missing"
+    )
+    assert len(reads) == 2
+    assert await report_integrity.verified_report_body(
+        settings, report, run, snapshot, use_cache=False
+    ) == ("missing", None)
+    assert len(reads) == 3
+
+
+async def test_report_review_uses_live_full_verification(monkeypatch):
+    from autoeval.reporting import reports
+
+    report_id = uuid.uuid4()
+    run_id = uuid.uuid4()
+    row = SimpleNamespace(
+        id=report_id,
+        run_id=run_id,
+        execution_origin="real",
+        validity="complete",
+        review_status="pending",
+        reviewed_by=None,
+        reviewed_at=None,
+        review_note=None,
+    )
+    run = SimpleNamespace(id=run_id, state="completed")
+    snapshot = SimpleNamespace(sha256="a" * 64, canonical_body={})
+
+    class Transaction:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+    class Session:
+        def __init__(self):
+            self.get_calls = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        def begin(self):
+            return Transaction()
+
+        async def get(self, model, identifier, **kwargs):
+            self.get_calls += 1
+            return row if self.get_calls == 1 else run
+
+        async def scalar(self, statement):
+            return snapshot
+
+    captured = {}
+
+    async def verify(settings, rep, r, s, **kwargs):
+        captured.update(kwargs)
+        return "verified", None
+
+    monkeypatch.setattr(reports, "verified_report_body", verify)
+    monkeypatch.setattr(reports, "report_task_type", lambda frozen: "accuracy")
+    monkeypatch.setattr(reports, "record_audit", lambda *args, **kwargs: None)
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(sessions=Session, settings=None)),
+        state=SimpleNamespace(request_id="fixture"),
+    )
+    result = await reports.review(
+        report_id,
+        reports.ReviewInput(decision="approve"),
+        request,
+        principal=SimpleNamespace(provider="local", login="admin"),
+    )
+    assert captured == {"use_cache": False}
+    assert result["data"]["review_status"] == "approved"

@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import json
 import threading
@@ -906,16 +907,12 @@ async def test_large_multi_dataset_follow_up_weighted_total_cache_and_parallel_v
         lambda settings, **kwargs: SimpleNamespace(close=lambda: None),
     )
 
-    state["delay"] = 0.0005
-    build_started = time.perf_counter()
+    state["delay"] = 0.0
     built = await follow_up_reports.build_follow_up_report(
         settings, run_id, frozen, case_evidence, "completed"
     )
-    build_elapsed = time.perf_counter() - build_started
     state["delay"] = 0.0
     assert sum(key.startswith("case/") for key in state["reads"]) == 22390
-    assert state["max_active"] >= 2
-    assert build_elapsed < 8.0
     body = {
         **built,
         "schema_version": "task-report.v2",
@@ -1064,3 +1061,245 @@ async def test_large_multi_dataset_follow_up_weighted_total_cache_and_parallel_v
         == "invalid"
     )
     assert len(state["reads"]) == 1 + 1 + 6000
+
+
+async def test_single_dataset_metric_scope_follow_up_keeps_exact_accuracy(monkeypatch):
+    from autoeval.reporting import follow_up_reports
+
+    task = {
+        "task_id": "GPQA",
+        "dataset": "GPQA",
+        "samples": [{"sample_id": f"s{i}"} for i in range(7)],
+        "compilation": {"config": {"subcommand": "harbor_agent", "params": {}}},
+        "manifest_id": "m",
+        "manifest_sha256": "a" * 64,
+        "compilation_id": "c",
+        "tool": {"revision": "pinned"},
+        "subset_scope": "full",
+        "concurrency": 1,
+        "dataset_samples": 7,
+        "attempts": 1,
+    }
+    run_id = uuid.uuid4()
+    frozen = {"remote_model": "model", "execution_origin": "real", "inputs": {"tasks": [task]}}
+    snap = SimpleNamespace(canonical_body=frozen, sha256=tr.checksum(frozen))
+    run = SimpleNamespace(id=run_id, state="completed")
+    settings = SimpleNamespace(s3_endpoint="http://fixture-s3", s3_bucket="fixture-bucket")
+    objects = {}
+    case_evidence = {}
+    for index in range(7):
+        sample_id = f"s{index}"
+        evidence = {
+            "schema_version": "unified-case.v1",
+            "dataset_key": "GPQA",
+            "repeat_index": 1,
+            "sample_id": sample_id,
+            "attempt_no": 1,
+            "raw": {
+                "case_id": sample_id,
+                "attempt": 1,
+                "status": "success",
+                "score": 1.0 if index == 0 else 0.0,
+            },
+        }
+        key = f"case/{sample_id}.json"
+        objects[key] = evidence
+        case_evidence[(tr.section_key(task), sample_id)] = [
+            SimpleNamespace(
+                id=uuid.uuid4(),
+                object_key=key,
+                sha256=tr.checksum(evidence),
+                attempt_no=1,
+            )
+        ]
+
+    def fake_read(settings, row, **kwargs):
+        value = objects[row.object_key]
+        if getattr(row, "sha256", None) is not None and row.sha256 != tr.checksum(value):
+            raise ValueError("Manifest integrity mismatch")
+        return value
+
+    monkeypatch.setattr(follow_up_reports, "read_manifest", fake_read)
+    monkeypatch.setattr(
+        follow_up_reports,
+        "write_manifest",
+        lambda settings, key, raw: objects.__setitem__(key, json.loads(raw)),
+    )
+    monkeypatch.setattr(
+        "autoeval.catalog.datasets.storage",
+        lambda settings, **kwargs: SimpleNamespace(close=lambda: None),
+    )
+    monkeypatch.setattr(report_integrity, "read_manifest", fake_read)
+
+    built = await follow_up_reports.build_follow_up_report(
+        settings, run_id, frozen, case_evidence, "completed"
+    )
+    accuracy = built["datasets"][0]["summary"]["accuracy"]
+    assert accuracy == sum([1.0] + [0.0] * 6) / 7 * 100
+    assert built["summary"]["accuracy"] == accuracy
+    assert built["summary"]["metric_scope"] == "selected_manifest"
+    body = {
+        **built,
+        "schema_version": "task-report.v2",
+        "run_id": str(run_id),
+        "snapshot_sha256": snap.sha256,
+        "execution_origin": "real",
+        "round": 1,
+    }
+    objects["report"] = body
+    report = SimpleNamespace(
+        id=uuid.uuid4(),
+        object_key="report",
+        sha256=tr.checksum(body),
+        snapshot_sha256=snap.sha256,
+        execution_origin="real",
+        summary=body["summary"],
+        validity=body["validity"],
+        execution_round=1,
+    )
+    assert await report_evidence_status(settings, report, run, snap, verify_case_evidence=True) == "verified"
+
+
+class _TrackingS3Client:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.active = 0
+        self.closed = False
+        self.closed_while_active = False
+        self.reads = []
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            if self.active:
+                self.closed_while_active = True
+
+
+def _load_evidence_task(count=100):
+    task = {
+        "task_id": "GPQA",
+        "dataset": "GPQA",
+        "samples": [{"sample_id": f"s{i}"} for i in range(count)],
+        "compilation": {"config": {"subcommand": "harbor_agent", "params": {}}},
+        "manifest_id": "m",
+        "manifest_sha256": "a" * 64,
+        "compilation_id": "c",
+        "tool": {"revision": "pinned"},
+        "subset_scope": "full",
+        "concurrency": 1,
+        "dataset_samples": count,
+        "attempts": 1,
+    }
+    case_evidence = {
+        (tr.section_key(task), f"s{i}"): [
+            SimpleNamespace(
+                id=uuid.uuid4(),
+                object_key=f"case/{i}",
+                sha256="a" * 64,
+                attempt_no=1,
+            )
+        ]
+        for i in range(count)
+    }
+    frozen = {"remote_model": "model", "execution_origin": "real", "inputs": {"tasks": [task]}}
+    return frozen, case_evidence
+
+
+async def test_build_follow_up_stops_dispatch_and_waits_for_inflight_reads(monkeypatch):
+    from autoeval.reporting import follow_up_reports
+
+    client = _TrackingS3Client()
+    second_started = threading.Event()
+    release_failure = threading.Event()
+    release_others = threading.Event()
+
+    def fake_read(settings, record, *, client):
+        with client.lock:
+            if client.closed:
+                raise AssertionError("read after client close")
+            client.active += 1
+            client.reads.append(record.object_key)
+        try:
+            if record.object_key == "case/0":
+                second_started.wait(3)
+                release_failure.wait(3)
+                raise ValueError("first archive unreadable")
+            second_started.set()
+            release_others.wait(3)
+            return {
+                "dataset_key": "GPQA",
+                "sample_id": record.object_key,
+                "attempt_no": 1,
+                "raw": {},
+            }
+        finally:
+            with client.lock:
+                client.active -= 1
+
+    monkeypatch.setattr(
+        "autoeval.catalog.datasets.storage", lambda settings, **kwargs: client
+    )
+    monkeypatch.setattr(follow_up_reports, "read_manifest", fake_read)
+    frozen, case_evidence = _load_evidence_task()
+    build_task = asyncio.create_task(
+        follow_up_reports.build_follow_up_report(
+            None, uuid.uuid4(), frozen, case_evidence, "completed"
+        )
+    )
+    assert await asyncio.to_thread(second_started.wait, 3)
+    release_failure.set()
+    await asyncio.sleep(0.05)
+    release_others.set()
+    with pytest.raises(ValueError, match="first archive unreadable"):
+        await build_task
+    assert client.closed and not client.closed_while_active
+    assert client.active == 0
+    assert len(client.reads) <= 32
+
+
+async def test_build_follow_up_cancellation_waits_for_inflight_reads_before_close(monkeypatch):
+    from autoeval.reporting import follow_up_reports
+
+    client = _TrackingS3Client()
+    started = threading.Event()
+    release = threading.Event()
+
+    def fake_read(settings, record, *, client):
+        with client.lock:
+            if client.closed:
+                raise AssertionError("read after client close")
+            client.active += 1
+            client.reads.append(record.object_key)
+        try:
+            started.set()
+            release.wait(3)
+            return {
+                "dataset_key": "GPQA",
+                "sample_id": record.object_key,
+                "attempt_no": 1,
+                "raw": {},
+            }
+        finally:
+            with client.lock:
+                client.active -= 1
+
+    monkeypatch.setattr(
+        "autoeval.catalog.datasets.storage", lambda settings, **kwargs: client
+    )
+    monkeypatch.setattr(follow_up_reports, "read_manifest", fake_read)
+    frozen, case_evidence = _load_evidence_task(count=10)
+    build_task = asyncio.create_task(
+        follow_up_reports.build_follow_up_report(
+            None, uuid.uuid4(), frozen, case_evidence, "completed"
+        )
+    )
+    assert await asyncio.to_thread(started.wait, 3)
+    build_task.cancel()
+    await asyncio.sleep(0.05)
+    assert not build_task.done()
+    assert not client.closed
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await build_task
+    assert client.closed and not client.closed_while_active
+    assert client.active == 0

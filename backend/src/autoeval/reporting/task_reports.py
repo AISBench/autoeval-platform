@@ -139,6 +139,8 @@ def aggregate_weighted_accuracy(datasets):
         ):
             return None
         scores.append((accuracy, expected))
+    if len(scores) == 1:
+        return scores[0][0]
     return sum(accuracy * expected for accuracy, expected in scores) / sum(
         expected for _, expected in scores
     )
@@ -800,7 +802,9 @@ async def republish_native_summary(
         if current.id != source.id:
             from autoeval.reporting.report_integrity import verified_report_body
 
-            status, body = await verified_report_body(settings, current, run, snapshot)
+            status, body = await verified_report_body(
+                settings, current, run, snapshot, use_cache=False
+            )
             revision = (body or {}).get("report_revision", {})
             if (
                 status == "verified"
@@ -910,7 +914,9 @@ async def apply_recovered_state(session, settings, report):
     snapshot = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run.id))
     if (
         report.validity != "complete"
-        or await report_evidence_status(settings, report, run, snapshot) != "verified"
+        or await report_evidence_status(
+            settings, report, run, snapshot, use_cache=False
+        ) != "verified"
     ):
         raise ValueError("Verified complete report required for recovery completion")
     events = list(

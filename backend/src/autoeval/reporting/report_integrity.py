@@ -54,9 +54,16 @@ def _report_body_cache_key(
     )
 
 
-async def report_evidence_status(settings, report, run, snapshot, *, verify_case_evidence=True):
+async def report_evidence_status(
+    settings, report, run, snapshot, *, verify_case_evidence=True, use_cache=True
+):
     status, _ = await verified_report_body(
-        settings, report, run, snapshot, verify_case_evidence=verify_case_evidence
+        settings,
+        report,
+        run,
+        snapshot,
+        verify_case_evidence=verify_case_evidence,
+        use_cache=use_cache,
     )
     return status
 
@@ -145,21 +152,29 @@ def verify_follow_up_cases(read, dataset, task, combined, *, deep=True):
 
 
 async def verified_report_body(
-    settings, report, run, snapshot, *, verify_performance_bytes=False, verify_case_evidence=True
+    settings,
+    report,
+    run,
+    snapshot,
+    *,
+    verify_performance_bytes=False,
+    verify_case_evidence=True,
+    use_cache=True,
 ):
     return await asyncio.to_thread(
         verify_report_body_sync, settings, report, run, snapshot,
         verify_performance_bytes=verify_performance_bytes,
         verify_case_evidence=verify_case_evidence,
+        use_cache=use_cache,
     )
 
 
 def verify_report_body_sync(
     settings, report, run, snapshot, *, verify_performance_bytes=False, client=None,
-    verify_case_evidence=True
+    verify_case_evidence=True, use_cache=True
 ):
     cache_key = None
-    if client is None:
+    if client is None and use_cache:
         cache_key = _report_body_cache_key(
             settings,
             report,
