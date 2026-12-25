@@ -1,5 +1,16 @@
 # Issue 14 全数据集过程指标与增量回填验收
 
+## RFC 原型功能验收
+
+| 功能 | Chrome 验收结果 | 截图 |
+|---|---|---|
+| 任务详情 | MMMU-Pro 执行成功、得分 0。任务概览与报告的总量均为 5,703 Token。 | [指标概览与样本执行记录](issue-14/rfc-task-overview.png) |
+| 推理和判分进度 | MMMU-Pro 终态快照中，推理、判分各完成 1/1，失败、超时和取消均为 0。 | [监控快照](issue-14/rfc-stage-progress.png) |
+| Token 分布筛选 | GPQA 总量区间 `[0, 20000)` 命中 155/198 例。AutomationBench 总量至少 100 万 Token 的有 1 例。 | [GPQA](issue-14/rfc-gpqa-filter.png) · [AutomationBench](issue-14/rfc-agent-filter.png) |
+| Case 明细 | GPQA 第 2 页样本 108 共 18,364 Token，缺失分项留空，关闭后保留区间和页码。AutomationBench 分项覆盖 20/20 轮。 | [GPQA](issue-14/rfc-gpqa-case.png) · [AutomationBench](issue-14/rfc-agent-case.png) |
+
+MMMU-Pro 和 AutomationBench 使用已有真实任务的只读接口。GPQA 的 198 例来自[固定产物](../../backend/tests/fixtures/unified_outputs/gpqa.json)，由后端计分、聚合与筛选函数复算，浏览器通过模拟接口展示。监控截图遮蔽了执行主机地址。
+
 ## 三项 Agent 实测复验
 
 2026-12-25，在本地验收库、同一台登记的 SSH 节点串行使用火山云网关的 `volcengine/deepseek-v4.1-flash`。DeepSWE 的独立 Pier、Harbor 都选 `abs-module-cache-flags`，AutomationBench 选 Lite 首例 `automationbench-support-1587-0252fa3e9d`。三个场景各追加一次正式任务，平台未重投。未重跑 GPQA 或 MMMU-Pro。下表为单样本结果，保留上一轮失败记录。
