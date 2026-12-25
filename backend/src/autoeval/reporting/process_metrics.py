@@ -1,7 +1,9 @@
 """Immutable, count-only projections of a report's selected and consumed trials."""
 
+import json
 import re
 from collections import defaultdict
+from datetime import datetime
 from math import ceil, floor, log10
 
 from autoeval.reporting.result_identity import deepswe_apply_failed
@@ -61,6 +63,37 @@ def distribution(values, expected, gpqa):
     return dict(
         metric, bins=bins, **{f"p{p}": known[ceil(p * len(known) / 100) - 1] for p in (50, 90, 95)}
     )
+
+
+def verifier_seconds(raw, dataset):
+    """Recover a separate verifier interval even when the trial already has token evidence."""
+    try:
+        artifact = raw["harbor_artifact"]
+        native = json.loads(artifact["files"]["result.json"])
+        name = raw.get("trial_name") or raw.get("trial_dir")
+        sample = raw["case_id"]
+        prefix = {"DeepSWE": "datacurve/", "AutomationBench": "automationbench/"}.get(dataset, "")
+        if not (
+            name
+            and name == artifact.get("trial_name", name) == native["trial_name"]
+            and native["task_name"] in (sample, prefix + sample)
+            and native["finished_at"] == raw["finished_at"]
+            and not native.get("step_results")
+        ):
+            return None
+        timing = native["verifier"]
+        start = datetime.fromisoformat(timing["started_at"])
+        end = datetime.fromisoformat(timing["finished_at"])
+        if (
+            start.tzinfo
+            and end.tzinfo
+            and datetime.fromisoformat(native["started_at"]) <= start <= end
+            <= datetime.fromisoformat(native["finished_at"])
+        ):
+            return (end - start).total_seconds()
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError, RecursionError):
+        pass
+    return None
 
 
 def trial(raw, dataset):
@@ -179,7 +212,9 @@ def trial(raw, dataset):
         iterations=len(rows) if full else None,
         first_prompt=rows[0]["input"] if full else None,
         inference=number(proc.get("inference_seconds"), False),
-        judging=number(proc.get("judging_seconds"), False),
+        judging=number(proc["judging_seconds"], False)
+        if proc.get("judging_seconds") is not None
+        else verifier_seconds(raw, dataset),
         truncated=sum(v is True for v in events.values()),
         generated=len(events) if finished else None,
         source=source,

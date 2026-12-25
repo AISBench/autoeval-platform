@@ -158,8 +158,8 @@ def _recover(store, case, bundle, binding):
             if observed is not None and total is not None:
                 require(number(observed) == total)
     proc["events_sha256"] = digest
-    proc["rule_version"] = (
-        "automationbench-redacted-v1" if redacted else "automationbench-events-v1"
+    proc.setdefault(
+        "rule_version", "automationbench-redacted-v1" if redacted else "automationbench-events-v1"
     )
     proof = {
         "sample_id": case["case_id"],

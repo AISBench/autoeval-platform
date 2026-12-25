@@ -328,8 +328,34 @@ def openai_gateway_model(name):
     return f"openai/{name}" if name and not name.startswith("openai/") else name
 
 
+def approved_harbor_origin(params):
+    """Allow runner-side IPv4 resolution only for the job's explicit HTTPS host."""
+    from urllib.parse import urlsplit
+
+    hosts = params.get("extra_allowed_hosts")
+    try:
+        endpoint = urlsplit(params.get("api_base") or "")
+        host = endpoint.hostname
+        if (
+            endpoint.scheme == "https"
+            and host
+            and endpoint.username is None
+            and endpoint.port in (None, 443)
+            and not endpoint.query
+            and not endpoint.fragment
+            and isinstance(hosts, list)
+            and host in hosts
+        ):
+            return f"https://{host}"
+    except ValueError:
+        return None
+    return None
+
+
 def prepare_automation_sampling(params):
     """Route the official scaffold explicitly and respect the image's HTTP budget guard."""
+    from urllib.parse import urlsplit
+
     if params.get("agent_import_path") != "automationbench_adapter.agent:AutomationBenchOfficialAgent":
         return
     # This agent ignores the top-level api_base and otherwise defaults to the
@@ -337,10 +363,22 @@ def prepare_automation_sampling(params):
     base = (params.get("api_base") or "").rstrip("/")
     options = params.get("agent_kwargs") or {}
     guarded = bool(os.getenv("AE_ACCEPTANCE_MAX_REQUESTS"))
+    allowed = os.getenv("AE_ACCEPTANCE_API_BASE", "https://api.deepseek.com/v1").rstrip("/")
+    target = urlsplit(base)
     if (
         not base
         or (options.get("base_url") or base).rstrip("/") != base
-        or (guarded and base != "https://api.deepseek.com/v1")
+        or (
+            guarded
+            and (
+                base != allowed
+                or target.scheme != "https"
+                or not target.hostname
+                or target.username is not None
+                or target.query
+                or target.fragment
+            )
+        )
     ):
         raise AutomationSamplingMismatch("automationbench_sampling_mismatch")
     params["agent_kwargs"] = {**options, "base_url": base}
@@ -2197,6 +2235,11 @@ def execute(folder, spec):
             bypass = ",".join(filter(None, [environment.get("NO_PROXY", ""), hostname]))
             environment["NO_PROXY"] = environment["no_proxy"] = bypass
             if config.get("subcommand") == "harbor_agent":
+                # The isolated trial may have no resolver. Harbor checks the
+                # phase allowlist again before sharing this mapping with it.
+                origin = approved_harbor_origin(config["params"])
+                if origin:
+                    environment["AE_DEEPSWE_MODEL_ORIGIN"] = origin
                 agent_env = config["params"].setdefault("agent_env", {})
                 agent_env["NO_PROXY"] = agent_env["no_proxy"] = bypass
         with config_path.open("w", encoding="utf-8") as stream:

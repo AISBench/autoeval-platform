@@ -220,6 +220,20 @@ def combine(case, proc):
                 if a.get(key) is not None:
                     require(b.get(key) in (None, a[key]))
                     b[key] = a[key]
+            # Replaying a masked archive cannot invalidate an already verified
+            # pre-redaction split. Keep genuine count mismatches visible.
+            if (
+                b.get("split_reason") == "redacted"
+                and not a.get("split_reason")
+                and prior.get("tokenizer_version")
+                and prior["tokenizer_version"] == proc.get("tokenizer_version")
+                and a.get("think_verified") is not None
+                and a.get("content_tokens") is not None
+                and a.get("other_estimated") is not None
+                and a["think_verified"] + a["content_tokens"] + a["other_estimated"]
+                == b.get("output_tokens")
+            ):
+                b.pop("split_reason")
     return {"process": {**prior, **proc}}
 
 

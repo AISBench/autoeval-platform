@@ -14,6 +14,57 @@ from autoeval_runtime.mini_events import live_mini, parse_mini
 from autoeval_runtime.native_predictions import prediction_process
 
 
+def test_replay_keeps_pre_redaction_splits_without_spurious_failure():
+    from autoeval_runtime.mini_events import combine
+
+    raw, trajectory = sample()
+    native = parse_mini(json.dumps(raw).encode(), trajectory, binding())
+    raw["messages"][0]["extra"]["response"]["choices"][0]["message"]["reasoning_content"] = (
+        "[REDACTED]"
+    )
+    masked = parse_mini(json.dumps(raw).encode(), trajectory, binding())
+    assert masked["iterations"][0]["split_reason"] == "redacted"
+    restored = combine({"process": native}, masked)["process"]["iterations"][0]
+    assert "split_reason" not in restored
+    assert restored["think_verified"] == 3
+
+
+def test_mini_judging_time_is_independent_of_existing_token_evidence():
+    from autoeval.reporting.process_metrics import trial
+
+    times = [f"2026-12-25T01:02:0{i}Z" for i in range(4)]
+    native = {
+        "trial_name": "trial",
+        "task_name": "datacurve/x",
+        "started_at": times[0],
+        "finished_at": times[3],
+        "verifier": {"started_at": times[1], "finished_at": times[2]},
+    }
+    case = {
+        "case_id": "x",
+        "trial_name": "trial",
+        "attempt": 1,
+        "finished_at": times[3],
+        "process": {"reasoning_tokens": 12},
+    }
+
+    def read():
+        case["harbor_artifact"] = {"files": {"result.json": json.dumps(native)}}
+        return trial(case, "DeepSWE")["judging"]
+
+    assert read() == 1
+    case["process"]["judging_seconds"] = 0
+    assert read() == 0
+    del case["process"]["judging_seconds"]
+    native["task_name"] = "other"
+    assert read() is None
+    native["task_name"] = "datacurve/x"
+    native["verifier"]["finished_at"] = times[0]
+    assert read() is None
+    native["verifier"]["finished_at"] = times[1]
+    assert read() == 0
+
+
 def test_pier_archive_recovers_only_verified_workspace_pair(monkeypatch):
     from autoeval.evaluation import workspace_archive
     from autoeval.reporting.native_observations import mini_case

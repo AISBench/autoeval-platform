@@ -15,7 +15,7 @@ from autoeval.reporting.automation_backfill import enrich, trial_files
 from autoeval.reporting.legacy_process import legacy_harbor
 from autoeval.reporting.process_backfill import Supplements
 from autoeval.reporting.process_metrics import project, trial
-from autoeval_runtime.automation_events import tokenizer_for
+from autoeval_runtime.automation_events import parse_events, tokenizer_for
 
 DATASET = "AutomationBench"
 
@@ -35,6 +35,50 @@ def encode(text, *, add_special_tokens):
 
 
 BINDING = ("model", "sha256-" + "d" * 64, NS(encode=encode))
+
+
+def test_gateway_deployment_requires_frozen_route_and_consistent_requests(sample):
+    model = "provider/model-v4.1"
+    binding = (model, *BINDING[1:])
+    config = "a" * 64
+    start = {"kind": "running", "model": model, "config_sha256": config}
+    request, reply, frozen = sample.events
+    request["model"] = model
+    reply["response"]["model"] = "model-v4-1-261214"
+    second = deepcopy(reply)
+    second["response"]["id"] = "second"
+    events = [start, request, reply, deepcopy(request), second, frozen]
+    for i, event in enumerate(events, 1):
+        event.update(sequence=i, trial_id="id")
+    completion = {
+        "trial_id": "id",
+        "model": model,
+        "last_event_sequence": len(events),
+        "config_sha256": config,
+    }
+
+    def parse(rows, token_binding=binding):
+        raw = b"\n".join(canonical_manifest(row) for row in rows)
+        return parse_events(raw, completion, token_binding)[0]
+
+    proc = parse(events)
+    assert proc["rule_version"] == "automationbench-route-v1"
+    assert proc["content_tokens"] == 4
+    for invalid in (None, BINDING):
+        with pytest.raises(ValueError):
+            parse(events, invalid)
+    for index, field in [(0, "config_sha256"), (0, "model"), (1, "model"), (3, "model")]:
+        damaged = deepcopy(events)
+        del damaged[index][field]
+        with pytest.raises(ValueError):
+            parse(damaged)
+    second["response"]["model"] = "model-v4-1-261215"
+    with pytest.raises(ValueError):
+        parse(events)
+    for row in (reply, second):
+        row["response"]["model"] = "unrelated-261214"
+    with pytest.raises(ValueError):
+        parse(events)
 
 
 @pytest.fixture

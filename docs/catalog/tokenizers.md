@@ -83,6 +83,15 @@ uv run --frozen python -c 'from autoeval.planning.planning_transport import WHEE
 5. 预检与执行均根据镜像中实际安装的适配器选择 CLI 参数。旧版 `955089a` 不接受 `--local`。编译版本和安装版本分别留存，要求精确匹配的过程指标适配器仍校验提交号。
 6. 采用私有 Rootless Docker 的 Pier 模板时，平台只对该容器内的 `pier run` 修正日志属主映射。内部 UID 0 映射到启动私有 daemon 的普通用户。直接把外层 UID 写入内层会导致控制器无法读取补丁。切勿对整个输出目录开放写权限。
 
+### 隔离网络与 AutomationBench 验收镜像
+
+- Harbor 运行器能解析域名时，隔离的样本容器仍可能没有可用 DNS。任务的 `api_base` 使用 HTTPS 默认端口、未携带用户信息、查询参数或片段，且主机名明确列入冻结的 `extra_allowed_hosts` 时，平台将源站传给该作业的 `AE_DEEPSWE_MODEL_ORIGIN`。带有 [Harbor 网络辅助程序](../../deploy/executors/harbor/harbor_model_network.py) 的镜像再核对阶段白名单，通过后在运行器解析 IPv4，供网络控制容器和样本共享。请求仍使用原域名校验证书。先核对运行器的解析结果和阶段策略，切勿关闭 TLS 或放宽白名单。
+- 使用 [AutomationBench 验收保护脚本](../../deploy/langfuse/acceptance/automationbench_budget_guard.py) 时，在样本镜像内将该文件安装为 Python 的 `sitecustomize.py`。运行器和样本镜像均需固定相同的 `AE_ACCEPTANCE_API_BASE`（含 API 路径）、`AE_ACCEPTANCE_MODEL`（完整路由）、`AE_ACCEPTANCE_EFFORT`、`AE_ACCEPTANCE_MAX_REQUESTS` 和 `AE_ACCEPTANCE_MAX_OUTPUT_TOKENS`。镜像内不写凭据。未指定地址时保护脚本沿用原直连默认值。网关任务应明确配置，原直连镜像会在预检拒绝其他地址。
+- 更新模板时同时核对运行器镜像 ID、任务 Dockerfile 引用的镜像标签、只读镜像归档及其 ID。保留原模板供回退。预检通过后，官方 Agent 使用与任务相同的 `base_url`。保护脚本按进程限制请求数，拒绝重复请求和配置不符的请求，禁止跟随模型端点重定向。按 `budget-audit.jsonl` 核对请求与响应，再检查样本得分和终态。HTTP 成功不代表任务通过判分。
+- 查看部分覆盖时，用逐轮记录核对原生推理和分词估算。已通过一致性检查的脱敏前计数可沿用，归档脱敏造成的空缺不会覆盖该计数。分词器与服务计数不一致的轮次仍标明原因。只有全部轮次通过时，三项分量才进入整例分布。独立判分耗时只接受与试次、样本、结束时间匹配且位于试次内的原生时间区间。
+
+当网关返回的部署名与路由不同，AutomationBench 还须核对首个运行事件与完成记录的配置摘要、已冻结分词器对应的完整路由、每轮请求的显式模型名及唯一部署名。仅接受路由末段将点改为连字符并追加连字符和 6 至 8 位数字的形式。混用部署、缺少绑定或摘要不一致时，保留独立可核验的原生统计。详见[真实复验](../acceptance/issue-14-all.md#三项-agent-实测复验)。
+
 ### Pier 归档中断恢复
 
 先核对原子任务、容器 ID、作业终态和挂载，再恢复原 Worker 的归档活动。新 Worker 会校验原容器并安装当前读取脚本。原有只包含路径和大小的受保护预览保持原状态，文件清单或内容冲突仍阻止归档。不要重新提交测评来重建证据。

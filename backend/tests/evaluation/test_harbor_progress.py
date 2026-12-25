@@ -4,8 +4,40 @@ import json
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import pytest
 
 from autoeval.planning.planning_transport import HARBOR_PROGRESS_SCRIPT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["pier", "harbor"])
+async def test_agent_waits_for_first_terminal_record(tool, monkeypatch):
+    from autoeval.planning import planning_observations as observations
+
+    child = SimpleNamespace(id=uuid4(), payload={"samples": [{}]})
+    sessions = MagicMock()
+    session = sessions.return_value.__aenter__.return_value
+    session.scalar = AsyncMock(return_value=SimpleNamespace(id=uuid4(), latest=None))
+    save = AsyncMock(return_value={})
+    monkeypatch.setattr(observations, "save_observation", save)
+    for count, kind, expected in (
+        (0, "live", "等待首个样本"),
+        (0, "final", "未读取到样本"),
+        (1, "live", "已写出 1 个样本"),
+    ):
+        progress = {
+            "source": tool + "_result_files",
+            "job_id": str(child.id),
+            "finish_count": count,
+            "snapshot_kind": kind,
+            "observed_at": "2026-12-25T00:00:00Z",
+        }
+        await observations.publish(sessions, None, uuid4(), child, progress)
+        assert expected in save.await_args.args[3]["progress_description"]
 
 
 def write_json(path, value):

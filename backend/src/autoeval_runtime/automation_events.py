@@ -90,6 +90,10 @@ def parse_events(payload, completion, binding):
     kind = None
     model = completion["model"]
     require(isinstance(model, str) and model)
+    # A gateway may return a dated deployment name. Only trust an explicitly
+    # frozen route corroborated by the opening record and every request.
+    routed = False
+    deployment = None
     for line in payload.split(b"\n"):
         if not line.strip():
             continue
@@ -98,8 +102,22 @@ def parse_events(payload, completion, binding):
         require(kind != "frozen" and number(event["sequence"]) == sequence)
         require(event["trial_id"] == completion["trial_id"])
         kind = event["kind"]
+        if sequence == 1 and kind == "running":
+            digest = event.get("config_sha256")
+            routed = bool(
+                binding
+                and binding[0] == model == event.get("model")
+                and "/" in model
+                and model.rsplit("/", 1)[1]
+                and isinstance(digest, str)
+                and SHA.fullmatch(digest)
+                and completion.get("config_sha256") == digest
+            )
+        elif kind == "running":
+            routed = False
         if kind == "model_request":
             require(request is None and event.get("model", model) == model)
+            routed = routed and event.get("model") == model
             request = event
         elif kind == "model_response":
             require(request is not None and MASK.encode() not in line)
@@ -110,7 +128,13 @@ def parse_events(payload, completion, binding):
             require(isinstance(identifier, str) and identifier and identifier not in seen)
             seen.add(identifier)
             msg = response["message"]
-            require(response["model"] == model and msg["role"] == "assistant")
+            if deployment is None:
+                deployment = response["model"]
+                require(isinstance(deployment, str) and deployment and MASK not in deployment)
+            require(response["model"] == deployment and msg["role"] == "assistant")
+            if deployment != model:
+                stem = model.rsplit("/", 1)[-1].replace(".", "-")
+                require(routed and re.fullmatch(re.escape(stem) + r"-[0-9]{6,8}", deployment))
             messages.append((msg.get("content"), msg.get("reasoning_content")))
             usage = response.get("usage") or {}
             prompt = number(usage.get("prompt_tokens"))
@@ -167,6 +191,9 @@ def parse_events(payload, completion, binding):
         "generations": generations,
         "generations_complete": True,
     }
+    if deployment != model:
+        require(routed)
+        proc["rule_version"] = "automationbench-route-v1"
     if None not in times:
         proc["inference_seconds"] = math.fsum(times)
     if any("content_tokens" in step for step in rounds):
@@ -231,7 +258,8 @@ def _observations(directory, native, case):
         require(proc.get("tokenizer_version") and not prior.get("tokenizer_version"))
         for key in ("content_tokens", "other_tokens", "generations"):
             require(prior.get(key) is None or prior[key] == proc.get(key))
-    proc.update(events_sha256=digest, rule_version="automationbench-events-v1")
+    proc["events_sha256"] = digest
+    proc.setdefault("rule_version", "automationbench-events-v1")
     totals = {}
     for key in ("input_tokens", "output_tokens", "reasoning_tokens"):
         total = complete(r[key] for r in proc["iterations"])

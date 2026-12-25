@@ -101,7 +101,12 @@ async def publish(sessions, settings, run_id, child, progress):
         if progress.get("total_count") is None:
             progress = {**progress, "total_count": len(child.payload["samples"])}
         label = "Pier" if source == "pier_result_files" else "Harbor"
-        description = f"{label} 已写出终态 trial；评分结果独立归档"
+        if progress.get("finish_count"):
+            description = f"{label} 已写出 {progress['finish_count']} 个样本的终态记录，评分结果独立归档"
+        elif final:
+            description = f"{label} 已退出，未读取到样本终态记录"
+        else:
+            description = f"{label} 运行中，等待首个样本的终态记录"
     else:
         description = "已完成原生预测记录；评分结果独立归档"
     task = {
