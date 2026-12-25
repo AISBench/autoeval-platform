@@ -83,6 +83,7 @@ class ReportView(BaseModel):
     reviewed_at: str | None = None
     review_note: str | None = None
     subtask_reviews: list[dict] | None = None
+    subtask_review_targets: list[dict] | None = None
 
 
 class ReviewInput(BaseModel):
@@ -471,24 +472,27 @@ async def review(
                 raise HTTPException(409, "性能报告不参与精度历史评审")
 
             targets = _review_targets(row, snapshot)
+            full_target_keys = {
+                review_key(dataset_key, repeat_index)
+                for dataset_key, repeat_index in targets
+            }
+            multi_target = len(targets) > 1
+            if multi_target and (
+                requested_dataset is None or body.repeat_index is None
+            ):
+                raise HTTPException(
+                    409,
+                    "多子任务报告请按子任务审核（需要 dataset_key 和 repeat_index）",
+                )
             if requested_dataset is not None:
                 target_key = review_key(requested_dataset, requested_repeat)
-                if target_key not in {
-                    review_key(dataset_key, repeat_index)
-                    for dataset_key, repeat_index in targets
-                }:
+                if target_key not in full_target_keys:
                     raise HTTPException(404, "Report subtask not found")
                 target_dataset, target_repeat = requested_dataset, requested_repeat
             else:
-                if body.repeat_index is not None:
-                    targets = [
-                        item for item in targets if item[1] == requested_repeat
-                    ] or targets
-                if len(targets) > 1:
-                    raise HTTPException(
-                        409, "多子任务报告请按子任务审核（需要 dataset_key 和 repeat_index）"
-                    )
                 target_dataset, target_repeat = targets[0]
+                if body.repeat_index is not None and body.repeat_index != target_repeat:
+                    raise HTTPException(404, "Report subtask not found")
 
             previous = subtask_review_status(row, target_dataset, target_repeat)
             if body.decision == "approve":
@@ -512,17 +516,19 @@ async def review(
                     raise HTTPException(409, reason[status])
                 verified_targets = _review_targets(row, snapshot, report_body)
                 if verified_targets:
+                    if len(verified_targets) > 1 and (
+                        requested_dataset is None or body.repeat_index is None
+                    ):
+                        raise HTTPException(
+                            409,
+                            "多子任务报告请按子任务审核（需要 dataset_key 和 repeat_index）",
+                        )
                     target_keys = {
                         review_key(dataset_key, repeat_index)
                         for dataset_key, repeat_index in verified_targets
                     }
                     if requested_dataset is not None and target_key not in target_keys:
                         raise HTTPException(404, "Report subtask not found")
-                    if requested_dataset is None and len(verified_targets) > 1:
-                        raise HTTPException(
-                            409,
-                            "多子任务报告请按子任务审核（需要 dataset_key 和 repeat_index）",
-                        )
                     targets = verified_targets
                     if requested_dataset is None:
                         target_dataset, target_repeat = targets[0]

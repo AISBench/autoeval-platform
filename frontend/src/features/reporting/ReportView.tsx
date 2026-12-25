@@ -85,6 +85,16 @@ export type Report = {
     reviewed_at?: string | null;
     review_note?: string | null;
   }[];
+  subtask_review_targets?: {
+    dataset_key: string;
+    repeat_index: number;
+    repeat_count?: number | null;
+    review_status: string;
+    reviewed_by?: string | null;
+    reviewed_at?: string | null;
+    review_note?: string | null;
+    source?: string;
+  }[];
 };
 
 const analysisLabels: Record<string, string> = {
@@ -184,17 +194,68 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
 
   if (report.task_type === "performance") return <PerformanceReport report={report} back={() => go("reports")} />;
 
-  const review = async (decision: "approve" | "revoke") => {
+  const review = async (
+    decision: "approve" | "revoke",
+    datasetKey?: string,
+    repeatIndex?: number,
+  ) => {
     setReviewing(true);
     setReviewError("");
     try {
-      const result = await apiPost<{ review_status: string }>(
+      const result = await apiPost<{
+        review_status: string;
+        subtask?: {
+          dataset_key: string;
+          repeat_index: number;
+          review_status: string;
+          reviewed_by?: string | null;
+          reviewed_at?: string | null;
+          review_note?: string | null;
+        };
+        subtask_reviews?: Report["subtask_reviews"];
+      }>(
         `/reports/${report.id}/review`,
-        { decision },
+        datasetKey
+          ? { decision, dataset_key: datasetKey, repeat_index: repeatIndex ?? 1 }
+          : { decision },
       );
-      setReport((current) =>
-        current ? { ...current, review_status: result.review_status } : current,
-      );
+      setReport((current) => {
+        if (!current) return current;
+        const updated: Report = {
+          ...current,
+          review_status: result.review_status,
+          subtask_reviews: result.subtask_reviews ?? current.subtask_reviews,
+        };
+        if (result.subtask) {
+          const merge = <
+            T extends {
+              dataset_key: string;
+              repeat_index?: number;
+            },
+          >(
+            rows: T[] | undefined,
+          ): T[] | undefined => {
+            if (!rows) return rows;
+            const next = [...rows];
+            const index = next.findIndex(
+              (entry) =>
+                entry.dataset_key === result.subtask?.dataset_key &&
+                (entry.repeat_index ?? 1) ===
+                  (result.subtask?.repeat_index ?? 1),
+            );
+            const merged = {
+              ...(index >= 0 ? next[index] : {}),
+              ...result.subtask,
+            } as T;
+            if (index >= 0) next[index] = merged;
+            else next.push(merged);
+            return next;
+          };
+          updated.subtask_reviews = merge(current.subtask_reviews);
+          updated.subtask_review_targets = merge(current.subtask_review_targets);
+        }
+        return updated;
+      });
     } catch (error) {
       setReviewError(error instanceof Error ? error.message : "审核状态更新失败");
     } finally {
@@ -207,7 +268,30 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
     baseline_comparison: report.baseline_comparison,
   })) ?? [{ ...report, dataset_key: report.dataset_key || "GPQA" }];
   const repeated = datasets.some(item => (item.repeat_count ?? 1) > 1);
-  const multiSubtask = datasets.length > 1;
+  const reviewTargets: {
+    dataset_key: string;
+    repeat_index: number;
+    repeat_count?: number | null;
+    review_status: string;
+    reviewed_by?: string | null;
+    reviewed_at?: string | null;
+    review_note?: string | null;
+  }[] = report.subtask_review_targets?.length
+    ? report.subtask_review_targets
+    : report.subtask_reviews?.length
+      ? report.subtask_reviews
+      : (report.summary.dataset_results ?? []).map(entry => ({
+          dataset_key: entry.dataset_key,
+          repeat_index: entry.repeat_index ?? 1,
+          repeat_count: entry.repeat_count,
+          review_status: report.review_status,
+          reviewed_by: report.reviewed_by,
+          reviewed_at: report.reviewed_at,
+          review_note: report.review_note,
+        }));
+  const multiSubtask = datasets.length > 1 || reviewTargets.length > 1;
+  const canApproveSubtask =
+    report.evidence_status === "verified" && report.validity === "complete";
   const selected = datasets.find(dataset => measurementLabel(dataset) === datasetKey);
   const result = selected ?? report;
   const verified = report.evidence_status === "verified" && result.evidence_status === "verified";
@@ -247,15 +331,99 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
         </div>
         <div className="precision-actions">
           {multiSubtask ? (
-            <span className="muted">历史对比 · 按子任务审核（见 Badcase 分析）</span>
+            <details className="subtask-review-menu">
+              <summary>历史对比 · 按子任务审核</summary>
+              <div className="subtask-review-panel">
+                {reviewTargets.map((target) => {
+                  const status = target.review_status || report.review_status || "pending";
+                  const label = measurementLabel({
+                    dataset_key: target.dataset_key,
+                    repeat_index: target.repeat_index,
+                    repeat_count: target.repeat_count ?? undefined,
+                  });
+                  return (
+                    <div
+                      className="subtask-review-row"
+                      key={`${target.dataset_key}::${target.repeat_index}`}
+                    >
+                      <div>
+                        <b>{label}</b>
+                        <span
+                          className={`badge ${
+                            status === "approved"
+                              ? "green"
+                              : status === "revoked"
+                                ? "orange"
+                                : "neutral"
+                          }`}
+                        >
+                          {status === "approved"
+                            ? "已审核有效历史"
+                            : status === "revoked"
+                              ? "已排除历史"
+                              : "待审核"}
+                        </span>
+                      </div>
+                      <div className="inline">
+                        {status === "approved" && (
+                          <button
+                            onClick={() =>
+                              review("revoke", target.dataset_key, target.repeat_index)
+                            }
+                            disabled={reviewing}
+                          >
+                            撤销有效历史
+                          </button>
+                        )}
+                        {status === "pending" && (
+                          <>
+                            <button
+                              onClick={() =>
+                                review("approve", target.dataset_key, target.repeat_index)
+                              }
+                              disabled={reviewing || !canApproveSubtask}
+                            >
+                              确认有效历史
+                            </button>
+                            <button
+                              onClick={() =>
+                                review("revoke", target.dataset_key, target.repeat_index)
+                              }
+                              disabled={reviewing}
+                            >
+                              排除历史对比
+                            </button>
+                          </>
+                        )}
+                        {status === "revoked" && (
+                          <button
+                            onClick={() =>
+                              review("approve", target.dataset_key, target.repeat_index)
+                            }
+                            disabled={reviewing || !canApproveSubtask}
+                          >
+                            恢复参与历史
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                {!canApproveSubtask && (
+                  <small className="muted">
+                    确认有效历史需要报告证据完整可校验；撤销/排除历史不依赖报告归档可读。
+                  </small>
+                )}
+              </div>
+            </details>
           ) : (
             <>
-              <span className="muted">历史对比 · {report.review_status === "approved" ? "已审核有效历史" : report.review_status === "revoked" ? "已排除历史" : "待审核（参与历史）"}</span>
+              <span className="muted">历史对比 · {report.review_status === "approved" ? "已审核有效历史" : report.review_status === "revoked" ? "已排除历史" : "待审核"}</span>
               <button onClick={() => review(report.review_status === "approved" ? "revoke" : "approve")} disabled={reviewing || (report.review_status !== "approved" && (report.evidence_status !== "verified" || report.validity !== "complete"))}>
                 {report.review_status === "approved" ? "撤销有效历史" : "确认有效历史"}
               </button>
               {report.review_status === "pending" && (
-                <button onClick={() => review("revoke")} disabled={reviewing || report.evidence_status !== "verified" || report.validity !== "complete"}>
+                <button onClick={() => review("revoke")} disabled={reviewing}>
                   排除历史对比
                 </button>
               )}
@@ -339,7 +507,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
           <AnalysisPanel reportId={report.id} status={report.analysis_status} executionOrigin={report.execution_origin} onStatus={(state) => setReport((current) => current ? { ...current, analysis_status: state } : current)} />
         </section>}
         {view === "Badcase 分析" && <section className="report-badcase-view">
-          <BadcaseComparison key={report.id} reportId={report.id} runId={report.run_id} go={go} embedded />
+          <BadcaseComparison key={report.id} reportId={report.id} runId={report.run_id} go={go} embedded reportReviewStatus={report.review_status} subtaskReviews={report.subtask_reviews} />
         </section>}
       </section>}
 

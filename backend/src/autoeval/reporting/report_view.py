@@ -3,7 +3,10 @@
 from autoeval.catalog.benchmarks import compare_baseline
 from autoeval.catalog.dataset_identity import report_dataset
 from autoeval.identity.guards import owner_login
-from autoeval.reporting.subtask_reviews import subtask_review_entries
+from autoeval.reporting.subtask_reviews import (
+    effective_review_targets,
+    subtask_review_entries,
+)
 
 ACCURACY_DATASETS = {"GPQA", "GPQA_Diamond", "gpqa-diamond", "DeepSWE", "AutomationBench", "MMMU-Pro"}
 
@@ -135,4 +138,5 @@ def report_data(
         ),
         "review_note": getattr(row, "review_note", None),
         "subtask_reviews": subtask_review_entries(row),
+        "subtask_review_targets": effective_review_targets(row, snapshot),
     }

@@ -140,10 +140,21 @@ const BANDS: Record<Band, { label: string; tone: string }> = {
 };
 
 const REVIEW_LABELS: Record<string, string> = {
-  pending: "待审核（默认参与历史对比）",
+  pending: "待审核（完整报告参与历史对比）",
   approved: "已审核有效历史",
   revoked: "已排除历史",
 };
+const CANONICAL_REVIEW_DATASETS: Record<string, string> = {
+  GPQA: "GPQA-Diamond",
+  "GPQA-Diamond": "GPQA-Diamond",
+  GPQA_Diamond: "GPQA-Diamond",
+  GPQA_diamond: "GPQA-Diamond",
+  "gpqa-diamond": "GPQA-Diamond",
+  gpqa_diamond: "GPQA-Diamond",
+  gpqa: "GPQA-Diamond",
+};
+const normalizeReviewDataset = (value?: string | null) =>
+  CANONICAL_REVIEW_DATASETS[String(value || "")] || String(value || "");
 
 const HISTORY_REVIEW_LABELS: Record<string, string> = {
   pending: "待审核历史",
@@ -179,11 +190,22 @@ export function BadcaseComparison({
   reportId,
   go,
   embedded = false,
+  reportReviewStatus,
+  subtaskReviews,
 }: {
   runId: string;
   reportId?: string;
   go: (path: string) => void;
   embedded?: boolean;
+  reportReviewStatus?: string;
+  subtaskReviews?: {
+    dataset_key: string;
+    repeat_index: number;
+    review_status: string;
+    reviewed_by?: string | null;
+    reviewed_at?: string | null;
+    review_note?: string | null;
+  }[];
 }) {
   const [data, setData] = useState<Comparison | null>(null);
   const [loading, setLoading] = useState(true);
@@ -232,8 +254,7 @@ export function BadcaseComparison({
       setDetail(null);
       setDetailMessage("");
       return;
-    }
-    const split = expanded.indexOf("|");
+    }    const split = expanded.indexOf("|");
     const current = data?.datasets.find(item => measurementLabel(item) === expanded.slice(0, split));
     if (!current || !data) return;
     const datasetKey = current.dataset_key;
@@ -258,6 +279,43 @@ export function BadcaseComparison({
       });
     return () => controller.abort();
   }, [data, expanded, runId]);
+
+  useEffect(() => {
+    if (!reportReviewStatus && !subtaskReviews) return;
+    setData((current) => {
+      if (!current) return current;
+      const savedByKey = new Map(
+        (subtaskReviews ?? []).map((entry) => [
+          `${normalizeReviewDataset(entry.dataset_key)}::${entry.repeat_index ?? 1}`,
+          entry,
+        ]),
+      );
+      const nextDatasets = current.datasets.map((entry) => {
+        const saved = savedByKey.get(
+          `${normalizeReviewDataset(entry.dataset_key)}::${entry.repeat_index ?? 1}`,
+        );
+        if (!saved) return entry;
+        return {
+          ...entry,
+          review: {
+            review_status: saved.review_status,
+            reviewed_by: saved.reviewed_by,
+            reviewed_at: saved.reviewed_at,
+            review_note: saved.review_note,
+            source: "subtask",
+          },
+        };
+      });
+      return {
+        ...current,
+        report: {
+          ...current.report,
+          review_status: reportReviewStatus ?? current.report.review_status,
+        },
+        datasets: nextDatasets,
+      };
+    });
+  }, [reportReviewStatus, subtaskReviews]);
 
   const activeDatasets = useMemo(
     () => (data ? data.datasets.filter((item) => !dataset || measurementLabel(item) === dataset) : []),
@@ -390,6 +448,8 @@ export function BadcaseComparison({
       const result = await apiPost<{
         review_status: string;
         subtask?: {
+          dataset_key: string;
+          repeat_index: number;
           review_status: string;
           reviewed_by?: string | null;
           reviewed_at?: string | null;
@@ -405,28 +465,34 @@ export function BadcaseComparison({
           : {}),
       });
       const targetStatus = result.subtask?.review_status ?? result.review_status;
+      const lowered = normalizeReviewDataset(result.subtask?.dataset_key);
       setData((current) => {
         if (!current) return current;
         const targetLabel = item ? measurementLabel(item) : "";
         return {
           ...current,
           report: { ...current.report, review_status: result.review_status },
-          datasets: item
-            ? current.datasets.map((entry) =>
-                measurementLabel(entry) === targetLabel
-                  ? {
-                      ...entry,
-                      review: {
-                        review_status: targetStatus,
-                        reviewed_by: result.subtask?.reviewed_by,
-                        reviewed_at: result.subtask?.reviewed_at,
-                        review_note: result.subtask?.review_note,
-                        source: "subtask",
-                      },
-                    }
-                  : entry,
-              )
-            : current.datasets,
+          datasets: current.datasets.map((entry) => {
+            const entryDataset = normalizeReviewDataset(entry.dataset_key);
+            const entryRepeat = entry.repeat_index ?? 1;
+            const matched = item
+              ? measurementLabel(entry) === targetLabel
+              : result.subtask
+                ? entryDataset === lowered &&
+                  entryRepeat === (result.subtask.repeat_index ?? 1)
+                : current.datasets.length === 1;
+            if (!matched) return entry;
+            return {
+              ...entry,
+              review: {
+                review_status: targetStatus,
+                reviewed_by: result.subtask?.reviewed_by,
+                reviewed_at: result.subtask?.reviewed_at,
+                review_note: result.subtask?.review_note,
+                source: result.subtask ? "subtask" : entry.review?.source,
+              },
+            };
+          }),
         };
       });
       const subject = item ? `「${measurementLabel(item)}」` : "该报告";

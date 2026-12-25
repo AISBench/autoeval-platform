@@ -370,6 +370,152 @@ async def test_history_reads_subtask_review_status_over_report_level(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_history_matches_same_repeat_index_and_separates_cache(monkeypatch):
+    current = report(summary={"accuracy": 0.0, "validity": "complete"})
+    old = report(status="pending", summary={"accuracy": 100.0, "validity": "complete"})
+    old.subtask_reviews = {
+        "GPQA-Diamond::1": {
+            "review_status": "revoked",
+            "dataset_key": "GPQA-Diamond",
+            "repeat_index": 1,
+        },
+        "GPQA-Diamond::2": {
+            "review_status": "pending",
+            "dataset_key": "GPQA-Diamond",
+            "repeat_index": 2,
+        },
+    }
+    current_sections = []
+    old_sections = []
+    for index, score in ((1, 0), (2, 1)):
+        current_sections.append(
+            {
+                "dataset_key": "GPQA",
+                "repeat_index": index,
+                "repeat_count": 2,
+                "context": context("GPQA", repeat_index=index, repeat_count=2),
+                "archive": {"index": index},
+            }
+        )
+        old_sections.append(
+            {
+                "dataset_key": "GPQA",
+                "repeat_index": index,
+                "repeat_count": 2,
+                "context": context("GPQA", repeat_index=index, repeat_count=2),
+                "archive": {"index": index, "score": score},
+            }
+        )
+    current_body = {"schema_version": "task-report.v2", "datasets": current_sections}
+    old_body = {"schema_version": "task-report.v2", "datasets": old_sections}
+    snapshot = NS(canonical_body={"remote_model": "deepseek-flash"})
+    session = AsyncMock()
+    session.get.return_value = NS(id=current.run_id)
+    session.scalar.return_value = snapshot
+    session.execute.return_value = MagicMock()
+    session.execute.return_value.all.return_value = [
+        (old, NS(id=old.run_id), NS(canonical_body={}))
+    ]
+
+    async def verified(settings, selected, selected_run, selected_snapshot):
+        return ("verified", current_body if selected is current else old_body)
+
+    async def available_cases(session_arg, settings, run_id, ctx, archive, dataset_key):
+        return {"s1": current_case(score=0.0)}, True
+
+    async def history_cases(settings, ctx, archive):
+        return {"s1": {"score": archive["score"], "attempt_no": 1}}, True
+
+    monkeypatch.setattr(badcases, "selected_report", AsyncMock(return_value=current))
+    monkeypatch.setattr(badcases, "verified_report_body", verified)
+    monkeypatch.setattr(badcases, "dataset_cases", available_cases)
+    monkeypatch.setattr(badcases, "_section_cases_async", history_cases)
+    data = await badcases.comparison(session, None, current.run_id, current.id)
+    by_repeat = {item["repeat_index"]: item for item in data["datasets"]}
+    first, second = by_repeat[1], by_repeat[2]
+    assert first["history"]["total_reports"] == 0
+    assert first["cases"][0]["history"]["n"] == 0
+    assert second["history"]["total_reports"] == 1
+    assert second["cases"][0]["history"]["n"] == 1
+    assert second["cases"][0]["history"]["mean"] == 1.0
+    assert [score["repeat_index"] for score in second["cases"][0]["history"]["scores"]] == [2]
+
+
+@pytest.mark.asyncio
+async def test_review_rejects_partial_multi_target_and_preserves_sibling_status(monkeypatch):
+    from autoeval.reporting import reports
+    from autoeval.reporting.subtask_reviews import subtask_review_status
+
+    report_row = NS(
+        id=uuid.uuid4(),
+        run_id=uuid.uuid4(),
+        execution_origin="real",
+        validity="complete",
+        review_status="approved",
+        reviewed_by="local:operator",
+        reviewed_at=datetime.now(UTC),
+        review_note=None,
+        subtask_reviews={},
+        summary={
+            "dataset_results": [
+                {"dataset_key": "GPQA", "repeat_index": 1, "summary": {}},
+                {"dataset_key": "GPQA", "repeat_index": 2, "summary": {}},
+            ]
+        },
+    )
+    run = NS(id=report_row.run_id, state="completed")
+    snapshot = NS(canonical_body={"inputs": {"tasks": []}})
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def begin(self):
+            return self
+
+        async def get(self, model, identifier, **kwargs):
+            return report_row if model.__name__ == "EvaluationReport" else run
+
+        async def scalar(self, statement):
+            return snapshot
+
+    request = NS(
+        app=NS(state=NS(sessions=Session, settings=None)),
+        state=NS(request_id="fixture"),
+    )
+    monkeypatch.setattr(reports, "record_audit", lambda *args, **kwargs: None)
+    principal = NS(provider="local", login="operator")
+    with pytest.raises(Exception) as exc:
+        await reports.review(
+            report_row.id,
+            reports.ReviewInput(decision="revoke", repeat_index=2),
+            request,
+            principal,
+        )
+    assert getattr(exc.value, "status_code", None) == 409
+    assert report_row.subtask_reviews == {}
+    assert report_row.review_status == "approved"
+
+    result = await reports.review(
+        report_row.id,
+        reports.ReviewInput(
+            decision="revoke", dataset_key="GPQA-Diamond", repeat_index=2
+        ),
+        request,
+        principal,
+    )
+    assert result["data"]["subtask"]["review_status"] == "revoked"
+    assert report_row.subtask_reviews["GPQA-Diamond::1"]["review_status"] == "approved"
+    assert report_row.subtask_reviews["GPQA-Diamond::2"]["review_status"] == "revoked"
+    assert report_row.review_status == "pending"
+    assert subtask_review_status(report_row, "GPQA-Diamond", 1) == "approved"
+    assert subtask_review_status(report_row, "GPQA-Diamond", 2) == "revoked"
+
+
+@pytest.mark.asyncio
 async def test_multi_subtask_review_requires_target_and_aggregates(monkeypatch):
     from autoeval.reporting import reports
 

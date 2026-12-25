@@ -577,7 +577,9 @@ async def selected_report(session, run_id, report_id=None):
     return report
 
 
-async def comparable_history(session, settings, history_rows, dataset_key, config):
+async def comparable_history(
+    session, settings, history_rows, dataset_key, config, repeat_index=None
+):
     """Count each matching measurement once while keeping report counts distinct."""
     seen = set()
     report_ids = set()
@@ -602,13 +604,15 @@ async def comparable_history(session, settings, history_rows, dataset_key, confi
             if not same_config(config, config_view(history_context)):
                 continue
             task = section_task(history_context) or {}
-            repeat_index = section_repeat(history_section, task)
+            history_repeat = section_repeat(history_section, task)
+            if repeat_index is not None and history_repeat != repeat_index:
+                continue
             review_status = subtask_review_status(
-                history_report, section_dataset, repeat_index
+                history_report, section_dataset, history_repeat
             )
             if review_status not in HISTORY_REVIEW_STATUSES:
                 continue
-            history_key = (report_id, section_dataset, repeat_index)
+            history_key = (report_id, section_dataset, history_repeat)
             if history_key in seen:
                 continue
             seen.add(history_key)
@@ -693,10 +697,17 @@ async def comparison(session, settings, run_id, report_id=None):
         context = section["context"]
         dataset_key = section.get("dataset_key") or canonical_dataset(context)
         config = config_view(context)
-        history_key = (dataset_key, config_signature(config))
+        task = section_task(context) or {}
+        repeat_index = section_repeat(section, task)
+        history_key = (dataset_key, config_signature(config), repeat_index)
         if history_key not in history_cache:
             history_cache[history_key] = await comparable_history(
-                session, settings, history_rows, dataset_key, config
+                session,
+                settings,
+                history_rows,
+                dataset_key,
+                config,
+                repeat_index=repeat_index,
             )
         history_meta = history_cache[history_key]
         history_scores = history_meta["scores"]

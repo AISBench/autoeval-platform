@@ -144,3 +144,76 @@ def subtask_review_entries(report):
             }
         )
     return rows
+
+
+def review_target_entries(report, snapshot):
+    """从已保存摘要/任务快照收集子任务身份，不依赖报告归档可读性。"""
+    targets = {}
+    order = []
+
+    def add(dataset_key, repeat_index=1, repeat_count=None):
+        if not dataset_key:
+            return
+        name = canonical_dataset_name(dataset_key)
+        try:
+            repeat = max(1, int(repeat_index or 1))
+        except (TypeError, ValueError):
+            repeat = 1
+        key = review_key(name, repeat)
+        if key not in targets:
+            targets[key] = {
+                "dataset_key": name,
+                "repeat_index": repeat,
+                "repeat_count": repeat_count,
+            }
+            order.append(key)
+        elif repeat_count is not None and targets[key].get("repeat_count") is None:
+            targets[key]["repeat_count"] = repeat_count
+
+    summary = getattr(report, "summary", None)
+    if isinstance(summary, dict):
+        for item in summary.get("dataset_results") or []:
+            if isinstance(item, dict) and item.get("dataset_key"):
+                add(
+                    item.get("dataset_key"),
+                    item.get("repeat_index", 1),
+                    item.get("repeat_count"),
+                )
+    for entry in subtask_review_entries(report):
+        add(
+            entry.get("dataset_key"),
+            entry.get("repeat_index", 1),
+            entry.get("repeat_count"),
+        )
+    frozen = getattr(snapshot, "canonical_body", None) or {}
+    tasks = (frozen.get("inputs") or {}).get("tasks") if isinstance(frozen, dict) else None
+    if isinstance(tasks, list):
+        for task in tasks:
+            if isinstance(task, dict) and task.get("dataset"):
+                add(
+                    task.get("dataset"),
+                    task.get("repeat_index", 1),
+                    task.get("repeat_count"),
+                )
+    if not order and isinstance(frozen, dict) and frozen.get("dataset_key"):
+        add(frozen.get("dataset_key"), 1)
+    return [targets[key] for key in order]
+
+
+def effective_review_targets(report, snapshot):
+    rows = []
+    for target in review_target_entries(report, snapshot):
+        review = subtask_review_data(
+            report, target["dataset_key"], target["repeat_index"]
+        )
+        rows.append(
+            {
+                **target,
+                "review_status": review["review_status"],
+                "reviewed_by": review["reviewed_by"],
+                "reviewed_at": review["reviewed_at"],
+                "review_note": review["review_note"],
+                "source": review["source"],
+            }
+        )
+    return rows

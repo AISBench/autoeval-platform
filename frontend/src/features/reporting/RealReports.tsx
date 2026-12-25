@@ -8,10 +8,19 @@ import { ReportView, type Report } from "./ReportView";
 import { apiGetPage, apiPost } from "../../shared/api";
 
 const reviewLabels: Record<string, string> = {
-  pending: "待审核（参与历史）",
+  pending: "待审核",
   approved: "已审核有效历史",
   revoked: "已排除历史",
 };
+
+function historyEligible(row: Report) {
+  return (
+    row.task_type !== "performance" &&
+    row.execution_origin === "real" &&
+    row.validity === "complete" &&
+    ["verified", "not_checked"].includes(row.evidence_status)
+  );
+}
 
 function analysisLabel(value: string) {
   return ({
@@ -115,6 +124,13 @@ function CatalogRow({ row, busy, open, review }: {
             <span className={`badge ${row.review_status === "approved" ? "green" : row.review_status === "revoked" ? "orange" : "neutral"}`}>
               {reviewLabels[row.review_status] || row.review_status}
             </span>
+            {row.review_status === "pending" && (
+              <small>
+                {historyEligible(row)
+                  ? "完整真实报告 · 符合历史参与条件"
+                  : "当前不满足历史参与条件"}
+              </small>
+            )}
             {row.reviewed_at && <small>{new Date(row.reviewed_at).toLocaleString("zh-CN")}</small>}
           </>
         )}
