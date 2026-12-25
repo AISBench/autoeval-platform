@@ -17,7 +17,7 @@ from autoeval.reporting.report_integrity import report_evidence_status
 
 def stub_integrity_storage(monkeypatch):
     monkeypatch.setattr(
-        "autoeval.reporting.report_integrity.storage",
+        "autoeval.catalog.datasets.storage",
         lambda settings, **kwargs: SimpleNamespace(close=lambda: None),
     )
 
@@ -902,8 +902,7 @@ async def test_large_multi_dataset_follow_up_weighted_total_cache_and_parallel_v
     )
     monkeypatch.setattr(report_integrity, "read_manifest", fake_read)
     monkeypatch.setattr(
-        report_integrity,
-        "storage",
+        "autoeval.catalog.datasets.storage",
         lambda settings, **kwargs: SimpleNamespace(close=lambda: None),
     )
 

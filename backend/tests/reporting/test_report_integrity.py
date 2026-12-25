@@ -54,8 +54,7 @@ async def test_report_integrity_fails_closed_without_rewriting_history(
 
     monkeypatch.setattr(report_integrity, "read_manifest", read)
     monkeypatch.setattr(
-        report_integrity,
-        "storage",
+        "autoeval.catalog.datasets.storage",
         lambda settings, **kwargs: SimpleNamespace(close=lambda: None),
     )
     assert await report_integrity.report_evidence_status(None, report, run, snapshot) == expected
@@ -122,7 +121,7 @@ async def test_report_verification_cache_reuses_and_separates_verification_modes
         return SimpleNamespace(close=lambda: closed.append(settings.s3_endpoint))
 
     monkeypatch.setattr(report_integrity, "read_manifest", read)
-    monkeypatch.setattr(report_integrity, "storage", storage)
+    monkeypatch.setattr("autoeval.catalog.datasets.storage", storage)
     settings = SimpleNamespace(s3_endpoint="http://s3-a", s3_bucket="bucket-a")
 
     assert await report_integrity.verified_report_body(settings, report, run, snapshot) == (
@@ -185,8 +184,7 @@ async def test_report_verification_cache_only_keeps_verified_results_and_is_boun
 
     monkeypatch.setattr(report_integrity, "read_manifest", read)
     monkeypatch.setattr(
-        report_integrity,
-        "storage",
+        "autoeval.catalog.datasets.storage",
         lambda settings, **kwargs: SimpleNamespace(close=lambda: None),
     )
     settings = SimpleNamespace(s3_endpoint="http://s3-a", s3_bucket="bucket-a")

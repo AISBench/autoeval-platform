@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from autoeval.catalog.datasets import read_manifest, storage
+from autoeval.catalog import datasets as catalog_datasets
+from autoeval.catalog.datasets import read_manifest
 from autoeval.evaluation.repetitions import repetition_fields, section_key
 
 # Reports and case evidence are immutable. Verification is expensive for large
@@ -157,7 +158,7 @@ def verify_report_body_sync(
         # One S3 client for all manifest/case-evidence reads in this verification.
         # Creating a client per case made report detail checks take minutes.
         if s3 is None:
-            s3 = storage(settings, max_pool_connections=32)
+            s3 = catalog_datasets.storage(settings, max_pool_connections=32)
         read = partial(read_manifest, settings, client=s3)
         body = read(report)
         if (
