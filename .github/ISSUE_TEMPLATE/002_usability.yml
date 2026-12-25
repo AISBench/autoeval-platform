@@ -1,0 +1,57 @@
+name: 💡 易用性问题
+description: 反馈界面交互、操作流程、提示文案等使用体验问题
+title: "[易用性] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **提交前请先搜索现有 Issue，如已有同类反馈请在同一 Issue 中补充。**
+        本模板用于界面交互、操作流程、提示文案等使用体验问题；功能报错请使用 [Bug 报告](https://github.com/AISBench/autoeval-platform/issues/new?template=001_bug.yml)，方案提案请使用 RFC 模板。
+  - type: input
+    id: location
+    attributes:
+      label: 页面或入口
+      description: 问题出现的页面、菜单或操作入口
+      placeholder: 例：任务管理 → 任务详情 → 样本列表
+    validations:
+      required: true
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景与当前体验
+      description: 当时想完成什么，当前界面或流程哪里不顺畅、容易误解或需要额外操作
+    validations:
+      required: true
+  - type: textarea
+    id: expectation
+    attributes:
+      label: 期望体验
+      description: 希望看到的交互、流程或文案，以及能带来的改善
+    validations:
+      required: true
+  - type: dropdown
+    id: severity
+    attributes:
+      label: 影响程度
+      options:
+        - 阻塞主要操作流程
+        - 需要额外步骤或容易误解
+        - 体验欠佳但不影响完成操作
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 平台版本与浏览器
+      description: 便于确认界面相关问题，可选填
+      placeholder: 例：1.0.3，Chrome 131
+    validations:
+      required: false
+  - type: textarea
+    id: attachments
+    attributes:
+      label: 截图与补充信息
+      description: 可附上页面截图、操作录屏或相关记录（拖拽上传）
+    validations:
+      required: false
