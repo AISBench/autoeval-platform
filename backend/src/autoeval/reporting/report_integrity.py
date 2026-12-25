@@ -61,6 +61,27 @@ async def report_evidence_status(settings, report, run, snapshot, *, verify_case
     return status
 
 
+def cached_verified_report_body(
+    settings, report, run, snapshot, *, verify_performance_bytes=False, verify_case_evidence=True
+):
+    cache_key = _report_body_cache_key(
+        settings,
+        report,
+        run,
+        snapshot,
+        verify_performance_bytes=verify_performance_bytes,
+        verify_case_evidence=verify_case_evidence,
+    )
+    if cache_key is None:
+        return None
+    with _REPORT_BODY_CACHE_LOCK:
+        cached = _REPORT_BODY_CACHE.get(cache_key)
+        if cached is None:
+            return None
+        _REPORT_BODY_CACHE.move_to_end(cache_key)
+        return cached[1]
+
+
 def verify_follow_up_cases(read, dataset, task, combined, *, deep=True):
     index = dataset["case_index"]
     if [entry["sample_id"] for entry in index] != [

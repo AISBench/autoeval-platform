@@ -129,6 +129,13 @@ async def test_report_verification_cache_reuses_and_separates_verification_modes
         body,
     )
     assert len(reads) == 1 and len(created) == 1 and len(closed) == 1
+    assert report_integrity.cached_verified_report_body(settings, report, run, snapshot) == body
+    assert (
+        report_integrity.cached_verified_report_body(
+            settings, report, run, snapshot, verify_case_evidence=False
+        )
+        is None
+    )
     assert await report_integrity.verified_report_body(settings, report, run, snapshot) == (
         "verified",
         body,
@@ -350,6 +357,42 @@ async def test_current_metrics_uses_structural_report_verification(monkeypatch):
         {"score": 1, "duration_status": "not_collected", "token_status": "not_collected"},
         None,
     )
+
+
+async def test_current_metrics_reuses_cached_verified_body(monkeypatch):
+    from autoeval.reporting import case_metrics
+
+    run_id = uuid.uuid4()
+    report = SimpleNamespace(id=uuid.uuid4(), object_key="report", sha256="b" * 64)
+    snapshot = SimpleNamespace(sha256="a" * 64)
+    body = {"schema_version": "task-report.v2", "datasets": []}
+
+    class Session:
+        def __init__(self):
+            self.scalar_calls = 0
+
+        async def scalar(self, statement):
+            self.scalar_calls += 1
+            return report if self.scalar_calls == 1 else snapshot
+
+        async def get(self, model, identifier):
+            return SimpleNamespace(id=identifier)
+
+    def unexpected_read(*args, **kwargs):
+        raise AssertionError("cached verified body must avoid S3 report reads")
+
+    async def verified(settings, rep, run, snap, *, verify_case_evidence=True):
+        assert verify_case_evidence is False
+        return "verified"
+
+    monkeypatch.setattr(case_metrics, "read_manifest", unexpected_read)
+    monkeypatch.setattr(case_metrics, "report_evidence_status", verified)
+    monkeypatch.setattr(
+        case_metrics, "cached_verified_report_body", lambda *args, **kwargs: body
+    )
+    row = SimpleNamespace(id=uuid.uuid4(), tool_metadata={"score": 1})
+    result = await case_metrics.current_metrics(Session(), SimpleNamespace(), run_id, [row])
+    assert row.id in result
 
 
 async def test_report_read_endpoints_use_structural_verification(monkeypatch):

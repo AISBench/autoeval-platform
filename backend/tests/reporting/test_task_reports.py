@@ -635,7 +635,7 @@ async def test_native_summary_republish_preserves_history_rounds_and_integrity(m
         add=reports.append,
         flush=AsyncMock(),
     )
-    monkeypatch.setattr(tr, "read_manifest", lambda settings, row: objects[row.object_key])
+    monkeypatch.setattr(tr, "read_manifest", lambda settings, row, **kwargs: objects[row.object_key])
     monkeypatch.setattr(
         tr,
         "write_manifest",
@@ -906,9 +906,16 @@ async def test_large_multi_dataset_follow_up_weighted_total_cache_and_parallel_v
         lambda settings, **kwargs: SimpleNamespace(close=lambda: None),
     )
 
+    state["delay"] = 0.0005
+    build_started = time.perf_counter()
     built = await follow_up_reports.build_follow_up_report(
         settings, run_id, frozen, case_evidence, "completed"
     )
+    build_elapsed = time.perf_counter() - build_started
+    state["delay"] = 0.0
+    assert sum(key.startswith("case/") for key in state["reads"]) == 22390
+    assert state["max_active"] >= 2
+    assert build_elapsed < 8.0
     body = {
         **built,
         "schema_version": "task-report.v2",
