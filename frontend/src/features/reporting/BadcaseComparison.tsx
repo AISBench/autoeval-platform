@@ -1,5 +1,5 @@
 import { measurementLabel } from "../../shared/measurements";
-import { formatScore } from "../../shared/format";
+import { formatAccuracy, formatScore } from "../../shared/format";
 import { ReportHint } from "./ReportHint";
 import { ArrowUpRight, Download } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -25,6 +25,7 @@ type HistoryScore = {
   repeat_index?: number;
   report_id: string;
   run_id: string;
+  review_status?: string | null;
   created_at: string;
   score: number;
 };
@@ -63,6 +64,7 @@ type CaseDetail = {
     repeat_index?: number;
     report_id: string;
     run_id: string;
+    review_status?: string | null;
     created_at: string;
     score: number;
     available: boolean;
@@ -71,12 +73,34 @@ type CaseDetail = {
   }[];
 };
 
+type ReportSummary = {
+  accuracy?: number | null;
+  validity?: string | null;
+  expected_samples?: number | null;
+  successful_samples?: number | null;
+  failed_samples?: number | null;
+  missing_samples?: number | null;
+  metric_conversion?: string | null;
+  failed_samples_scored_zero?: boolean | null;
+  subset_scope?: string | null;
+  actual_duration_sec?: number | null;
+};
+
 type Dataset = {
   repeat_index?: number;
   repeat_count?: number;
   dataset_key: string;
   config: Record<string, unknown>;
-  history: { approved_reports: number; report_ids: string[] };
+  report_summary?: ReportSummary;
+  history_coverage?: number;
+  history: {
+    approved_reports: number;
+    approved_report_ids?: string[];
+    pending_reports?: number;
+    pending_report_ids?: string[];
+    total_reports?: number;
+    report_ids: string[];
+  };
   summary: { total: number; high: number; low: number; non_badcase: number; missing?: number };
   cases: CaseRow[];
 };
@@ -109,9 +133,15 @@ const BANDS: Record<Band, { label: string; tone: string }> = {
 };
 
 const REVIEW_LABELS: Record<string, string> = {
-  pending: "未录入有效历史",
-  approved: "已录入有效历史",
-  revoked: "已撤销有效历史",
+  pending: "待审核（默认参与历史对比）",
+  approved: "已审核有效历史",
+  revoked: "已排除历史",
+};
+
+const HISTORY_REVIEW_LABELS: Record<string, string> = {
+  pending: "待审核历史",
+  approved: "已审核历史",
+  revoked: "已排除历史",
 };
 
 const keyOf = (dataset: Dataset, row: CaseRow) => `${measurementLabel(dataset)}|${row.sample_id}`;
@@ -119,6 +149,21 @@ const scoreText = (value: number | null | undefined) =>
   typeof value === "number" && Number.isFinite(value) ? formatScore(value) : "—";
 const numberText = (value: number | null | undefined, digits = 4) =>
   typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "—";
+const historyTotal = (item: Dataset) =>
+  item.history.total_reports ?? item.history.approved_reports;
+const historyPending = (item: Dataset) => item.history.pending_reports ?? 0;
+const accuracyText = (item: Dataset) => {
+  const value = item.report_summary?.accuracy;
+  return typeof value === "number" && Number.isFinite(value) ? formatAccuracy(value) : "—";
+};
+const coverageText = (item: Dataset) => {
+  if (typeof item.history_coverage === "number" && Number.isFinite(item.history_coverage)) {
+    return `${Math.round(item.history_coverage * 100)}%`;
+  }
+  const total = item.summary.total;
+  const covered = item.cases.filter((row) => row.history.n > 0).length;
+  return total ? `${Math.round((covered / total) * 100)}%` : "—";
+};
 const time = (value: string) =>
   value && !Number.isNaN(Date.parse(value)) ? new Date(value).toLocaleString("zh-CN") : "—";
 
@@ -229,21 +274,38 @@ export function BadcaseComparison({
     [rows, band, scoreFilter, query],
   );
   const selectedRows = rows.filter(({ dataset: item, row }) => selected.has(keyOf(item, row)));
-  const summary = useMemo(
-    () =>
-      activeDatasets.reduce(
-        (total, item) => ({
-          total: total.total + item.summary.total,
-          high: total.high + item.summary.high,
-          low: total.low + item.summary.low,
-          non_badcase: total.non_badcase + item.summary.non_badcase,
-          missing: total.missing + (item.summary.missing ?? 0),
-          reports: Math.max(total.reports, item.history.approved_reports),
-        }),
-        { total: 0, high: 0, low: 0, non_badcase: 0, missing: 0, reports: 0 },
-      ),
-    [activeDatasets],
-  );
+  const summary = useMemo(() => {
+    const reportIds = new Set<string>();
+    const approvedIds = new Set<string>();
+    for (const item of activeDatasets) {
+      for (const id of item.history.report_ids ?? []) reportIds.add(id);
+      for (const id of item.history.approved_report_ids ?? []) approvedIds.add(id);
+    }
+    return activeDatasets.reduce(
+      (total, item) => ({
+        total: total.total + item.summary.total,
+        high: total.high + item.summary.high,
+        low: total.low + item.summary.low,
+        non_badcase: total.non_badcase + item.summary.non_badcase,
+        missing: total.missing + (item.summary.missing ?? 0),
+        reports: Math.max(total.reports, reportIds.size, historyTotal(item)),
+        approved: Math.max(
+          total.approved,
+          approvedIds.size,
+          item.history.approved_report_ids ? 0 : item.history.approved_reports,
+        ),
+      }),
+      {
+        total: 0,
+        high: 0,
+        low: 0,
+        non_badcase: 0,
+        missing: 0,
+        reports: 0,
+        approved: 0,
+      },
+    );
+  }, [activeDatasets]);
   const allSelected =
     filtered.length > 0 &&
     filtered.every(({ dataset: item, row }) => selected.has(keyOf(item, row)));
@@ -313,14 +375,14 @@ export function BadcaseComparison({
     }
   };
 
-  const toggleReview = async () => {
+  const review = async (decision: "approve" | "revoke") => {
     if (!data) return;
     setReviewing(true);
     setMessage("");
     try {
       const result = await apiPost<{ review_status: string }>(
         `/reports/${data.report_id}/review`,
-        { decision: reviewStatus === "approved" ? "revoke" : "approve" },
+        { decision },
       );
       setData((current) =>
         current
@@ -329,8 +391,10 @@ export function BadcaseComparison({
       );
       setMessage(
         result.review_status === "approved"
-          ? "已录入为有效历史。"
-          : "已撤销有效历史。",
+          ? "已确认有效历史。"
+          : result.review_status === "revoked"
+            ? "已排除该报告的历史对比。"
+            : "审核状态已更新。",
       );
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "审核状态更新失败");
@@ -367,7 +431,7 @@ export function BadcaseComparison({
           证据 <b>{data.report.evidence_status}</b>
         </span>
         <span>
-          有效历史 <b>{REVIEW_LABELS[reviewStatus] || reviewStatus}</b>
+          当前报告历史状态 <b>{REVIEW_LABELS[reviewStatus] || reviewStatus}</b>
         </span>
         <span>
           算法 <b>Beta-Binomial T1</b>
@@ -376,7 +440,17 @@ export function BadcaseComparison({
       {data.datasets.map((item) => (
         <div className="badcase-config" key={measurementLabel(item)}>
           <b>{measurementLabel(item)}</b>
-          <span>历史报告 {item.history.approved_reports} 份</span>
+          <span>
+            历史报告 {historyTotal(item)} 份
+            {historyTotal(item) > 0 &&
+              `（已审核 ${item.history.approved_reports} · 待审核 ${historyPending(item)}）`}
+          </span>
+          <span>历史覆盖 {coverageText(item)}</span>
+          {item.report_summary && (
+            <span>
+              当前准确率 {accuracyText(item)} · {item.report_summary.validity || "—"}
+            </span>
+          )}
           <span>清单 {String(item.config.manifest_sha256 || "—").slice(0, 12)}</span>
           <span>工具 {String(item.config.tool_revision || "—").slice(0, 12)}</span>
           <span>
@@ -412,15 +486,27 @@ export function BadcaseComparison({
                 查看任务
               </a>
               <button
-                onClick={toggleReview}
+                onClick={() => review(reviewStatus === "approved" ? "revoke" : "approve")}
                 disabled={
                   reviewing ||
                   data.report.validity !== "complete" ||
                   data.report.evidence_status !== "verified"
                 }
               >
-                {reviewStatus === "approved" ? "撤销有效历史" : "录入为有效历史"}
+                {reviewStatus === "approved" ? "撤销有效历史" : "确认有效历史"}
               </button>
+              {reviewStatus === "pending" && (
+                <button
+                  onClick={() => review("revoke")}
+                  disabled={
+                    reviewing ||
+                    data.report.validity !== "complete" ||
+                    data.report.evidence_status !== "verified"
+                  }
+                >
+                  排除历史对比
+                </button>
+              )}
             </div>
           </div>
           {configBlock}
@@ -449,17 +535,119 @@ export function BadcaseComparison({
           <strong>{summary.missing}</strong>
         </div>
         <div>
-          <span>有效历史报告 <ReportHint label="有效历史">仅比较模型服务、数据集、清单、工具版本和执行参数均匹配的已审核报告。每份报告只计一次，报告中的多次测评分别计入样本历史。</ReportHint></span>
+          <span>
+            有效历史报告{" "}
+            <ReportHint label="有效历史">
+              比较模型服务、数据集、清单、工具版本和执行参数均匹配的完整真实历史结果；已审核历史优先，未撤销的待审核历史同样参与对比，已撤销报告不参与。每份报告只计一次，报告中的多次测评分别计入样本历史。
+            </ReportHint>
+          </span>
           <strong>{summary.reports}</strong>
+          {summary.reports > 0 && (
+            <small>
+              已审核 {summary.approved} · 待审核 {Math.max(0, summary.reports - summary.approved)}
+            </small>
+          )}
         </div>
       </section>
+
+      {data.datasets.length > 1 && (
+        <section className="card badcase-subtasks" data-testid="badcase-subtasks">
+          <div className="spread">
+            <div>
+              <h3>子任务对比</h3>
+              <p className="muted">
+                单任务包含 {data.datasets.length} 个子任务，点击卡片可筛选下方 case 明细。
+              </p>
+            </div>
+            {dataset && (
+              <button className="link" onClick={() => setDataset("")}>
+                查看全部子任务
+              </button>
+            )}
+          </div>
+          <div className="badcase-subtask-grid">
+            {data.datasets.map((item) => {
+              const label = measurementLabel(item);
+              const active = dataset === label;
+              const total = Math.max(1, item.summary.total);
+              const bands = [
+                { key: "high", label: "高可疑", value: item.summary.high },
+                { key: "low", label: "低可疑", value: item.summary.low },
+                {
+                  key: "normal",
+                  label: "非 badcase",
+                  value: Math.max(0, item.summary.non_badcase - (item.summary.missing ?? 0)),
+                },
+                { key: "missing", label: "缺测", value: item.summary.missing ?? 0 },
+              ];
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  className={`badcase-subtask ${active ? "active" : ""}`}
+                  aria-pressed={active}
+                  onClick={() => setDataset(active ? "" : label)}
+                  data-testid={`badcase-subtask-${label}`}
+                >
+                  <div className="badcase-subtask-head">
+                    <b>{label}</b>
+                    <span className="badge neutral">
+                      {item.report_summary?.validity || "—"}
+                    </span>
+                  </div>
+                  <div className="badcase-subtask-stats">
+                    <span>
+                      准确率 <b>{accuracyText(item)}</b>
+                    </span>
+                    <span>
+                      样本 <b>{item.summary.total}</b>
+                    </span>
+                    <span>
+                      历史 <b>{historyTotal(item)}</b>
+                      {historyPending(item) > 0 && (
+                        <small>待审核 {historyPending(item)}</small>
+                      )}
+                    </span>
+                    <span>
+                      历史覆盖 <b>{coverageText(item)}</b>
+                    </span>
+                  </div>
+                  <div
+                    className="badcase-bandbar"
+                    role="img"
+                    aria-label={`${label} 可疑度分布`}
+                  >
+                    {bands.map((band) =>
+                      band.value > 0 ? (
+                        <i
+                          key={band.key}
+                          className={band.key}
+                          style={{ width: `${(band.value / total) * 100}%` }}
+                        />
+                      ) : null,
+                    )}
+                  </div>
+                  <div className="badcase-bandlegend">
+                    {bands.map((band) => (
+                      <span key={band.key}>
+                        <i className={`dot ${band.key}`} />
+                        {band.label} {band.value}
+                      </span>
+                    ))}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       <section className="card">
         <div className="badcase-toolbar">
           <label className="select-field">
-            <span>数据集</span>
+            <span>子任务</span>
             <select value={dataset} onChange={(event) => setDataset(event.target.value)}>
-              <option value="">全部数据集</option>
+              <option value="">全部子任务</option>
               {data.datasets.map((item) => (
                 <option key={measurementLabel(item)}>{measurementLabel(item)}</option>
               ))}
@@ -634,6 +822,7 @@ export function BadcaseComparison({
                                   <div key={`${item.report_id}-${item.repeat_index ?? 1}`}>
                                     <p className="muted">
                                       得分 {scoreText(item.score)} · 报告 {item.report_id.slice(0, 8)}{item.repeat_index && ` · 第 ${item.repeat_index} 次`} ·{" "}
+                                      {HISTORY_REVIEW_LABELS[item.review_status || ""] || "历史结果"} ·{" "}
                                       {time(item.created_at)}
                                     </p>
                                     <pre>{item.response || "推理内容未归档"}</pre>
@@ -653,7 +842,7 @@ export function BadcaseComparison({
                         <div className="table-wrap">
                           <table>
                             <thead>
-                              <tr><th>历史报告</th><th>任务</th><th>得分</th><th>时间</th></tr>
+                              <tr><th>历史报告</th><th>任务</th><th>审核状态</th><th>得分</th><th>时间</th></tr>
                             </thead>
                             <tbody>
                               {row.history.scores.map((score) => (
@@ -664,12 +853,17 @@ export function BadcaseComparison({
                                     </button>
                                   </td>
                                   <td>{score.run_id.slice(0, 8)}</td>
+                                  <td>
+                                    <span className={`badge ${score.review_status === "approved" ? "green" : "neutral"}`}>
+                                      {HISTORY_REVIEW_LABELS[score.review_status || ""] || "历史结果"}
+                                    </span>
+                                  </td>
                                   <td>{scoreText(score.score)}</td>
                                   <td>{time(score.created_at)}</td>
                                 </tr>
                               ))}
                               {!row.history.scores.length && (
-                                <tr><td colSpan={4} className="muted">暂无可比历史</td></tr>
+                                <tr><td colSpan={5} className="muted">暂无可比历史</td></tr>
                               )}
                             </tbody>
                           </table>

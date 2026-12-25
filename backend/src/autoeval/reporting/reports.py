@@ -417,8 +417,13 @@ async def review(
                 action = "report.review.approve"
                 outcome = "approved"
             else:
-                if previous != "approved":
-                    raise HTTPException(409, "Only approved reports can be revoked")
+                if previous == "revoked":
+                    return {
+                        "data": review_data(row),
+                        "request_id": request.state.request_id,
+                    }
+                if previous not in {"pending", "approved"}:
+                    raise HTTPException(409, "Only pending or approved reports can be revoked")
                 row.review_status = "revoked"
                 row.reviewed_by = actor
                 row.reviewed_at = datetime.now(UTC)

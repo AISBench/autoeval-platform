@@ -381,6 +381,14 @@ def read_text(rows):
 
 
 def readme(data, body, count):
+    datasets = data.get("datasets") or []
+    subtask_labels = []
+    for item in datasets:
+        name = str(item.get("dataset_key") or "dataset")
+        if (item.get("repeat_count", 1) or 1) > 1:
+            name += f" · 第 {item.get('repeat_index', 1)} 次"
+        subtask_labels.append(name)
+    subtasks = "、".join(subtask_labels) or "—"
     return read_text(
         [
             "# AutoEval badcase 独立分析包",
@@ -389,14 +397,18 @@ def readme(data, body, count):
             f"- 当前报告：`{data['report_id']}`",
             f"- 生成时间：`{data['generated_at']}`",
             f"- 导出范围：`{body.scope}`，共 `{count}` 个 case",
-            "- 历史来源：同模型服务、同数据集、同清单、同工具版本、同执行参数的已审核有效报告。",
+            f"- 子任务：{subtasks}",
+            (
+                "- 历史来源：同模型服务、同数据集、同清单、同工具版本、同执行参数、同重复序号的完整真实历史报告；"
+                "已审核报告优先，未撤销的待审核历史结果同样参与对比，已撤销报告不参与。"
+            ),
             "- 本包不包含 API Key、Authorization、密码、凭据引用或模型服务地址。",
             "",
             "## 目录",
             "",
             "```text",
-            "manifest.json          包元数据、选择口径、文件校验值",
-            "scores.csv             每个 case 的当前/历史得分与可疑度",
+            "manifest.json          包元数据、子任务摘要、选择口径、文件校验值",
+            "scores.csv             每个 case 的当前/历史得分与可疑度（含子任务与重复序号）",
             "cases/<case>/case.json          当前与历史的判定、得分、差异",
             "cases/<case>/current/inference.json  LLM prompt/messages/模型输出",
             "cases/<case>/current/inference.txt   模型原始输出字符串（LLM）",
@@ -422,6 +434,7 @@ def readme(data, body, count):
                 "`inference.json`、`trajectory/`、`evidence.json` 和 `case.json` 的路径与原文片段。"
             ),
             "LLM 测评的模型输出在 `inference.json`；Agent 测评的轨迹在 `trajectory/`。",
+            "同一任务包含多个子任务时，请先读 `manifest.json` 的 `subtasks`，按子任务分别汇总再比较。",
             "",
         ]
     )
@@ -557,6 +570,18 @@ class Writer:
         self.add(name, json_bytes(value))
 
 
+def package_case_directory(dataset, sample_id, *, multi_subtask=False):
+    """单子任务保持历史目录名；多子任务/多次重复包含子任务前缀避免目录碰撞。"""
+    repeat_count = dataset.get("repeat_count", 1) or 1
+    repeat_index = dataset.get("repeat_index", 1)
+    dataset_key = dataset.get("dataset_key") or "dataset"
+    if repeat_count > 1:
+        return safe_name(f"{dataset_key}-{repeat_index}-{sample_id}")
+    if multi_subtask:
+        return safe_name(f"{dataset_key}-{sample_id}")
+    return safe_name(sample_id)
+
+
 async def build_package(session, settings, run_id, body):
     data = await comparison(session, settings, run_id, body.report_id)
     rows = selected_cases(data, body)
@@ -565,6 +590,7 @@ async def build_package(session, settings, run_id, body):
     with tempfile.NamedTemporaryFile(delete=False, suffix=".zip") as handle:
         path = handle.name
     index = {}
+    multi_subtask = len(data.get("datasets") or []) > 1
     try:
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
             writer = Writer(archive)
@@ -574,9 +600,9 @@ async def build_package(session, settings, run_id, body):
             score_rows = []
             for dataset, case in rows:
                 sample_id = case["sample_id"]
-                directory = safe_name(sample_id)
-                if dataset.get("repeat_count", 1) > 1:
-                    directory = safe_name(f"{dataset['dataset_key']}-{dataset['repeat_index']}-{sample_id}")
+                directory = package_case_directory(
+                    dataset, sample_id, multi_subtask=multi_subtask
+                )
                 base = f"cases/{directory}"
                 index[directory] = sample_id
                 writer.add_json(
@@ -585,6 +611,7 @@ async def build_package(session, settings, run_id, body):
                         "sample_id": sample_id,
                         "dataset_key": dataset["dataset_key"],
                         "repeat_index": dataset.get("repeat_index", 1),
+                        **repetition_fields(dataset),
                         "current": case["current"],
                         "history": case["history"],
                         "delta": case["delta"],
@@ -743,16 +770,29 @@ async def build_package(session, settings, run_id, body):
                     "run_id": data["run_id"],
                     "report_id": data["report_id"],
                     "algorithm": data["algorithm"],
+                    "history_policy": data.get("history_policy"),
                     "scope": body.scope,
+                    "subtasks": [
+                        {
+                            "dataset_key": item.get("dataset_key"),
+                            **repetition_fields(item),
+                            "report_summary": item.get("report_summary"),
+                            "history": item.get("history"),
+                            "summary": item.get("summary"),
+                            "history_coverage": item.get("history_coverage"),
+                        }
+                        for item in data.get("datasets") or []
+                    ],
                     "case_index": index,
                     "files": writer.files,
                     "inference_schema": "autoeval-inference.v1",
                     "analysis_prompt": "ANALYSIS_PROMPT.md",
                     "redactions": ["credentials", "base_url"],
                     "notes": [
-                        "历史仅包含同配置已审核有效报告",
+                        "历史包含同配置、未撤销的完整真实历史结果（已审核优先，待审核结果默认参与）",
                         "无历史时不推断本不该失败",
                         "LLM 推理输出在 inference.json；Agent 轨迹在 trajectory/",
+                        "同一任务包含多个子任务时按 manifest.json 的 subtasks 与目录前缀区分",
                         "证据和轨迹均为归档只读副本",
                     ],
                 },
@@ -861,6 +901,7 @@ async def badcase_case_detail(
                     **repetition_fields(entry),
                     "report_id": entry["report_id"],
                     "run_id": entry["run_id"],
+                    "review_status": entry.get("review_status"),
                     "created_at": entry["created_at"],
                     "score": entry["score"],
                     "available": inference["available"],

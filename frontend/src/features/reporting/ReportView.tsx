@@ -176,13 +176,13 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
 
   if (report.task_type === "performance") return <PerformanceReport report={report} back={() => go("reports")} />;
 
-  const review = async () => {
+  const review = async (decision: "approve" | "revoke") => {
     setReviewing(true);
     setReviewError("");
     try {
       const result = await apiPost<{ review_status: string }>(
         `/reports/${report.id}/review`,
-        { decision: report.review_status === "approved" ? "revoke" : "approve" },
+        { decision },
       );
       setReport((current) =>
         current ? { ...current, review_status: result.review_status } : current,
@@ -237,10 +237,15 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
           {report.execution_origin === "simulation" && <span className="badge orange">模拟报告 · 不参与榜单</span>}
         </div>
         <div className="precision-actions">
-          <span className="muted">有效历史 · {report.review_status === "approved" ? "已录入" : report.review_status === "revoked" ? "已撤销" : "未录入"}</span>
-          <button onClick={review} disabled={reviewing || (report.review_status !== "approved" && (report.evidence_status !== "verified" || report.validity !== "complete"))}>
-            {report.review_status === "approved" ? "撤销有效历史" : "录入为有效历史"}
+          <span className="muted">历史对比 · {report.review_status === "approved" ? "已审核有效历史" : report.review_status === "revoked" ? "已排除历史" : "待审核（参与历史）"}</span>
+          <button onClick={() => review(report.review_status === "approved" ? "revoke" : "approve")} disabled={reviewing || (report.review_status !== "approved" && (report.evidence_status !== "verified" || report.validity !== "complete"))}>
+            {report.review_status === "approved" ? "撤销有效历史" : "确认有效历史"}
           </button>
+          {report.review_status === "pending" && (
+            <button onClick={() => review("revoke")} disabled={reviewing || report.evidence_status !== "verified" || report.validity !== "complete"}>
+              排除历史对比
+            </button>
+          )}
           <a className="primary button" href={`#run/${report.run_id}`}>查看任务</a>
         </div>
       </header>
