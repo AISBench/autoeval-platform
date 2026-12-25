@@ -16,7 +16,7 @@
 ## 编码与集成
 
 - Python 使用四空格、蛇形命名及 Ruff（Python 3.12，行宽 100）。需要格式化时在 `backend/` 仅对所改文件运行 `uv run ruff format <文件路径>`。TypeScript 使用两空格，组件采用大驼峰、变量采用小驼峰，沿用现有 React、CSS 与 lucide-react。
-- 修改接口时同步服务端校验、OpenAPI、前端类型和调用方。维护与诊断接口限开发或测试环境。规划器通过 `backend/pyproject.toml` 和 `backend/uv.lock` 固定 Git 提交，集成相邻规划器的改动时同步核对锁定版本。
+- 修改接口时同步服务端校验、OpenAPI、前端类型和调用方。维护与诊断接口限开发或测试环境。规划器源码内置于 `backend/src/autoeval_planner/`，随后端 wheel 与远端规划运行时统一分发；修改规划算法后需同步运行 Planner 回归、重复执行回归并核对运行时文件清单。
 - 平台负责状态、执行编排和归档，适配器负责工具配置与结果转换，规划器提供估算建议。变更配置字段、样本标识或 Token 口径时，同时检查生产方、消费方及历史数据。
 - 数据库结构变化追加 Alembic 迁移，保留已应用的版本。迁移前确认目标库及恢复条件。业务证据使用持久化 S3，Moto 仅用于协议测试。保留既有 `.env`、数据库和证据卷。[持久化与恢复](docs/operations/development-recovery.md)
 

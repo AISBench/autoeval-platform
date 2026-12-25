@@ -107,7 +107,7 @@ SSH 隔离预检使用 `GET /api/autoeval/v1/planning/probes/{job_id}` 查询进
 
 角色定义以 [worker.py](src/autoeval/entrypoints/worker.py) 为准。`fixture` 仅供显式人工夹具验收，不作为常规业务进程启动。
 
-规划协调默认只处理 `preflight,plan`，不消费真实吞吐探测。启用 `AE_PLANNING_JOB_KINDS=preflight,plan,probe` 前必须核对历史待办和调用预算。独立分析与真实探测都可能发送模型请求；不能为了填充页面或状态恢复而自动开启。
+规划协调默认只处理 `preflight,plan`，不消费真实吞吐探测。启用 `AE_PLANNING_JOB_KINDS=preflight,plan,probe` 前必须核对历史待办和调用预算。环境检查在未选择吞吐曲线时会在预检通过后自动发起一次吞吐探测，探测 Worker 未启用或探测失败时页面会提示用户；独立分析与真实探测都可能发送模型请求，不能为了填充页面或状态恢复而绕过预算与失败提示。
 
 ## 远程执行与结果
 
@@ -124,6 +124,7 @@ Harbor 轨迹导入失败不修改测评成绩。只有确认导入成功才提�
 | 路径 | 责任 |
 | --- | --- |
 | `src/autoeval/entrypoints/api.py` | 应用装配与路由注册 |
+| `src/autoeval_planner/` | 内置 Task Planner 源码（随后端包与远端规划运行时统一分发） |
 | `src/autoeval/evaluation/` / `planning/` | 测评与规划领域服务、接口及模型 |
 | `src/autoeval/reporting/` / `analysis/` | 报告、证据、榜单与独立分析 |
 | `src/autoeval/catalog/` | 模型、配置及目录管理 |

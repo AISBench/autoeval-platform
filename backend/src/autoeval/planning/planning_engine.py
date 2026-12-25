@@ -1,29 +1,129 @@
 """Pinned Planner integration; pure calculations never contact a model endpoint."""
 
 import copy
+import logging
 import re
 from dataclasses import replace
 from pathlib import Path
 
 from autoeval.catalog.standard_inputs import digest, leaves, validate_config
-
-PLANNER_REVISION = "0ee9abf49a57c5accc62df8900693cdcea88ea9a"
-DATASETS = {"GPQA", "MMMU-Pro", "DeepSWE", "AutomationBench"}
-# 固定 Planner 版本只实现 AISBench 两种任务场景；Pier 需先明确禁用估算/推荐入口。
-PLANNER_SUBCOMMANDS = frozenset({"llm_accuracy", "harbor_agent"})
-PLANNING_UNSUPPORTED_MESSAGE = (
-    "Pier（pier/pier_agent）暂不支持任务规划耗时估算与并发建议："
-    "当前固定 Planner 版本仅支持 ais_bench/llm_accuracy 与 ais_bench/harbor_agent；"
-    "请直接提交测评"
+from autoeval_planner import PLANNER_REVISION
+from autoeval_planner.adapters import describe_task
+from autoeval_planner.capabilities import (
+    CAPABILITY_REVISION,
+    capability_for,
+    history_alias_for,
+)
+from autoeval_planner.capabilities import (
+    is_agent_task_type as planner_is_agent_task_type,
+)
+from autoeval_planner.planning_input import (
+    PLANNING_TASK_SPECS_VERSION,
+    parse_planning_task_specs,
+    planned_tasks_from_specs,
+    specs_capability_compatible,
+    specs_match_inputs,
 )
 
+DATASETS = {"GPQA", "MMMU-Pro", "DeepSWE", "AutomationBench"}
+PLANNING_TASK_SPECS_FIELD = "planning_task_specs"
+PLANNING_INTERNAL_FIELDS = (PLANNING_TASK_SPECS_FIELD,)
 
-def planning_blocker(inputs: dict) -> str | None:
-    for item in inputs.get("tasks") or []:
-        config = (item.get("compilation") or {}).get("config") or {}
-        if config.get("tool") not in (None, "ais_bench") or config.get("subcommand") not in PLANNER_SUBCOMMANDS:
-            return PLANNING_UNSUPPORTED_MESSAGE
-    return None
+
+def planning_task_type(config):
+    capability = capability_for(config.get("tool"), config.get("subcommand"))
+    if capability is not None:
+        return capability.task_type
+    subcommand = config.get("subcommand")
+    if subcommand == "llm_accuracy":
+        return "ais_bench/llm_accuracy"
+    if subcommand == "pier_agent":
+        return "pier/pier_agent"
+    return "ais_bench/harbor_agent"
+
+
+def concurrency_field(config):
+    capability = capability_for(config.get("tool"), config.get("subcommand"))
+    if capability is not None:
+        return capability.concurrency.field
+    subcommand = config.get("subcommand")
+    if subcommand == "llm_accuracy":
+        return "batch_size"
+    if subcommand == "pier_agent":
+        return "n_concurrent"
+    return "n_concurrent_trials"
+
+
+def is_agent_task_type(task_type):
+    return planner_is_agent_task_type(task_type)
+
+
+def planning_payload_digest(inputs):
+    """摘要忽略内部可选归一化字段，保证旧作业与新作业摘要兼容。"""
+    return digest({k: v for k, v in inputs.items() if k != PLANNING_TASK_SPECS_FIELD})
+
+
+def strip_planning_internal_fields(payload):
+    return {k: v for k, v in payload.items() if k not in PLANNING_INTERNAL_FIELDS}
+
+
+def planning_idempotency_payload(payload):
+    return {
+        k: v
+        for k, v in payload.items()
+        if k != "intent_key" and k not in PLANNING_INTERNAL_FIELDS
+    }
+
+
+def build_planning_task_specs(inputs):
+    """仅由已 resolve 的 inputs 确定性生成；失败返回 None，保持旧路径不变。"""
+    try:
+        tasks = []
+        recommend = bool(inputs.get("recommend", True))
+        for item in inputs["tasks"]:
+            config = copy.deepcopy(item["compilation"]["config"])
+            capability = capability_for(config.get("tool"), config.get("subcommand"))
+            if capability is None:
+                return None
+            params = config["params"]
+            history_alias = history_alias_for(capability, params, item["dataset"])
+            if recommend:
+                params.pop(capability.concurrency.field, None)
+            intents = describe_task(
+                capability,
+                item["task_id"],
+                params,
+                spec_case_count=len(item["samples"]),
+            )
+            if len(intents) != 1:
+                return None
+            intent = intents[0]
+            tasks.append(
+                {
+                    "task_id": intent.task_id,
+                    "group_id": intent.group_id,
+                    "dataset": item["dataset"],
+                    "task_type": capability.task_type,
+                    "workload": capability.workload,
+                    "tool": capability.tool,
+                    "subcommand": capability.subcommand,
+                    "dataset_alias": intent.dataset_alias,
+                    "history_alias": history_alias,
+                    "case_count": len(item["samples"]),
+                    "case_limit": intent.case_limit,
+                    "attempts": intent.attempts,
+                    "declared_case_concurrency": intent.declared_case_concurrency,
+                    "display_name": intent.display_name,
+                    "case_count_override": intent.case_count_override,
+                }
+            )
+        return {
+            "schema_version": PLANNING_TASK_SPECS_VERSION,
+            "capability_revision": CAPABILITY_REVISION,
+            "tasks": tasks,
+        }
+    except Exception:  # noqa: BLE001 -- 归一化失败必须回退旧解析路径
+        return None
 
 
 def selected_samples(config, samples):
@@ -32,7 +132,13 @@ def selected_samples(config, samples):
     ids = [s["sample_id"] for s in samples]
     if len(ids) != len(set(ids)) or not ids:
         raise ValueError("Nonempty unique sample manifest required")
-    if config["subcommand"] == "llm_accuracy":
+    capability = capability_for(config.get("tool"), config.get("subcommand"))
+    selection = (
+        capability.selection
+        if capability is not None
+        else ("accuracy_range" if config.get("subcommand") == "llm_accuracy" else "agent_names")
+    )
+    if selection == "accuracy_range":
         start, end = 0, len(ids)
         if params.get("dataset_test_range"):
             match = re.fullmatch(r"\[\s*(\d+)\s*:\s*(\d+)\s*\]", params["dataset_test_range"])
@@ -58,18 +164,32 @@ def selected_samples(config, samples):
 
 
 def apply_concurrency(compilation, concurrency):
-    if isinstance(concurrency, bool) or not isinstance(concurrency, int) or not 1 <= concurrency <= 256:
-        raise ValueError("Concurrency must be an integer between 1 and 256")
+    capability = capability_for(
+        compilation.get("config", {}).get("tool"),
+        compilation.get("config", {}).get("subcommand"),
+    )
+    policy = capability.concurrency if capability is not None else None
+    minimum = policy.minimum if policy is not None else 1
+    maximum = policy.maximum if policy is not None else 256
+    if (
+        isinstance(concurrency, bool)
+        or not isinstance(concurrency, int)
+        or not minimum <= concurrency <= maximum
+    ):
+        raise ValueError(f"Concurrency must be an integer between {minimum} and {maximum}")
     result = copy.deepcopy(compilation)
     config = result["config"]
-    from autoeval.evaluation.tool_dispatch import tool_for
-
-    field = tool_for({"compilation": {"config": config}}).concurrency_field
+    field = policy.field if policy is not None else concurrency_field(config)
     config["params"][field] = concurrency
     # Each isolated child owns exactly one dataset; the platform owns outer concurrency.
     # Pier 不消费 AISBench 的工作进程参数。
     runtime_fields = {f"params.{field}": concurrency}
-    if config["subcommand"] != "pier_agent":
+    write_max_num_workers = (
+        policy.write_max_num_workers
+        if policy is not None
+        else config.get("subcommand") != "pier_agent"
+    )
+    if write_max_num_workers:
         config["params"]["max_num_workers"] = 1
         runtime_fields["params.max_num_workers"] = 1
     for key, value in runtime_fields.items():
@@ -135,8 +255,6 @@ def import_history(library, observations):
 
 def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
     """Build a private SQLite snapshot per job; database advisory lock owns cache writes."""
-    if reason := planning_blocker(inputs):
-        raise ValueError(reason)
     from autoeval_planner.config import parse_taskset
     from autoeval_planner.library.db import Library, ServerSnapshot
     from autoeval_planner.library.profile import profile_from_rows
@@ -151,24 +269,50 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
     library = Library(directory / "history.sqlite3")
     try:
         import_history(library, history)
+        planned = None
+        raw_specs = inputs.get(PLANNING_TASK_SPECS_FIELD)
+        if raw_specs is not None:
+            try:
+                specs = parse_planning_task_specs(raw_specs)
+                if specs_capability_compatible(specs) and specs_match_inputs(
+                    specs, inputs["tasks"]
+                ):
+                    planned = planned_tasks_from_specs(specs, library)
+            except Exception:
+                logging.getLogger(__name__).debug(
+                    "planning_task_specs invalid; falling back to raw parser", exc_info=True
+                )
+                planned = None
         task_specs = []
         for item in inputs["tasks"]:
             config = copy.deepcopy(item["compilation"]["config"])
             params = config["params"]
-            alias = (
-                params["datasets"][0]
-                if config["subcommand"] == "llm_accuracy"
-                else params.get("dataset_abbr", item["dataset"])
-            )
-            library.add_alias(alias, "ais_bench/" + config["subcommand"], item["dataset"])
+            capability = capability_for(config.get("tool"), config.get("subcommand"))
+            if planned is None:
+                alias = (
+                    history_alias_for(capability, params, item["dataset"])
+                    if capability is not None
+                    else (
+                        params["datasets"][0]
+                        if config.get("subcommand") == "llm_accuracy"
+                        else params.get("dataset_abbr", item["dataset"])
+                    )
+                )
+                library.add_alias(
+                    alias,
+                    capability.task_type
+                    if capability is not None
+                    else planning_task_type(config),
+                    item["dataset"],
+                )
             if recommend:
                 # User setting is an upper bound; standard locks remain enforced on apply.
-                from autoeval.evaluation.tool_dispatch import tool_for
-
-                params.pop(
-                    tool_for({"compilation": {"config": config}}).concurrency_field,
-                    None,
+                field = (
+                    capability.concurrency.field
+                    if capability is not None
+                    else concurrency_field(config)
                 )
+                params.pop(field, None)
             task_specs.append(
                 {
                     "task_id": item["task_id"],
@@ -205,8 +349,10 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
                 },
             }
         )
+        if planned is None:
+            planned = plan_tasks(taskset, library)
         models, warnings = build_task_models(
-            plan_tasks(taskset, library), library, seed=taskset.simulation.seed, strict=False
+            planned, library, seed=taskset.simulation.seed, strict=False
         )
         # Match history by selected sample identity instead of silently taking the first N rows.
         for model, item in zip(models, inputs["tasks"], strict=True):
@@ -272,7 +418,7 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
                     for m, item in zip(models, inputs["tasks"], strict=True)
                 }
             )
-            agent_ids = {m.task_id for m in models if m.task_type.endswith("harbor_agent")}
+            agent_ids = {m.task_id for m in models if is_agent_task_type(m.task_type)}
             if recommend:
                 # Keep the shared case limits, but evaluate outer parallelism on all jobs.
                 maximum = min(4, len(order), dataset_cap(models, provider))
@@ -351,7 +497,7 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
                 row["repeat_index"] = item.get("repeat_index", 1)
                 row["repeat_count"] = item.get("repeat_count", 1)
         report["planner_revision"] = PLANNER_REVISION
-        report["input_sha256"] = digest(inputs)
+        report["input_sha256"] = planning_payload_digest(inputs)
         report["representative_duration_sec"] = max(
             t["end_sec"] for t in report["plan"]["timeline"]
         )
