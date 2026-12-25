@@ -78,7 +78,7 @@ def canonical_manifest(body):
     return json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
 
 
-def storage(settings):
+def storage(settings, *, max_pool_connections=10):
     return boto3.client(
         "s3",
         endpoint_url=settings.s3_endpoint,
@@ -92,6 +92,7 @@ def storage(settings):
             # 兼容 Moto S3：分段上传对象的校验和头与整对象不一致，按需计算/校验避免误报
             request_checksum_calculation="when_required",
             response_checksum_validation="when_required",
+            max_pool_connections=max_pool_connections,
         ),
     )
 
