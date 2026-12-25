@@ -18,6 +18,8 @@
 
 历史对比兼容 task-report.v2 与历史 gpqa-report.v1、planned-report.v1、planned-run.v1 报告：旧快照按冻结 inputs.tasks 投影为单子任务上下文，多子任务历史报告分别匹配各自子任务的配置、清单与重复序号，缺少统一结果归档时回退读取 case_execution_record。只有当前报告版本（is_current）、完整（validity=complete）、真实执行（execution_origin=real）且未被排除（review_status 非 revoked）的同配置历史报告参与；已审核（approved）与待审核（pending）默认均参与对比，已排除（revoked）不参与，待审核报告可被排除历史对比。历史条目携带审核状态，报告数与有效历史数分别统计。
 
+历史审核按子任务粒度记录在 evaluation_report.subtask_reviews（dataset_key + repeat_index），读取历史时优先使用子任务状态，旧报告无子任务记录时回退报告级 review_status；报告级 review_status 仅作为聚合状态（全部 approved/revoked 才为 approved/revoked，其余为 pending）。`POST /reports/{id}/review` 增加可选 `dataset_key`、`repeat_index`：多子任务报告必须指定子任务（否则 409），单子任务报告可沿用旧的不带子任务参数调用；`pending` 子任务可直接排除为 `revoked`。报告列表与报告头部不再对多子任务整体提供一键审核，Badcase 子任务卡片提供逐个子任务确认/撤销/排除操作。
+
 同一任务包含多个数据集或重复测评时，对比接口按子任务返回 `dataset_key`、`report_summary`、`history_coverage` 及历史审核统计；页面提供子任务总览对比卡片、可疑度分布条与配置摘要，并可点击筛选明细。同一子任务内的各次重复测评分别计入样本历史，报告数按报告 ID 去重。导出分析包时重复测评的历史证据目录为 `history/<报告 ID>-repeat-<测评序号>/`，单次测评沿用原路径；多子任务 case 目录带子任务前缀避免同名样本碰撞，manifest.json 的 `subtasks` 记录各子任务摘要。
 
 ## 本地部署与恢复入口

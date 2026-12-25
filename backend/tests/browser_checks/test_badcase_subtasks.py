@@ -235,8 +235,26 @@ def test_badcase_multi_subtask_visual_comparison(browser_page):
           const detail = {json.dumps(detail)};
           const original = window.fetch;
           window.comparisonUrl = "";
+          window.reviewPayload = null;
           window.fetch = async (input, init) => {{
             const target = String(input);
+            if (target.includes("/review") && init && init.method === "POST") {{
+              window.reviewPayload = JSON.parse(init.body);
+              const payload = window.reviewPayload;
+              return new Response(JSON.stringify({{data: {{
+                review_status: "pending",
+                subtask: {{
+                  dataset_key: payload.dataset_key,
+                  repeat_index: payload.repeat_index,
+                  review_status: payload.decision === "approve" ? "approved" : "revoked",
+                  reviewed_by: "local:operator",
+                  reviewed_at: "2026-12-25T00:00:00Z",
+                  review_note: null,
+                }},
+              }}}}), {{
+                headers: {{"Content-Type": "application/json"}},
+              }});
+            }}
             if (target.includes("/badcase-comparison")) {{
               window.comparisonUrl = target;
               return new Response(JSON.stringify({{data: comparison}}), {{
@@ -276,3 +294,14 @@ def test_badcase_multi_subtask_visual_comparison(browser_page):
     page.locator(".badcase-table tbody").get_by_text("gpqa-1", exact=True).click()
     expect(page.locator(".badcase-answer-diff")).to_contain_text("correct answer")
     expect(page.locator(".badcase-row-detail")).to_contain_text("待审核历史")
+
+    gpqa_card = page.get_by_test_id("badcase-subtask-GPQA-Diamond").locator("..")
+    gpqa_card.get_by_role("button", name="确认有效历史").click()
+    page.wait_for_function("window.reviewPayload !== null")
+    payload = page.evaluate("window.reviewPayload")
+    assert payload == {
+        "decision": "approve",
+        "dataset_key": "GPQA-Diamond",
+        "repeat_index": 1,
+    }
+    expect(gpqa_card).to_contain_text("已审核有效历史")

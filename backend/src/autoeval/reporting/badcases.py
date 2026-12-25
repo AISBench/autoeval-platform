@@ -25,6 +25,15 @@ from autoeval.evaluation.repetitions import repetition_fields
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.reporting.models import CaseExecutionRecord
 from autoeval.reporting.report_integrity import verified_report_body
+from autoeval.reporting.subtask_reviews import (
+    CANONICAL_DATASETS,
+    HISTORY_REVIEW_STATUSES,
+    canonical_dataset_name,
+    section_repeat,
+    subtask_review_data,
+    subtask_review_entries,
+    subtask_review_status,
+)
 from autoeval.reporting.unified_outputs import parse_output
 
 ALPHA = 1.0
@@ -34,24 +43,6 @@ P_THRESHOLD = 0.5
 SOFT_WEIGHT = 0.25
 SOFT_CAP = 2.0
 BAND_RANK = {"high": 2, "low": 1, "non_badcase": 0}
-HISTORY_REVIEW_STATUSES = ("approved", "pending")
-CANONICAL_DATASETS = {
-    "GPQA": "GPQA-Diamond",
-    "GPQA-Diamond": "GPQA-Diamond",
-    "GPQA_Diamond": "GPQA-Diamond",
-    "GPQA_diamond": "GPQA-Diamond",
-    "gpqa-diamond": "GPQA-Diamond",
-    "gpqa_diamond": "GPQA-Diamond",
-    "gpqa": "GPQA-Diamond",
-    "MMMU-Pro": "MMMU-Pro",
-    "MMMU_Pro": "MMMU-Pro",
-    "MMMU_pro": "MMMU-Pro",
-    "mmmu_pro": "MMMU-Pro",
-    "DeepSWE": "DeepSWE",
-    "deepswe": "DeepSWE",
-    "AutomationBench": "AutomationBench",
-    "automation_bench": "AutomationBench",
-}
 
 router = APIRouter(prefix="/api/autoeval/v1", tags=["badcase comparison"])
 
@@ -64,7 +55,7 @@ def canonical_dataset(context):
         else None
     )
     identity = task_dataset or context.get("dataset_key") or report_dataset(context)
-    return CANONICAL_DATASETS.get(str(identity), str(identity))
+    return canonical_dataset_name(identity)
 
 
 def context_tasks(context):
@@ -590,7 +581,7 @@ async def comparable_history(session, settings, history_rows, dataset_key, confi
     """Count each matching measurement once while keeping report counts distinct."""
     seen = set()
     report_ids = set()
-    statuses = {}
+    report_statuses = {}
     history_scores = {}
     for history_report, history_run, history_snapshot in history_rows:
         if history_report.execution_origin != "real":
@@ -601,7 +592,6 @@ async def comparable_history(session, settings, history_rows, dataset_key, confi
         if status != "verified" or history_body is None:
             continue
         report_id = str(history_report.id)
-        review_status = getattr(history_report, "review_status", "pending") or "pending"
         for history_section in report_sections(history_report, history_snapshot, history_body):
             history_context = history_section["context"]
             section_dataset = history_section.get(
@@ -612,15 +602,18 @@ async def comparable_history(session, settings, history_rows, dataset_key, confi
             if not same_config(config, config_view(history_context)):
                 continue
             task = section_task(history_context) or {}
-            repeat_index = history_section.get(
-                "repeat_index", task.get("repeat_index", 1)
+            repeat_index = section_repeat(history_section, task)
+            review_status = subtask_review_status(
+                history_report, section_dataset, repeat_index
             )
+            if review_status not in HISTORY_REVIEW_STATUSES:
+                continue
             history_key = (report_id, section_dataset, repeat_index)
             if history_key in seen:
                 continue
             seen.add(history_key)
             report_ids.add(report_id)
-            statuses[report_id] = review_status
+            report_statuses.setdefault(report_id, set()).add(review_status)
             try:
                 history_cases, _ = await _section_cases_async(
                     settings, history_context, history_section.get("archive")
@@ -646,8 +639,12 @@ async def comparable_history(session, settings, history_rows, dataset_key, confi
                     }
                 )
     ordered = sorted(report_ids)
-    approved_ids = [rid for rid in ordered if statuses.get(rid) == "approved"]
-    pending_ids = [rid for rid in ordered if statuses.get(rid) == "pending"]
+    approved_ids = [
+        rid for rid in ordered if "approved" in report_statuses.get(rid, set())
+    ]
+    pending_ids = [
+        rid for rid in ordered if rid not in set(approved_ids)
+    ]
     return {
         "report_ids": ordered,
         "approved_reports": len(approved_ids),
@@ -680,7 +677,6 @@ async def comparison(session, settings, run_id, report_id=None):
             .where(
                 EvaluationReport.run_id != run_id,
                 EvaluationReport.is_current.is_(True),
-                EvaluationReport.review_status.in_(HISTORY_REVIEW_STATUSES),
                 EvaluationReport.execution_origin == "real",
                 EvaluationReport.validity == "complete",
                 EvaluationRun.trigger_scope.in_(
@@ -766,11 +762,13 @@ async def comparison(session, settings, run_id, report_id=None):
             ),
         }
         task = section_task(context) or {}
+        repeat_index = section_repeat(section, task)
         datasets.append(
             {
                 "dataset_key": dataset_key,
                 **repetition_fields(section or task),
                 "config": {**config, "signature_sha256": history_key[1]},
+                "review": subtask_review_data(report, dataset_key, repeat_index),
                 "report_summary": report_summary,
                 "history_coverage": round(history_cases / len(rows), 4) if rows else 0.0,
                 "history": {
@@ -794,6 +792,7 @@ async def comparison(session, settings, run_id, report_id=None):
             "validity": report.validity,
             "evidence_status": current_status,
             "review_status": report.review_status,
+            "subtask_reviews": subtask_review_entries(report),
             "remote_model": snapshot.canonical_body.get("remote_model"),
             "created_at": report.created_at.isoformat(),
         },
@@ -807,6 +806,7 @@ async def comparison(session, settings, run_id, report_id=None):
         "history_policy": {
             "review_statuses": list(HISTORY_REVIEW_STATUSES),
             "excluded_review_statuses": ["revoked"],
+            "review_granularity": "subtask",
             "current_report_only": True,
             "legacy_formats": ["gpqa-report.v1", "planned-report.v1", "planned-run.v1"],
         },
@@ -842,11 +842,9 @@ async def report_case(session, settings, run_id, dataset_key, sample_id, attempt
         return None
     for section in report_sections(report, snapshot, body):
         section_context = section["context"]
-        section_repeat = section.get(
-            "repeat_index", (section_task(section_context) or {}).get("repeat_index", 1)
-        )
+        section_repeat_index = section_repeat(section, section_task(section_context))
         if (
-            section_repeat != repeat_index
+            section_repeat_index != repeat_index
             or canonical_dataset(section_context) != dataset_key
         ):
             continue

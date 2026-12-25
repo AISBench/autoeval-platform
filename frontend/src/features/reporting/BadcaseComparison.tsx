@@ -91,6 +91,13 @@ type Dataset = {
   repeat_count?: number;
   dataset_key: string;
   config: Record<string, unknown>;
+  review?: {
+    review_status: string;
+    reviewed_by?: string | null;
+    reviewed_at?: string | null;
+    review_note?: string | null;
+    source?: string;
+  };
   report_summary?: ReportSummary;
   history_coverage?: number;
   history: {
@@ -375,25 +382,59 @@ export function BadcaseComparison({
     }
   };
 
-  const review = async (decision: "approve" | "revoke") => {
+  const review = async (decision: "approve" | "revoke", item?: Dataset) => {
     if (!data) return;
     setReviewing(true);
     setMessage("");
     try {
-      const result = await apiPost<{ review_status: string }>(
-        `/reports/${data.report_id}/review`,
-        { decision },
-      );
-      setData((current) =>
-        current
-          ? { ...current, report: { ...current.report, review_status: result.review_status } }
-          : current,
-      );
+      const result = await apiPost<{
+        review_status: string;
+        subtask?: {
+          review_status: string;
+          reviewed_by?: string | null;
+          reviewed_at?: string | null;
+          review_note?: string | null;
+        };
+      }>(`/reports/${data.report_id}/review`, {
+        decision,
+        ...(item
+          ? {
+              dataset_key: item.dataset_key,
+              repeat_index: item.repeat_index ?? 1,
+            }
+          : {}),
+      });
+      const targetStatus = result.subtask?.review_status ?? result.review_status;
+      setData((current) => {
+        if (!current) return current;
+        const targetLabel = item ? measurementLabel(item) : "";
+        return {
+          ...current,
+          report: { ...current.report, review_status: result.review_status },
+          datasets: item
+            ? current.datasets.map((entry) =>
+                measurementLabel(entry) === targetLabel
+                  ? {
+                      ...entry,
+                      review: {
+                        review_status: targetStatus,
+                        reviewed_by: result.subtask?.reviewed_by,
+                        reviewed_at: result.subtask?.reviewed_at,
+                        review_note: result.subtask?.review_note,
+                        source: "subtask",
+                      },
+                    }
+                  : entry,
+              )
+            : current.datasets,
+        };
+      });
+      const subject = item ? `「${measurementLabel(item)}」` : "该报告";
       setMessage(
-        result.review_status === "approved"
-          ? "已确认有效历史。"
-          : result.review_status === "revoked"
-            ? "已排除该报告的历史对比。"
+        targetStatus === "approved"
+          ? `已确认${subject}为有效历史。`
+          : targetStatus === "revoked"
+            ? `已排除${subject}的历史对比。`
             : "审核状态已更新。",
       );
     } catch (error) {
@@ -431,7 +472,12 @@ export function BadcaseComparison({
           证据 <b>{data.report.evidence_status}</b>
         </span>
         <span>
-          当前报告历史状态 <b>{REVIEW_LABELS[reviewStatus] || reviewStatus}</b>
+          当前报告历史状态{" "}
+          <b>
+            {data.datasets.length > 1
+              ? "按子任务审核"
+              : REVIEW_LABELS[reviewStatus] || reviewStatus}
+          </b>
         </span>
         <span>
           算法 <b>Beta-Binomial T1</b>
@@ -440,6 +486,12 @@ export function BadcaseComparison({
       {data.datasets.map((item) => (
         <div className="badcase-config" key={measurementLabel(item)}>
           <b>{measurementLabel(item)}</b>
+          <span>
+            子任务历史状态{" "}
+            {REVIEW_LABELS[item.review?.review_status || "pending"] ||
+              item.review?.review_status ||
+              "pending"}
+          </span>
           <span>
             历史报告 {historyTotal(item)} 份
             {historyTotal(item) > 0 &&
@@ -485,27 +537,33 @@ export function BadcaseComparison({
               <a className="button" href={`#run/${data.run_id}`}>
                 查看任务
               </a>
-              <button
-                onClick={() => review(reviewStatus === "approved" ? "revoke" : "approve")}
-                disabled={
-                  reviewing ||
-                  data.report.validity !== "complete" ||
-                  data.report.evidence_status !== "verified"
-                }
-              >
-                {reviewStatus === "approved" ? "撤销有效历史" : "确认有效历史"}
-              </button>
-              {reviewStatus === "pending" && (
-                <button
-                  onClick={() => review("revoke")}
-                  disabled={
-                    reviewing ||
-                    data.report.validity !== "complete" ||
-                    data.report.evidence_status !== "verified"
-                  }
-                >
-                  排除历史对比
-                </button>
+              {data.datasets.length > 1 ? (
+                <span className="muted">历史对比按子任务审核</span>
+              ) : (
+                <>
+                  <button
+                    onClick={() => review(reviewStatus === "approved" ? "revoke" : "approve")}
+                    disabled={
+                      reviewing ||
+                      data.report.validity !== "complete" ||
+                      data.report.evidence_status !== "verified"
+                    }
+                  >
+                    {reviewStatus === "approved" ? "撤销有效历史" : "确认有效历史"}
+                  </button>
+                  {reviewStatus === "pending" && (
+                    <button
+                      onClick={() => review("revoke")}
+                      disabled={
+                        reviewing ||
+                        data.report.validity !== "complete" ||
+                        data.report.evidence_status !== "verified"
+                      }
+                    >
+                      排除历史对比
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -580,62 +638,110 @@ export function BadcaseComparison({
                 },
                 { key: "missing", label: "缺测", value: item.summary.missing ?? 0 },
               ];
+              const itemReviewStatus = item.review?.review_status || "pending";
+              const canApprove =
+                !reviewing &&
+                data.report.validity === "complete" &&
+                data.report.evidence_status === "verified";
               return (
-                <button
+                <div
                   key={label}
-                  type="button"
-                  className={`badcase-subtask ${active ? "active" : ""}`}
-                  aria-pressed={active}
-                  onClick={() => setDataset(active ? "" : label)}
-                  data-testid={`badcase-subtask-${label}`}
+                  className="badcase-subtask-card"
                 >
-                  <div className="badcase-subtask-head">
-                    <b>{label}</b>
-                    <span className="badge neutral">
-                      {item.report_summary?.validity || "—"}
-                    </span>
-                  </div>
-                  <div className="badcase-subtask-stats">
-                    <span>
-                      准确率 <b>{accuracyText(item)}</b>
-                    </span>
-                    <span>
-                      样本 <b>{item.summary.total}</b>
-                    </span>
-                    <span>
-                      历史 <b>{historyTotal(item)}</b>
-                      {historyPending(item) > 0 && (
-                        <small>待审核 {historyPending(item)}</small>
-                      )}
-                    </span>
-                    <span>
-                      历史覆盖 <b>{coverageText(item)}</b>
-                    </span>
-                  </div>
-                  <div
-                    className="badcase-bandbar"
-                    role="img"
-                    aria-label={`${label} 可疑度分布`}
+                  <button
+                    type="button"
+                    className={`badcase-subtask ${active ? "active" : ""}`}
+                    aria-pressed={active}
+                    onClick={() => setDataset(active ? "" : label)}
+                    data-testid={`badcase-subtask-${label}`}
                   >
-                    {bands.map((band) =>
-                      band.value > 0 ? (
-                        <i
-                          key={band.key}
-                          className={band.key}
-                          style={{ width: `${(band.value / total) * 100}%` }}
-                        />
-                      ) : null,
-                    )}
-                  </div>
-                  <div className="badcase-bandlegend">
-                    {bands.map((band) => (
-                      <span key={band.key}>
-                        <i className={`dot ${band.key}`} />
-                        {band.label} {band.value}
+                    <div className="badcase-subtask-head">
+                      <b>{label}</b>
+                      <span className="badge neutral">
+                        {item.report_summary?.validity || "—"}
                       </span>
-                    ))}
+                    </div>
+                    <div className="badcase-subtask-stats">
+                      <span>
+                        准确率 <b>{accuracyText(item)}</b>
+                      </span>
+                      <span>
+                        样本 <b>{item.summary.total}</b>
+                      </span>
+                      <span>
+                        历史 <b>{historyTotal(item)}</b>
+                        {historyPending(item) > 0 && (
+                          <small>待审核 {historyPending(item)}</small>
+                        )}
+                      </span>
+                      <span>
+                        历史覆盖 <b>{coverageText(item)}</b>
+                      </span>
+                    </div>
+                    <div
+                      className="badcase-bandbar"
+                      role="img"
+                      aria-label={`${label} 可疑度分布`}
+                    >
+                      {bands.map((band) =>
+                        band.value > 0 ? (
+                          <i
+                            key={band.key}
+                            className={band.key}
+                            style={{ width: `${(band.value / total) * 100}%` }}
+                          />
+                        ) : null,
+                      )}
+                    </div>
+                    <div className="badcase-bandlegend">
+                      {bands.map((band) => (
+                        <span key={band.key}>
+                          <i className={`dot ${band.key}`} />
+                          {band.label} {band.value}
+                        </span>
+                      ))}
+                    </div>
+                  </button>
+                  <div className="badcase-subtask-actions">
+                    <span
+                      className={`badge ${
+                        itemReviewStatus === "approved"
+                          ? "green"
+                          : itemReviewStatus === "revoked"
+                            ? "orange"
+                            : "neutral"
+                      }`}
+                    >
+                      {REVIEW_LABELS[itemReviewStatus] || itemReviewStatus}
+                    </span>
+                    <div className="inline">
+                      <button
+                        type="button"
+                        disabled={
+                          itemReviewStatus === "approved" ? reviewing : !canApprove
+                        }
+                        onClick={() =>
+                          review(itemReviewStatus === "approved" ? "revoke" : "approve", item)
+                        }
+                      >
+                        {itemReviewStatus === "approved"
+                          ? "撤销有效历史"
+                          : itemReviewStatus === "revoked"
+                            ? "恢复参与历史"
+                            : "确认有效历史"}
+                      </button>
+                      {itemReviewStatus === "pending" && (
+                        <button
+                          type="button"
+                          disabled={reviewing}
+                          onClick={() => review("revoke", item)}
+                        >
+                          排除历史对比
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>

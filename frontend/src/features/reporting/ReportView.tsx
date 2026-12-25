@@ -77,6 +77,14 @@ export type Report = {
   reviewed_by: string | null;
   reviewed_at: string | null;
   review_note: string | null;
+  subtask_reviews?: {
+    dataset_key: string;
+    repeat_index: number;
+    review_status: string;
+    reviewed_by?: string | null;
+    reviewed_at?: string | null;
+    review_note?: string | null;
+  }[];
 };
 
 const analysisLabels: Record<string, string> = {
@@ -199,6 +207,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
     baseline_comparison: report.baseline_comparison,
   })) ?? [{ ...report, dataset_key: report.dataset_key || "GPQA" }];
   const repeated = datasets.some(item => (item.repeat_count ?? 1) > 1);
+  const multiSubtask = datasets.length > 1;
   const selected = datasets.find(dataset => measurementLabel(dataset) === datasetKey);
   const result = selected ?? report;
   const verified = report.evidence_status === "verified" && result.evidence_status === "verified";
@@ -237,14 +246,20 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
           {report.execution_origin === "simulation" && <span className="badge orange">模拟报告 · 不参与榜单</span>}
         </div>
         <div className="precision-actions">
-          <span className="muted">历史对比 · {report.review_status === "approved" ? "已审核有效历史" : report.review_status === "revoked" ? "已排除历史" : "待审核（参与历史）"}</span>
-          <button onClick={() => review(report.review_status === "approved" ? "revoke" : "approve")} disabled={reviewing || (report.review_status !== "approved" && (report.evidence_status !== "verified" || report.validity !== "complete"))}>
-            {report.review_status === "approved" ? "撤销有效历史" : "确认有效历史"}
-          </button>
-          {report.review_status === "pending" && (
-            <button onClick={() => review("revoke")} disabled={reviewing || report.evidence_status !== "verified" || report.validity !== "complete"}>
-              排除历史对比
-            </button>
+          {multiSubtask ? (
+            <span className="muted">历史对比 · 按子任务审核（见 Badcase 分析）</span>
+          ) : (
+            <>
+              <span className="muted">历史对比 · {report.review_status === "approved" ? "已审核有效历史" : report.review_status === "revoked" ? "已排除历史" : "待审核（参与历史）"}</span>
+              <button onClick={() => review(report.review_status === "approved" ? "revoke" : "approve")} disabled={reviewing || (report.review_status !== "approved" && (report.evidence_status !== "verified" || report.validity !== "complete"))}>
+                {report.review_status === "approved" ? "撤销有效历史" : "确认有效历史"}
+              </button>
+              {report.review_status === "pending" && (
+                <button onClick={() => review("revoke")} disabled={reviewing || report.evidence_status !== "verified" || report.validity !== "complete"}>
+                  排除历史对比
+                </button>
+              )}
+            </>
           )}
           <a className="primary button" href={`#run/${report.run_id}`}>查看任务</a>
         </div>

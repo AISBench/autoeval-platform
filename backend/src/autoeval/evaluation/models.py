@@ -29,6 +29,10 @@ class EvaluationReport(Record, Base):
     reviewed_by: Mapped[str | None] = mapped_column(String(256))
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     review_note: Mapped[str | None] = mapped_column(String(1000))
+    # 按 dataset_key + repeat_index 记录子任务级历史审核状态；兼容旧报告时回退 report 级字段
+    subtask_reviews: Mapped[dict] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
     __table_args__ = (
         UniqueConstraint("run_id", "version", name="uq_evaluation_report_run_version"),
         Index(

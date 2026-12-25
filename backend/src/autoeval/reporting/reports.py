@@ -34,6 +34,15 @@ from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.infrastructure.responses import Envelope, TotalPageEnvelope
 from autoeval.reporting.report_integrity import verified_report_body, verify_report_body_sync
 from autoeval.reporting.report_view import ACCURACY_DATASETS, report_data, report_task_type
+from autoeval.reporting.subtask_reviews import (
+    apply_subtask_review,
+    canonical_dataset_name,
+    review_key,
+    section_repeat,
+    subtask_review_data,
+    subtask_review_entries,
+    subtask_review_status,
+)
 
 router = APIRouter(prefix="/api/autoeval/v1/reports", tags=["reports"])
 
@@ -73,11 +82,14 @@ class ReportView(BaseModel):
     reviewed_by: str | None = None
     reviewed_at: str | None = None
     review_note: str | None = None
+    subtask_reviews: list[dict] | None = None
 
 
 class ReviewInput(BaseModel):
     decision: Literal["approve", "revoke"]
     note: str | None = Field(default=None, max_length=1000)
+    dataset_key: str | None = Field(default=None, max_length=128)
+    repeat_index: int | None = Field(default=None, ge=1, le=10)
 
 
 def task_type_expression(frozen):
@@ -359,6 +371,72 @@ async def performance_csv(report_id: uuid.UUID, path: str, request: Request):
     })
 
 
+def _review_targets(row, snapshot, report_body=None):
+    """列出报告的子任务审核目标，优先使用已验证报告体。"""
+    from autoeval.reporting.badcases import report_sections, section_task
+
+    targets = []
+    if report_body is not None:
+        for section in report_sections(row, snapshot, report_body):
+            context = section.get("context") or {}
+            dataset_key = section.get("dataset_key") or canonical_dataset_name(
+                section_task(context).get("dataset")
+                if section_task(context)
+                else context.get("dataset_key")
+            )
+            targets.append(
+                (
+                    canonical_dataset_name(dataset_key),
+                    section_repeat(section, section_task(context)),
+                )
+            )
+    if not targets:
+        summary = getattr(row, "summary", None)
+        if isinstance(summary, dict):
+            for item in summary.get("dataset_results") or []:
+                if isinstance(item, dict) and item.get("dataset_key"):
+                    targets.append(
+                        (
+                            canonical_dataset_name(item["dataset_key"]),
+                            int(item.get("repeat_index", 1) or 1),
+                        )
+                    )
+        for entry in subtask_review_entries(row):
+            targets.append(
+                (
+                    canonical_dataset_name(entry["dataset_key"]),
+                    int(entry.get("repeat_index", 1) or 1),
+                )
+            )
+    if not targets:
+        frozen = getattr(snapshot, "canonical_body", None) or {}
+        tasks = (frozen.get("inputs") or {}).get("tasks") if isinstance(frozen, dict) else None
+        if isinstance(tasks, list):
+            for task in tasks:
+                if isinstance(task, dict) and task.get("dataset"):
+                    targets.append(
+                        (
+                            canonical_dataset_name(task["dataset"]),
+                            int(task.get("repeat_index", 1) or 1),
+                        )
+                    )
+        if not targets and isinstance(frozen, dict):
+            identity = frozen.get("dataset_key") or report_dataset(frozen)
+            targets.append((canonical_dataset_name(identity), 1))
+    return list(dict.fromkeys(targets))
+
+
+def review_response(row, request, target_dataset=None, target_repeat=None):
+    data = review_data(row)
+    if target_dataset is not None:
+        data["subtask"] = {
+            "dataset_key": target_dataset,
+            "repeat_index": target_repeat,
+            **subtask_review_data(row, target_dataset, target_repeat),
+        }
+    return {"data": data, "request_id": request.state.request_id}
+
+
 @router.post("/{report_id}/review", response_model=Envelope[dict])
 async def review(
     report_id: uuid.UUID,
@@ -366,14 +444,18 @@ async def review(
     request: Request,
     principal: Principal = ADMIN_GUARD,
 ):
-    """Mark one immutable report as an approved history source; never edits evidence.
+    """按子任务审核报告历史来源；不修改报告证据本身。
 
-    仅管理员可审核（approve）或撤销（revoke）；操作人与操作结果写入审计与
-    报告字段，普通用户调用会被角色守卫以 403 拒绝。
+    单子任务报告可沿用无 dataset_key 的旧调用；多子任务报告必须指定
+    dataset_key 与 repeat_index，避免把整个大任务一次性录入/排除。
     """
     actor = f"{principal.provider}:{principal.login}"
     if body.decision == "approve" and body.note is not None:
         body = body.model_copy(update={"note": body.note.strip() or None})
+    requested_dataset = (
+        canonical_dataset_name(body.dataset_key) if body.dataset_key else None
+    )
+    requested_repeat = int(body.repeat_index or 1)
     try:
         async with request.app.state.sessions() as session, session.begin():
             row = await session.get(EvaluationReport, report_id, with_for_update=True)
@@ -387,20 +469,38 @@ async def review(
                 raise HTTPException(409, "Report source is unavailable")
             if report_task_type(snapshot.canonical_body) == "performance":
                 raise HTTPException(409, "性能报告不参与精度历史评审")
-            previous = row.review_status
+
+            targets = _review_targets(row, snapshot)
+            if requested_dataset is not None:
+                target_key = review_key(requested_dataset, requested_repeat)
+                if target_key not in {
+                    review_key(dataset_key, repeat_index)
+                    for dataset_key, repeat_index in targets
+                }:
+                    raise HTTPException(404, "Report subtask not found")
+                target_dataset, target_repeat = requested_dataset, requested_repeat
+            else:
+                if body.repeat_index is not None:
+                    targets = [
+                        item for item in targets if item[1] == requested_repeat
+                    ] or targets
+                if len(targets) > 1:
+                    raise HTTPException(
+                        409, "多子任务报告请按子任务审核（需要 dataset_key 和 repeat_index）"
+                    )
+                target_dataset, target_repeat = targets[0]
+
+            previous = subtask_review_status(row, target_dataset, target_repeat)
             if body.decision == "approve":
                 if previous == "approved":
-                    return {
-                        "data": review_data(row),
-                        "request_id": request.state.request_id,
-                    }
+                    return review_response(row, request, target_dataset, target_repeat)
                 if (
                     row.execution_origin != "real"
                     or row.validity != "complete"
                     or run.state != "completed"
                 ):
                     raise HTTPException(409, "Only complete real reports can be approved")
-                status, _ = await verified_report_body(
+                status, report_body = await verified_report_body(
                     request.app.state.settings, row, run, snapshot
                 )
                 if status != "verified":
@@ -410,24 +510,51 @@ async def review(
                         "unavailable": "暂时无法读取报告归档，请稍后重试",
                     }
                     raise HTTPException(409, reason[status])
-                row.review_status = "approved"
-                row.reviewed_by = actor
-                row.reviewed_at = datetime.now(UTC)
-                row.review_note = body.note
+                verified_targets = _review_targets(row, snapshot, report_body)
+                if verified_targets:
+                    target_keys = {
+                        review_key(dataset_key, repeat_index)
+                        for dataset_key, repeat_index in verified_targets
+                    }
+                    if requested_dataset is not None and target_key not in target_keys:
+                        raise HTTPException(404, "Report subtask not found")
+                    if requested_dataset is None and len(verified_targets) > 1:
+                        raise HTTPException(
+                            409,
+                            "多子任务报告请按子任务审核（需要 dataset_key 和 repeat_index）",
+                        )
+                    targets = verified_targets
+                    if requested_dataset is None:
+                        target_dataset, target_repeat = targets[0]
+                target_key = review_key(target_dataset, target_repeat)
+                previous = subtask_review_status(row, target_dataset, target_repeat)
+                if previous == "approved":
+                    return review_response(row, request, target_dataset, target_repeat)
+                apply_subtask_review(
+                    row,
+                    [review_key(ds, repeat) for ds, repeat in targets],
+                    target_key,
+                    decision="approve",
+                    actor=actor,
+                    note=body.note,
+                    occurred_at=datetime.now(UTC),
+                )
                 action = "report.review.approve"
                 outcome = "approved"
             else:
                 if previous == "revoked":
-                    return {
-                        "data": review_data(row),
-                        "request_id": request.state.request_id,
-                    }
+                    return review_response(row, request, target_dataset, target_repeat)
                 if previous not in {"pending", "approved"}:
                     raise HTTPException(409, "Only pending or approved reports can be revoked")
-                row.review_status = "revoked"
-                row.reviewed_by = actor
-                row.reviewed_at = datetime.now(UTC)
-                row.review_note = body.note
+                apply_subtask_review(
+                    row,
+                    [review_key(ds, repeat) for ds, repeat in targets],
+                    review_key(target_dataset, target_repeat),
+                    decision="revoke",
+                    actor=actor,
+                    note=body.note,
+                    occurred_at=datetime.now(UTC),
+                )
                 action = "report.review.revoke"
                 outcome = "revoked"
             record_audit(
@@ -437,14 +564,16 @@ async def review(
                 run_id=row.run_id,
                 outcome=outcome,
                 request_id=request.state.request_id,
-                details={"previous": previous, "note": body.note},
+                details={
+                    "previous": previous,
+                    "dataset_key": target_dataset,
+                    "repeat_index": target_repeat,
+                    "note": body.note,
+                },
                 resource_type="evaluation_report",
                 actor=actor,
             )
-            return {
-                "data": review_data(row),
-                "request_id": request.state.request_id,
-            }
+            return review_response(row, request, target_dataset, target_repeat)
     except SQLAlchemyError as exc:
         raise HTTPException(503, "Report review database unavailable") from exc
 
@@ -457,6 +586,7 @@ def review_data(row):
         "reviewed_by": row.reviewed_by,
         "reviewed_at": row.reviewed_at.isoformat() if row.reviewed_at else None,
         "review_note": row.review_note,
+        "subtask_reviews": subtask_review_entries(row),
     }
 
 

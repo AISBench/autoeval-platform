@@ -218,7 +218,8 @@ async def test_pending_legacy_history_is_used_and_exposes_review_status(monkeypa
     query = str(session.execute.call_args.args[0].compile(dialect=postgresql.dialect()))
     params = session.execute.call_args.args[0].compile(dialect=postgresql.dialect()).params
     assert "evaluation_report.is_current IS true" in query
-    assert "evaluation_report.review_status IN" in query
+    where_clause = query.split("WHERE", 1)[-1]
+    assert "evaluation_report.review_status" not in where_clause
     assert any(
         "local-operator:orchestration" in str(value) for value in params.values()
     )
@@ -320,6 +321,139 @@ async def test_report_case_falls_back_to_case_records_for_legacy_report(monkeypa
         report_id=current.id,
     )
     assert case is not None and case["score"] == 1.0
+
+
+@pytest.mark.asyncio
+async def test_history_reads_subtask_review_status_over_report_level(monkeypatch):
+    old = report(status="pending")
+    old.subtask_reviews = {
+        "GPQA-Diamond::1": {
+            "review_status": "approved",
+            "dataset_key": "GPQA-Diamond",
+            "repeat_index": 1,
+        },
+        "MMMU-Pro::1": {
+            "review_status": "revoked",
+            "dataset_key": "MMMU-Pro",
+            "repeat_index": 1,
+        },
+    }
+    body = {
+        "schema_version": "task-report.v2",
+        "datasets": [
+            {"dataset_key": "GPQA", "context": context("GPQA"), "archive": None},
+            {"dataset_key": "MMMU-Pro", "context": context("MMMU-Pro"), "archive": None},
+        ],
+    }
+    monkeypatch.setattr(
+        badcases,
+        "verified_report_body",
+        AsyncMock(return_value=("verified", body)),
+    )
+    monkeypatch.setattr(
+        badcases,
+        "_section_cases_async",
+        AsyncMock(return_value=({"s1": {"score": 1.0, "attempt_no": 1}}, True)),
+    )
+    rows = [(old, NS(id=old.run_id), NS(canonical_body={}))]
+    gpqa = await badcases.comparable_history(
+        AsyncMock(), None, rows, "GPQA-Diamond", badcases.config_view(context("GPQA"))
+    )
+    assert gpqa["total_reports"] == 1
+    assert gpqa["approved_reports"] == 1
+    assert gpqa["scores"]["s1"][0]["review_status"] == "approved"
+    mmmu = await badcases.comparable_history(
+        AsyncMock(), None, rows, "MMMU-Pro", badcases.config_view(context("MMMU-Pro"))
+    )
+    assert mmmu["total_reports"] == 0
+    assert mmmu["scores"] == {}
+
+
+@pytest.mark.asyncio
+async def test_multi_subtask_review_requires_target_and_aggregates(monkeypatch):
+    from autoeval.reporting import reports
+
+    report_row = NS(
+        id=uuid.uuid4(),
+        run_id=uuid.uuid4(),
+        execution_origin="real",
+        validity="complete",
+        review_status="pending",
+        reviewed_by=None,
+        reviewed_at=None,
+        review_note=None,
+        subtask_reviews={},
+        summary={
+            "dataset_results": [
+                {"dataset_key": "GPQA", "repeat_index": 1, "summary": {}},
+                {"dataset_key": "MMMU-Pro", "repeat_index": 1, "summary": {}},
+            ]
+        },
+    )
+    run = NS(id=report_row.run_id, state="completed")
+    snapshot = NS(canonical_body={"inputs": {"tasks": []}})
+    body = {
+        "schema_version": "task-report.v2",
+        "datasets": [
+            {"dataset_key": "GPQA", "context": {}},
+            {"dataset_key": "MMMU-Pro", "context": {}},
+        ],
+    }
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def begin(self):
+            return self
+
+        async def get(self, model, identifier, **kwargs):
+            return report_row if model.__name__ == "EvaluationReport" else run
+
+        async def scalar(self, statement):
+            return snapshot
+
+    request = NS(
+        app=NS(state=NS(sessions=Session, settings=None)),
+        state=NS(request_id="fixture"),
+    )
+    monkeypatch.setattr(reports, "record_audit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        reports, "verified_report_body", AsyncMock(return_value=("verified", body))
+    )
+    principal = NS(provider="local", login="operator")
+    with pytest.raises(Exception) as exc:
+        await reports.review(
+            report_row.id, reports.ReviewInput(decision="revoke"), request, principal
+        )
+    assert getattr(exc.value, "status_code", None) == 409
+
+    revoked = await reports.review(
+        report_row.id,
+        reports.ReviewInput(decision="revoke", dataset_key="MMMU-Pro", repeat_index=1),
+        request,
+        principal,
+    )
+    assert revoked["data"]["subtask"]["review_status"] == "revoked"
+    assert revoked["data"]["review_status"] == "pending"
+    assert report_row.subtask_reviews["GPQA-Diamond::1"]["review_status"] == "pending"
+    assert report_row.subtask_reviews["MMMU-Pro::1"]["review_status"] == "revoked"
+
+    approved = await reports.review(
+        report_row.id,
+        reports.ReviewInput(
+            decision="approve", dataset_key="GPQA-Diamond", repeat_index=1
+        ),
+        request,
+        principal,
+    )
+    assert approved["data"]["subtask"]["review_status"] == "approved"
+    assert report_row.subtask_reviews["GPQA-Diamond::1"]["review_status"] == "approved"
+    assert report_row.subtask_reviews["MMMU-Pro::1"]["review_status"] == "revoked"
+    assert report_row.review_status == "pending"
 
 
 @pytest.mark.asyncio

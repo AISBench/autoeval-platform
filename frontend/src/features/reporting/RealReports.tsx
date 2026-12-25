@@ -22,6 +22,9 @@ function analysisLabel(value: string) {
 }
 
 function reviewUnavailable(row: Report) {
+  if ((row.summary.dataset_results?.length ?? 1) > 1) {
+    return "多子任务报告请在报告详情按子任务审核。";
+  }
   if (row.task_type === "performance") return "性能报告不参与有效历史评审。";
   if (row.review_status === "approved") return "";
   if (row.execution_origin === "simulation") return "模拟报告不参与有效历史评审。";
@@ -60,12 +63,14 @@ function CatalogRow({ row, busy, open, review }: {
   const reason = busy ? "正在更新审核状态。" : reviewUnavailable(row);
   const menuId = `report-actions-${row.id}`;
   const item = useRef<HTMLButtonElement>(null);
+  const multiSubtask = (summary.dataset_results?.length ?? 1) > 1;
   const actions: { decision: "approve" | "revoke"; label: string }[] = reason
     ? [
         {
           decision: row.review_status === "approved" ? "revoke" : "approve",
-          label:
-            row.review_status === "approved"
+          label: multiSubtask
+            ? "按子任务审核"
+            : row.review_status === "approved"
               ? "撤销有效历史"
               : row.review_status === "pending"
                 ? "确认有效历史"
@@ -100,10 +105,19 @@ function CatalogRow({ row, busy, open, review }: {
         {deferred ? <small>证据待校验</small> : row.evidence_status !== "verified" && <small>原始证据暂不可用，成绩不参与比较。</small>}
       </td>
       <td>
-        <span className={`badge ${row.review_status === "approved" ? "green" : row.review_status === "revoked" ? "orange" : "neutral"}`}>
-          {reviewLabels[row.review_status] || row.review_status}
-        </span>
-        {row.reviewed_at && <small>{new Date(row.reviewed_at).toLocaleString("zh-CN")}</small>}
+        {multiSubtask ? (
+          <>
+            <span className="badge neutral">按子任务审核</span>
+            <small>请在报告详情逐个录入历史</small>
+          </>
+        ) : (
+          <>
+            <span className={`badge ${row.review_status === "approved" ? "green" : row.review_status === "revoked" ? "orange" : "neutral"}`}>
+              {reviewLabels[row.review_status] || row.review_status}
+            </span>
+            {row.reviewed_at && <small>{new Date(row.reviewed_at).toLocaleString("zh-CN")}</small>}
+          </>
+        )}
       </td>
       <td>{row.created_by_name || "—"}</td>
       <td><time dateTime={row.created_at}>{new Date(row.created_at).toLocaleString("zh-CN")}</time></td>

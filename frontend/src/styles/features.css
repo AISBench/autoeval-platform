@@ -2390,6 +2390,10 @@ textarea { font: inherit; }
 .badcase-subtasks h3 { margin: 0; }
 .badcase-subtasks p { margin: 4px 0 0; }
 .badcase-subtask-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.badcase-subtask-card { display: flex; flex-direction: column; gap: 8px; }
+.badcase-subtask-card .badcase-subtask { flex: 1; width: 100%; }
+.badcase-subtask-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px; }
+.badcase-subtask-actions .inline { display: flex; flex-wrap: wrap; gap: 6px; }
 .badcase-subtask {
   display: grid;
   gap: 10px;
