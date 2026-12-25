@@ -288,6 +288,41 @@ async def test_multi_subtask_comparison_keeps_repeat_metadata_and_summaries(monk
 
 
 @pytest.mark.asyncio
+async def test_report_case_falls_back_to_case_records_for_legacy_report(monkeypatch):
+    current = report()
+    legacy_context = context("GPQA")
+    legacy_context.pop("dataset_key")
+    legacy_context.pop("samples")
+    legacy_context.pop("tool")
+    snapshot = NS(canonical_body=legacy_context)
+    session = AsyncMock()
+    session.get.return_value = NS(id=current.run_id)
+    session.scalar.return_value = snapshot
+    monkeypatch.setattr(badcases, "selected_report", AsyncMock(return_value=current))
+    monkeypatch.setattr(
+        badcases,
+        "verified_report_body",
+        AsyncMock(return_value=("verified", {"schema_version": "planned-report.v1"})),
+    )
+    monkeypatch.setattr(badcases, "_section_cases_async", AsyncMock(return_value=({}, False)))
+    monkeypatch.setattr(
+        badcases,
+        "_fallback_cases",
+        AsyncMock(return_value=({"s1": current_case(score=1.0)}, False)),
+    )
+    case = await badcases.report_case(
+        session,
+        None,
+        current.run_id,
+        "GPQA-Diamond",
+        "s1",
+        repeat_index=1,
+        report_id=current.id,
+    )
+    assert case is not None and case["score"] == 1.0
+
+
+@pytest.mark.asyncio
 async def test_review_endpoint_can_exclude_pending_history_report(monkeypatch):
     from autoeval.reporting import reports
 

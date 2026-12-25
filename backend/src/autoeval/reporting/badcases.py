@@ -860,10 +860,10 @@ async def report_case(session, settings, run_id, dataset_key, sample_id, attempt
             cases, _ = await _fallback_cases(
                 session, run_id, section_context, dataset_key
             )
-        for case in cases.values():
-            if case["sample_id"] != sample_id:
+        for case_sample_id, case in cases.items():
+            if case_sample_id != sample_id:
                 continue
-            if attempt_no is not None and case["attempt_no"] != attempt_no:
+            if attempt_no is not None and case.get("attempt_no") != attempt_no:
                 continue
             return case
     return None
