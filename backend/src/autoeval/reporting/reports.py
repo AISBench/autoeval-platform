@@ -152,7 +152,13 @@ async def catalog_evidence(settings, rows):
     async def check(index, row):
         async with capacity:
             results[index] = await anyio.to_thread.run_sync(
-                partial(verify_report_body_sync, settings, *row[:3], client=client)
+                partial(
+                    verify_report_body_sync,
+                    settings,
+                    *row[:3],
+                    client=client,
+                    verify_case_evidence=False,
+                )
             )
 
     with closing(client):
@@ -317,7 +323,10 @@ async def detail(report_id: uuid.UUID, request: Request):
             )
 
             status, body = await verified_report_body(
-                request.app.state.settings, *row, verify_performance_bytes=True
+                request.app.state.settings,
+                *row,
+                verify_performance_bytes=True,
+                verify_case_evidence=False,
             )
             data = report_data(
                 *row,
@@ -505,7 +514,7 @@ async def review(
                 ):
                     raise HTTPException(409, "Only complete real reports can be approved")
                 status, report_body = await verified_report_body(
-                    request.app.state.settings, row, run, snapshot
+                    request.app.state.settings, row, run, snapshot, use_cache=False
                 )
                 if status != "verified":
                     reason = {
