@@ -1,0 +1,14 @@
+{
+  "best_of_n": {
+    "n": 2,
+    "selector_version": "transformers-4.57.6-beam-search-lp1"
+  },
+  "generation": {
+    "num_beams": 2,
+    "num_return_sequences": 2,
+    "do_sample": false,
+    "length_penalty": 1,
+    "return_dict_in_generate": true,
+    "output_scores": true
+  }
+}

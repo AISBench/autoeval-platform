@@ -322,7 +322,7 @@ export function App() {
         )}
         {(page === "reports" || page.startsWith("report/")) && (
           <RealReports
-            reportId={page.startsWith("report/") ? page.slice(7) : undefined}
+            reportId={page.startsWith("report/") ? page.slice(7).split("?")[0] : undefined}
             open={(id) => go(`report/${id}`)}
           />
         )}

@@ -18,6 +18,7 @@ import { useDefaultConfig, useOptions } from "./hooks";
 import { useExplorationSubmission } from "./submitIntent";
 import { usePolling } from "../../shared/hooks/usePolling";
 import { cleanupStatus, datasetStatus, executionStatus, taskStatus, validityLabels } from "../../shared/status";
+import { TaskMetrics } from "../reporting/ProcessMetrics";
 import type { Report } from "../reporting/ReportView";
 import { CaseHistory } from "../reporting/CaseHistory";
 import { FollowUpConfirmation, type CaseTarget } from "./FollowUpConfirmation";
@@ -317,7 +318,8 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
               className={activeTab === name ? "active" : ""} onClick={() => setDetailTab(name)}>{name}</button>)}
           </div>
           {detail.execution_unresolved && <p className="notice" role="alert">执行状态待查证，资源占用和已有记录已保留，请勿重复提交。</p>}
-          {activeTab === "配置快照" ? <section data-testid="run-snapshot"><h3>本次配置快照</h3>{performanceTask ? <div className="task-overview-stats">{workload}</div> : <><dl className="detail-properties"><div><dt>执行参数</dt><dd>{detail.snapshot?.parameters ? Object.entries(detail.snapshot.parameters).map(([key, value]) => `${({output:"回答长度", concurrency:"并发数", temperature:"随机性", top_p:"候选范围", scope:"范围"} as Record<string,string>)[key] || key}：${String(value)}`).join("；") : "暂无信息"}</dd></div><div><dt>样本清单</dt><dd>{detail.snapshot?.manifest_id || "暂无信息"}</dd></div><div><dt>工具版本</dt><dd>{String(detail.snapshot?.tool?.revision || "暂无信息")}</dd></div><div><dt>在线 badcase 检测</dt><dd>{detail.snapshot?.online_badcase ? "开启（仅打标，不中断生成）" : "未启用"}</dd></div></dl><p className="muted">本次提交时冻结，后续配置修改不会影响历史任务。</p><dl className="detail-properties"><div><dt>模型</dt><dd>{detail.snapshot?.remote_model || "—"}</dd></div><div><dt>样本数</dt><dd>{detail.snapshot?.sample_count ?? "—"}</dd></div><div><dt>配置版本</dt><dd>{detail.snapshot?.config_version_id || "—"}</dd></div></dl></>}<ManagementDrawer title="查看完整快照与校验值"><pre className="snapshot">{JSON.stringify(detail.snapshot, null, 2)}</pre></ManagementDrawer></section> : activeTab === "测评产物" ? (
+          {activeTab === "配置快照" ? <section data-testid="run-snapshot"><h3>本次配置快照</h3>{performanceTask ? <div className="task-overview-stats">{workload}</div> : <><dl className="detail-properties"><div><dt>执行参数</dt><dd>{detail.snapshot?.parameters ? Object.entries(detail.snapshot.parameters).map(([key, value]) => `${({output:"回答长度", concurrency:"并发数", temperature:"随机性", top_p:"候选范围", scope:"范围"} as Record<string,string>)[key] || key}：${String(value)}`).join("；") : "暂无信息"}</dd></div><div><dt>样本清单</dt><dd>{detail.snapshot?.manifest_id || "暂无信息"}</dd></div><div><dt>工具版本</dt><dd>{String(detail.snapshot?.tool?.revision || "暂无信息")}</dd></div><div><dt>在线 badcase 检测</dt><dd>{detail.snapshot?.online_badcase ? "开启（仅打标，不中断生成）" : "未启用"}</dd></div></dl><p className="muted">本次提交时冻结，后续配置修改不会影响历史任务。</p><dl className="detail-properties"><div><dt>模型</dt><dd>{detail.snapshot?.remote_model || "—"}</dd></div><div><dt>样本数</dt><dd>{detail.snapshot?.sample_count ?? "—"}</dd></div><div><dt>配置版本</dt><dd>{detail.snapshot?.config_version_id || "—"}</dd></div></dl></>}{detail.snapshot?.process_tokenizer && <p className="muted">分词器 · {detail.snapshot.process_tokenizer.version} · 绑定修订 {detail.snapshot.process_tokenizer.revision} · SHA-256 {detail.snapshot.process_tokenizer.sha256.slice(0, 12)}…</p>}
+          <ManagementDrawer title="查看完整快照与校验值"><pre className="snapshot">{JSON.stringify(detail.snapshot, null, 2)}</pre></ManagementDrawer></section> : activeTab === "测评产物" ? (
             jobOutput
           ) : activeTab === "执行日志" ? (
             <>
@@ -370,7 +372,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
               {detail.datasets?.map(d => <p key={d.id}><b>{measurementLabel(d)}</b> · {datasetStatus(d.state).label} · {formatDuration(d.actual_duration_sec)}</p>)}
               {detail.report && <a className="link" href={`#report/${detail.report.id}`}>查看性能指标和原生 CSV</a>}
             </section> : <>
-            {!!detail.datasets?.length && <section className="run-section" aria-label="数据集执行结果">
+            {!!detail.datasets?.length && <TaskMetrics key={detail.id + reportId} report={verified} generated={!!reportId} jobs={detail.datasets} showCases={showCases} fallback={<section className="run-section" aria-label="数据集执行结果">
               <div className="spread"><h2>数据集执行结果</h2>
                 {detail.dataset_report && <ManagementDrawer title="数据集报告与证据">
                   <button onClick={() => void apiGet(`/evaluation-tasks/${detail.id}/report`).then(setReportEvidence).catch(() => setMessage("报告证据读取或完整性校验失败"))}>读取归档报告</button>
@@ -397,7 +399,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                   </tr>;
                 })}</tbody>
               </table></TableWrap>
-            </section>}
+            </section>} />}
             {detail.datasets?.some(d => d.summary?.recovery_report_id) && <p className="notice">本任务已从同次执行的原始产物恢复评分与归档；原失败历史保留，未重新调用模型。正式成绩见关联报告。</p>}
             <section id="case-detail" ref={caseSection} tabIndex={-1} className="run-section" data-testid="case-detail" aria-label="样本执行记录">
               <CaseHistory key={`${detail.id}:${terminal(detail.state)}`} initialRun={detail.id} taskView hasOutcome={Boolean(detail.outcome)} filterRequest={caseFilter} showPending={detail.follow_up_enabled && (detail.state === "failed" || detail.state === "cancelled")} datasets={detail.datasets ?? []}

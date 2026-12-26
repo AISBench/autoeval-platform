@@ -94,7 +94,9 @@ def deep_swe():
 
 
 def llm_partial(dataset="GPQA"):
-    body = json.loads((Path(__file__).parents[1] / "fixtures/unified_outputs/gpqa.json").read_bytes())
+    body = json.loads(
+        (Path(__file__).parents[1] / "fixtures/unified_outputs/gpqa.json").read_bytes()
+    )
     body["cases"] = body["cases"][:3]
     for index, case in enumerate(body["cases"]):
         case.update(
@@ -461,13 +463,20 @@ def test_follow_up_requires_all_frozen_attempts():
     task, original, native = inputs()
     task["attempts"] = 2
     recovered, _ = tr.restore_native_scores(original, task, native)
-    partial = tr.scored_summary(canonical_manifest(recovered), task, require_attempt_group=True)
+    scores = {}
+    partial = tr.scored_summary(
+        canonical_manifest(recovered), task, require_attempt_group=True, case_scores=scores
+    )
+    assert scores == {}
     assert partial["validity"] == "partial"
     assert partial["incomplete_attempt_groups"] == 1
     assert partial["accuracy"] is None
     recovered["cases"].append({**recovered["cases"][0], "attempt": 2, "score": 0})
     recovered["case_count"] = 2
-    complete = tr.scored_summary(canonical_manifest(recovered), task, require_attempt_group=True)
+    complete = tr.scored_summary(
+        canonical_manifest(recovered), task, require_attempt_group=True, case_scores=scores
+    )
+    assert scores == {"a": 0.5}
     assert complete["validity"] == "complete"
     assert complete["accuracy"] == 50
     assert complete["metric_conversion"] == "verified_harbor_trial_accuracy"
@@ -505,6 +514,7 @@ async def test_one_report_multiple_datasets_idempotent_and_integrity(monkeypatch
     session = SimpleNamespace(
         get=AsyncMock(return_value=run),
         scalar=AsyncMock(side_effect=[snap, None, a, g]),
+        scalars=AsyncMock(return_value=[]),
         add=added.append,
         flush=AsyncMock(),
     )
@@ -515,6 +525,7 @@ async def test_one_report_multiple_datasets_idempotent_and_integrity(monkeypatch
     assert run.state == "failed"
     session.scalar = AsyncMock(side_effect=[snap, report, a, g])
     assert await tr.publish_task_report(session, None, run.id) is report
+    session.scalars.assert_awaited_once()
     monkeypatch.setattr("autoeval.reporting.report_integrity.read_manifest", reader)
     stub_integrity_storage(monkeypatch)
     assert await report_evidence_status(None, report, run, snap) == "verified"
@@ -767,6 +778,71 @@ def test_mmmu_overview_uses_verified_cases_when_native_accuracy_absent(score):
     native["raw_accuracy"] = None
     task["samples"].append({"sample_id": "missing"})
     assert gpqa_report_summary(summary, body, task)["accuracy"] is None
+
+
+async def test_follow_up_mean_only_for_matching_native_collection(monkeypatch):
+    from autoeval.reporting import follow_up_reports as follow
+    from autoeval.reporting.unified_outputs import parse_output
+
+    body, task = llm_partial()
+    policy = {"n": 2, "selector_version": "native"}
+    task["compilation"]["config"]["params"]["best_of_n"] = policy
+    body["best_of_n"] = {
+        **policy,
+        "samples": {
+            str(i): {"candidates": {"a": i == 0, "b": False}, "selected": "a"} for i in range(3)
+        },
+    }
+    run_id = uuid.uuid4()
+    sha = tr.checksum(body)
+    objects = {f"unified-results/{run_id}/{sha}.json": body}
+    frozen = {"inputs": {"tasks": [task]}}
+    cases, _ = parse_output(canonical_manifest(body), {"GPQA": ["0", "1", "2"]}, "GPQA")
+    selected = {}
+    for case in cases:
+        case = {"schema_version": "unified-case.v1", **case}
+        key = case["sample_id"]
+        objects[key] = case
+        selected[("GPQA", key)] = [
+            SimpleNamespace(
+                id=uuid.uuid4(),
+                object_key=key,
+                sha256=tr.checksum(case),
+                attempt_no=1,
+                tool_metadata={"native_summary_sha256": sha},
+            )
+        ]
+    stub_integrity_storage(monkeypatch)
+    monkeypatch.setattr(follow, "read_manifest", lambda settings, row, **kw: objects[row.object_key])
+    monkeypatch.setattr(
+        follow,
+        "write_manifest",
+        lambda settings, key, raw: objects.__setitem__(key, json.loads(raw)),
+    )
+
+    async def check():
+        report = await follow.build_follow_up_report(None, run_id, frozen, selected, "completed")
+        section = report["datasets"][0]
+        assert section["summary"]["accuracy"] is None
+        assert section["summary"]["validity"] == "partial"
+        metrics = section["process_metrics"]["metrics"]
+        assert metrics["best_of_n_accuracy"]["value"] == pytest.approx(100 / 3)
+        combined = copy.deepcopy(objects[section["archive"]["object_key"]])
+
+        def verify_choices():
+            return report_integrity.verify_follow_up_cases(
+                lambda ref: objects[ref.object_key], section, task, combined, deep=False
+            )
+
+        assert verify_choices()
+        combined["best_of_n"]["samples"]["0"]["selected"] = "b"
+        assert not verify_choices()
+        return metrics["mean_score"]
+
+    original = await check()
+    assert original["value"] == 0.3333 and original["collection_sha256"] == sha
+    selected[("GPQA", "0")][0].tool_metadata["native_summary_sha256"] = "b" * 64
+    assert (await check())["value"] is None
 
 
 def test_aggregate_weighted_accuracy_across_datasets():
@@ -1158,6 +1234,14 @@ async def test_single_dataset_metric_scope_follow_up_keeps_exact_accuracy(monkey
         execution_round=1,
     )
     assert await report_evidence_status(settings, report, run, snap, verify_case_evidence=True) == "verified"
+    status, scored = await report_integrity.verified_report_body(
+        settings, report, run, snap, include_scores=True
+    )
+    assert status == "verified"
+    assert scored["datasets"][0]["_case_scores"] == {f"s{i}": float(i == 0) for i in range(7)}
+    cached = report_integrity.cached_verified_report_body(settings, report, run, snap)
+    assert "_case_scores" not in cached["datasets"][0]
+    assert tr.checksum(body) == report.sha256
 
 
 class _TrackingS3Client:

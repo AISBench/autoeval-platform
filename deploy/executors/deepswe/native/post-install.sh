@@ -18,4 +18,5 @@ PY
 chmod 755 /usr/local/bin/uv
 /usr/local/bin/uv tool install --offline --no-index --find-links "$UV_FIND_LINKS" --python "$(command -v python3)" mini-swe-agent==2.4.6 \
     --with 'litellm[proxy]==1.96.2' --with 'pydantic==2.12.5'
+"$UV_TOOL_DIR/mini-swe-agent/bin/python" mini_timing.py
 mini-swe-agent --help >/dev/null

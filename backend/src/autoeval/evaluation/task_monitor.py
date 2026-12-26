@@ -6,13 +6,16 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
 from sqlalchemy import ForeignKey, String, UniqueConstraint, func, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
+from autoeval.evaluation.monitor_counts import ReportQuality, supplement_stages, terminal_counts
 from autoeval.evaluation.repetitions import record_key, repetition_fields, section_key
 from autoeval.infrastructure.models import Base, EvaluationRun, Record
+from autoeval.infrastructure.responses import Envelope
 from autoeval.reporting.models import UnifiedArtifact
 
 KNOWN_TOOL_STATES = {
@@ -160,6 +163,64 @@ def observation_expired(source, stamp, now):
     # SSH status and Harbor file scans together can exceed ten seconds per cycle.
     max_age = 45 if source in {"harbor_result_files", "pier_result_files"} else 10
     return (now - stamp).total_seconds() > max_age
+
+
+def stage_counts(task, samples, aliases=None):
+    """Only explicit phase observations contribute. Job progress has a different meaning."""
+    aliases = aliases or {}
+    stages = task.get("stages")
+    if not isinstance(stages, dict):
+        return None
+    result = {}
+    allowed = {"waiting", "running", "succeeded", "failed", "cancelled", "timeout"}
+    terminal = allowed - {"waiting", "running"}
+    for name in ("inference", "judging"):
+        stage = stages.get(name)
+        if not isinstance(stage, dict):
+            continue
+        plan = stage.get("planned_ids")
+        expected = samples if name == "inference" else None
+        if isinstance(plan, list) and all(isinstance(v, str) for v in plan):
+            declared = {aliases.get(key,key) for key in plan}
+            if declared <= samples:
+                expected = declared
+        events = stage.get("events")
+        done = {}
+        for event in events if isinstance(events, list) else []:
+            if not isinstance(event, dict):
+                continue
+            key = event.get("sample_id")
+            if isinstance(key, str):
+                key = aliases.get(key, key)
+            status = event.get("status")
+            if (
+                isinstance(key, str)
+                and key in (expected if expected is not None else samples)
+                and isinstance(status, str)
+                and status in terminal
+            ):
+                done[key] = status
+        status = stage.get("status")
+        result[name] = {
+            "status": status if isinstance(status, str) and status in allowed else None,
+            "finish_count": len(done) if isinstance(events, list) else None,
+            "total_count": len(expected) if expected is not None else None,
+            "failed_count": sum(v in ("timeout", "failed") for v in done.values()),
+            "timeout_count": sum(v == "timeout" for v in done.values()),
+            "cancelled_count": sum(v == "cancelled" for v in done.values()),
+        }
+        try:
+            start = datetime.fromisoformat(stage.get("started_at"))
+            if start.utcoffset() is None or status not in allowed - {"waiting"}:
+                continue
+            result[name]["started_at"] = start.astimezone(UTC).isoformat()
+            if status in terminal:
+                end = datetime.fromisoformat(stage.get("finished_at"))
+                if end.utcoffset() is not None and end >= start:
+                    result[name]["finished_at"] = end.astimezone(UTC).isoformat()
+        except (TypeError, ValueError, OverflowError):
+            pass  # Optional clocks never invalidate the counters.
+    return result or None
 
 
 def normalize(task, identity, source, observed_at, *, snapshot_kind="live"):
@@ -315,7 +376,7 @@ def accept_observation(latest, observation):
     if latest["snapshot_kind"] == "final":
         return False
 
-    # A local lifecycle heartbeat and a remote Harbor scan use different clocks.
+    # A local lifecycle heartbeat and a remote tool scan use different clocks.
     # Under the binding lock, prefer sample evidence over a live placeholder.
     def placeholder(row):
         return (
@@ -327,14 +388,20 @@ def accept_observation(latest, observation):
     def counted_scan(row):
         done, total = row.get("finish_count"), row.get("total_count")
         return (
-            row["source"] in {"harbor_result_files", "pier_result_files"}
+            row["source"] in {"aisbench_native_predictions", "harbor_result_files", "pier_result_files"}
             and done is not None
             and total is not None
             and 0 <= done <= total
             and total > 0
         )
 
-    if placeholder(latest) and counted_scan(observation):
+    if placeholder(latest) and (
+        counted_scan(observation)
+        or (
+            observation["source"] == "aisbench_native_predictions"
+            and observation["snapshot_kind"] == "final"
+        )
+    ):
         return True
     if counted_scan(latest) and placeholder(observation):
         return False
@@ -351,11 +418,51 @@ async def save_observation(sessions, settings, binding_id, task, source, observe
         if binding is None:
             raise ValueError("Monitor binding missing")
         projection = normalize(task, binding.identity, source, observed_at, snapshot_kind=kind)
+        if source == "local_monitor":
+            # This legacy GPQA path has no per-case terminal IDs in its monitor.
+            # Only an explicit phase status or its own terminal file is authoritative.
+            phase = {"inferencing": "inference", "evaluating": "judging"}.get(task.get("status"))
+            if phase and kind == "live":
+                task = {**task, "stages": {phase: {"status": "running"}}}
+            if isinstance(task.get("stages"), dict):
+                projection["stages"] = stage_counts(task, set())
+                for stage in (projection["stages"] or {}).values():
+                    stage["total_count"] = None
+                    stage["finish_count"] = None
+        elif isinstance(task.get("stages"), dict) and binding.identity.get("dataset"):
+            from autoeval.infrastructure.models import RunSnapshot
+
+            frozen = await session.scalar(
+                select(RunSnapshot).where(RunSnapshot.run_id == binding.run_id)
+            )
+            jobs = frozen.canonical_body.get("inputs", {}).get("tasks", []) if frozen else []
+            planned = [
+                s
+                for job in jobs
+                if section_key(job) == section_key(binding.identity)
+                for s in job["samples"]
+            ]
+            if planned:
+                aliases = {s.get("tool_case_id", s["sample_id"]): s["sample_id"] for s in planned}
+                projection["stages"] = stage_counts(
+                    task, {s["sample_id"] for s in planned}, aliases
+                )
+        if projection.get("stages") and binding.latest:
+            for name, value in (binding.latest.get("stages") or {}).items():
+                projection["stages"].setdefault(name, {**value, "stale": True})
+        if projection.get("stages"):
+            for stage in projection["stages"].values():
+                if not stage.get("stale"):
+                    stage.update(source=source, observed_at=projection["observed_at"])
+        elif (binding.latest or {}).get("stages"):
+            projection["stages"] = {
+                k: {**v, "stale": True} for k, v in binding.latest["stages"].items()
+            }
         if not accept_observation(binding.latest, projection):
             return binding.latest
         # Persist changes/terminal evidence, not a full JSON row every poll.
         changed = not binding.latest or any(
-            projection[k] != binding.latest.get(k)
+            projection.get(k) != binding.latest.get(k)
             for k in [
                 "tool_status",
                 "finish_count",
@@ -370,7 +477,14 @@ async def save_observation(sessions, settings, binding_id, task, source, observe
                 "diagnostics",
             ]
         )
-        if changed:
+
+        def phase_values(value):
+            return {
+                k: {a: b for a, b in v.items() if a != "observed_at"}
+                for k, v in (value.get("stages") or {}).items()
+            }
+
+        if changed or phase_values(projection) != phase_values(binding.latest or {}):
             raw = canonical_manifest(
                 {
                     "projection": projection,
@@ -397,7 +511,29 @@ async def save_observation(sessions, settings, binding_id, task, source, observe
 router = APIRouter(prefix="/api/autoeval/v1/runs", tags=["run monitoring"])
 
 
-@router.get("/{run_id}/monitor")
+class StageObservation(BaseModel, extra="allow"):
+    started_at: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    finished_at: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    source: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    stale: bool | None = Field(default=None, exclude_if=lambda v: v is None)
+    status: str | None
+    finish_count: int | None
+    total_count: int | None
+    failed_count: int
+    timeout_count: int
+    cancelled_count: int | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+class MonitorDataset(BaseModel, extra="allow"):
+    stages: dict[str, StageObservation] | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+class RunMonitorView(MonitorDataset):
+    datasets: list[MonitorDataset]
+    quality: list[ReportQuality] | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+@router.get("/{run_id}/monitor", response_model=Envelope[RunMonitorView])
 async def latest(run_id: uuid.UUID, request: Request):
     async with request.app.state.sessions() as session:
         run = await session.get(EvaluationRun, run_id)
@@ -485,6 +621,49 @@ async def latest(run_id: uuid.UUID, request: Request):
                     "endpoint": f"/api/autoeval/v1/runs/{run_id}/monitor/log",
                     "sha256": logs[0]["sha256"],
                 }
+        if run.state in {"completed", "failed", "cancelled"} and run.trigger_scope in {
+            "local-operator:evaluation", "local-operator:orchestration"
+        }:
+            from autoeval.evaluation.models import EvaluationReport
+            from autoeval.infrastructure.models import RunSnapshot
+
+            report = await session.scalar(
+                select(EvaluationReport).where(
+                    EvaluationReport.run_id == run_id,
+                    EvaluationReport.is_current,
+                    EvaluationReport.execution_origin == "real",
+                )
+            )
+            frozen = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
+            quality, stages = await asyncio.to_thread(
+                terminal_counts, request.app.state.settings, report, run, frozen, artifact
+            )
+            if quality:
+                projection["quality"] = quality
+            if frozen and any(b.identity.get("child_id") for b in dataset_bindings):
+                from autoeval.evaluation.models import DatasetExecution
+                from autoeval.reporting.task_reports import checksum
+
+                if checksum(frozen.canonical_body) == frozen.sha256:
+                    jobs = await session.scalars(
+                        select(DatasetExecution).where(
+                            DatasetExecution.run_id == run_id,
+                            DatasetExecution.workspace_sha256.is_not(None),
+                        )
+                    )
+                    await asyncio.to_thread(
+                        supplement_stages,
+                        request.app.state.settings,
+                        list(jobs),
+                        [b for b in dataset_bindings if b.latest],
+                        projection,
+                    )
+            if stages:
+                # Merge only into the matching legacy job, never rewrite stored snapshots.
+                target = frozen.canonical_body["monitor_identity"]["task_name"]
+                for job in [projection, *projection["datasets"]]:
+                    if job.get("task_name") == target:
+                        job["stages"] = {**(job.get("stages") or {}), **stages}
         projection.setdefault("log", None)
         return {"data": projection, "request_id": request.state.request_id}
 

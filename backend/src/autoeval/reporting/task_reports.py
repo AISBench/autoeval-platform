@@ -25,7 +25,9 @@ from autoeval.evaluation.models import (
 from autoeval.evaluation.repetitions import record_key, repetition_fields, section_key
 from autoeval.evaluation.sample_progress import report_summary, with_terminal_progress
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
+from autoeval.reporting.automation_projection import project_for_report
 from autoeval.reporting.models import UnifiedCollection
+from autoeval.reporting.process_metrics import project
 from autoeval.reporting.result_identity import normalize_result_identities
 from autoeval.reporting.unified_outputs import parse_output
 
@@ -247,6 +249,7 @@ def scored_summary(
     allow_partial_native=True,
     allow_failed_as_zero=True,
     legacy_latest_attempt=False,
+    case_scores=None,
 ):
     cases, summary = parse_output(
         raw,
@@ -294,6 +297,16 @@ def scored_summary(
             # per sample gives every sample the same weight across shards.
             scores = [case["score"] for case in cases]
             metric_conversion = "verified_harbor_trial_accuracy"
+    if case_scores is not None:
+        # Project only the trials used by this report, never later execution history.
+        groups = {}
+        for item in cases if multi_trial else latest.values():
+            score = item["score"] if item["status"] == "success" else None
+            groups.setdefault(item["sample_id"], []).append(score)
+        size = required if multi_trial else 1
+        for sample_id, group in groups.items():
+            if len(group) == size and None not in group:
+                case_scores[sample_id] = sum(group) / size
     verified = summary["validity"] == "complete" and all(
         type(v) in (int, float) and v in (0, 1) for v in scores
     )
@@ -517,6 +530,75 @@ async def archive_revision(session, settings, run_id, dataset, raw, *, reason, s
     return row
 
 
+def process_chunks(rows):
+    """Keep optional diagnostic objects below read_manifest's 16 MiB limit."""
+    if not rows:
+        return
+    raw = canonical_manifest({"cases": rows})
+    if len(raw) <= 12 * 1024 * 1024:
+        yield raw
+    elif len(rows) > 1:
+        middle = len(rows) // 2
+        yield from process_chunks(rows[:middle])
+        yield from process_chunks(rows[middle:])
+    else:
+        # A pathological single trajectory must not block publication of a score.
+        row = rows[0]
+        compact = {**row}
+        for key in ("selected", "cumulative"):
+            compact[key] = {**row[key], "attempts": [], "detail_unavailable": True}
+        yield canonical_manifest({"cases": [compact]})
+
+
+async def archive_process_cases(settings, run_id, sections):
+    for section in sections:
+        rows = section.pop("process_cases", None)
+        if rows is None:
+            continue
+        refs = []
+        for raw in process_chunks(rows):
+            digest = hashlib.sha256(raw).hexdigest()
+            key = f"reports/{run_id}/process/{digest}.json"
+            await asyncio.to_thread(write_manifest, settings, key, raw)
+            await asyncio.to_thread(
+                read_manifest, settings, SimpleNamespace(object_key=key, sha256=digest)
+            )
+            refs.append({"object_key": key, "sha256": digest})
+        section["process_archives"] = refs
+
+
+def attach_selected_scores(cases, raw):
+    scores = {(c["case_id"], c["attempt"]): c.get("score") for c in raw["cases"]}
+    for item in cases:
+        attempts = item["selected"]["attempts"]
+        if attempts and item["failed"] is False:
+            item["score"] = scores.get((item["sample_id"], attempts[0]["attempt"]))
+
+
+async def attach_single_gpqa_process(session, settings, run_id, frozen, report):
+    """Freeze diagnostics beside the v1 GPQA score without changing the scoring contract."""
+    (task,) = frozen["inputs"]["tasks"]
+    row = await session.scalar(
+        select(UnifiedCollection).where(
+            UnifiedCollection.run_id == run_id,
+            UnifiedCollection.collection_key == task["task_id"],
+        )
+    )
+    if row is None:
+        return
+    raw = await asyncio.to_thread(read_manifest, settings, row)
+    if raw.get("subcommand") != "llm_accuracy" or not raw.get("cases"):
+        return
+    projection = await project_for_report(
+        session, settings, run_id, task, report["summary"], raw, frozen=frozen
+    )
+    if not projection:
+        return
+    attach_selected_scores(projection["process_cases"], raw)
+    await archive_process_cases(settings, run_id, [projection])
+    report["process_section"] = {"dataset_key": task["dataset"], **projection}
+
+
 async def publish_task_report(
     session, settings, run_id, *, revision_ids=(), expected_report_sha256=None
 ):
@@ -607,6 +689,17 @@ async def publish_task_report(
                 "sha256": row.sha256,
                 "kind": "recovery" if recovered else "original",
             }
+        projection = {}
+        if ref and (not old or recovered):
+            projection = await project_for_report(
+                session, settings, run_id, task, summary, body, frozen=frozen
+            )
+        elif ref and old:
+            # Idempotent publication must not re-read late events or changed tokenizer assets.
+            prior_section = prior_sections[section_key(task)]
+            projection = {
+                k: prior_section[k] for k in ("process_metrics", "process_archives") if k in prior_section
+            }
         datasets.append(
             {
                 "dataset_key": task["dataset"],
@@ -615,6 +708,7 @@ async def publish_task_report(
                 "validity": summary["validity"],
                 "context": dataset_context(frozen, task),
                 "archive": ref,
+                **projection,
                 "provenance": row.provenance if recovered else None,
             }
         )
@@ -668,6 +762,7 @@ async def publish_task_report(
         return await publish_follow_up_report(
             session, settings, run_id, 1, snapshot, body, allow_same_round=True
         )
+    await archive_process_cases(settings,run_id,datasets)
     digest = checksum(body)
     if old:
         if old.sha256 != digest:
@@ -707,6 +802,7 @@ async def publish_follow_up_report(
         "round": round_number,
     }
     await attach_measurement_times(session, run_id, body["datasets"], round_number)
+    await archive_process_cases(settings,run_id,body["datasets"])
     report_digest = checksum(body)
     reports = list(
         await session.scalars(select(EvaluationReport).where(EvaluationReport.run_id == run_id))
@@ -836,6 +932,7 @@ async def republish_native_summary(
         raise ValueError("No verified AISBench native summary is available")
     section = {
         **datasets[0],
+        **project(tasks[0], summary, raw),
         "summary": summary,
         "validity": summary["validity"],
         "archive": archive,
@@ -883,6 +980,7 @@ async def republish_native_summary(
             "source_result_sha256": archive["sha256"],
         },
     }
+    await archive_process_cases(settings,run_id,[section])
     if current.id != source.id:
         existing = await asyncio.to_thread(read_manifest, settings, current)
         if current.execution_round != 1 or existing != body:

@@ -20,6 +20,7 @@ from temporalio import activity
 from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
 from autoeval.catalog.standard_inputs import digest
+from autoeval.catalog.tokenizers import execution_tokenizer
 from autoeval.evaluation.execution_outcomes import (
     archive_receipt,
     archived_records,
@@ -64,6 +65,7 @@ from autoeval.planning.planning_transport import (
 )
 from autoeval.reporting.unified_outputs import InvalidUnifiedOutput, archive_output
 from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import frozen_version_id
 
 
 async def keep_heartbeat(callback, awaitable, *, interval_seconds=30):
@@ -176,6 +178,10 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                 )
                 if environment:
                     adapters[child.id].host_output_path = environment.host_output_path
+                    if environment.container_id and (child.summary or {}).get("archive_pending"):
+                        # A replacement Worker may have a different runtime digest.
+                        # Restore only the reader in the recorded container, never submit again.
+                        adapters[child.id].restore_archive_reader = True
                 continue
             if not item.get("assigned_resource_id") and adapter is None:
                 adapter = await transport(session, settings, inputs)
@@ -200,7 +206,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
         for child in initial_children:
             if child.launch_sha256 and isinstance(adapters[child.id], (PlanningRemoteContainer, PlanningDocker)):
                 await keep_heartbeat(heartbeat, asyncio.to_thread(save_launch, settings, run_id, child))
-        target = await session.get(TargetBinding, inputs["target_id"])
+        target = await session.get(TargetBinding, frozen_version_id(inputs))
         secret = FileSecretStore(settings.secret_store_path).model_key(target.credential_ref)
     # A replacement activity rechecks the same recorded job after operator repair.
     archive_attempts = {}
@@ -622,6 +628,9 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                         "compilation": compilation,
                         "tool": child.payload["tool"],
                         "credential": execution_secret,
+                        **await asyncio.to_thread(
+                            execution_tokenizer, settings, frozen, compilation["config"]["subcommand"]
+                        ),
                         **({"skip_aisbench_warmup": True}
                            if child.payload.get("repeat_count", 1) > 1
                            and compilation["config"]["subcommand"] == "llm_accuracy" else {}),
@@ -1002,6 +1011,10 @@ async def finish(sessions, settings, run_id, frozen, children, cancelled, *, rou
             and "parameters" in frozen
         )
         if single_gpqa:
+            from botocore.exceptions import BotoCoreError, ClientError
+
+            from autoeval.reporting.task_reports import attach_single_gpqa_process
+
             result.update(
                 snapshot_sha256=digest(frozen),
                 summary=datasets[0]["summary"] or {},
@@ -1011,6 +1024,10 @@ async def finish(sessions, settings, run_id, frozen, children, cancelled, *, rou
                 and (children[0].summary or {}).get("scoring_status") == "succeeded"
                 else "partial",
             )
+            try:
+                await attach_single_gpqa_process(session, settings, run_id, frozen, result)
+            except (BotoCoreError, ClientError, OSError, ValueError, KeyError, TypeError):
+                logging.getLogger(__name__).warning("GPQA process evidence unavailable for %s", run_id)
         performance = frozen.get("task_type") == "performance"
         if performance:
             child = children[0]

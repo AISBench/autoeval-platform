@@ -26,7 +26,9 @@ build)
   cd "$src"
   tag="autoeval/platform-backend:${rev:0:12}-$(uname -m)"
   docker build --label "org.opencontainers.image.revision=$rev" -t "$tag" -f deploy/intranet/backend.offline.Dockerfile .
-  docker run --rm "$tag" alembic heads
+  head=$(docker run --rm --network none "$tag" alembic heads)
+  [[ $head =~ ^[[:alnum:]_]+' (head)'$ ]] || die "Expected one readable migration head: $head"
+  echo "$head"
   docker image inspect -f '{{.Id}}' "$tag" > "$REL/image-id"
   docker save "$tag" | gzip -1 > "$REL/platform.tar.gz"
   echo "$rev" > "$REL/source-revision"
@@ -81,10 +83,22 @@ check|apply)
   test -n "$gateway_id" || die "Running gateway required to preserve its TLS and routing"
   docker cp -L "$gateway_id:/etc/nginx/conf.d/default.conf" "$assets/nginx.conf"
   python3 - "$override.next" "$image" "$assets/dist" "${apps[@]}" <<'PY'
-import json, re, sys
+import json, os, re, sys
 from pathlib import Path
 out, image, dist, *apps = sys.argv[1:]
 services = {s: {"image": image} for s in apps}
+wheel = os.environ.get("AE_EXECUTOR_TOKENIZERS_WHEEL")
+if wheel:
+    if not Path(wheel).is_absolute() or not Path(wheel).is_file():
+        raise SystemExit("AE_EXECUTOR_TOKENIZERS_WHEEL must point to an absolute host file")
+    target = "/app/tokenizers-offline.whl"
+    for role in ("api", "planning", "planning-execution", "monitored", "probe", "result", "reconciler"):
+        if role in services:
+            services[role]["environment"] = {"AE_EXECUTOR_TOKENIZERS_WHEEL": target}
+            services[role]["volumes"] = [{
+                "type": "bind", "source": wheel, "target": target, "read_only": True,
+                "bind": {"create_host_path": False},
+            }]
 # Copy the site's TLS and routing; migrate only the shipped trial Basic realm.
 conf = Path(dist).parent / "nginx.conf"
 source = conf.read_text()
@@ -105,6 +119,14 @@ PY
     /^[[:space:]]*auth_basic[[:space:]]+/ && !/^[[:space:]]*auth_basic[[:space:]]+off[[:space:]]*;/ { basic = 1 }
     END { if (basic) { print "Review custom Basic authentication in gateway config" > "/dev/stderr"; exit 1 } }'
   run=("${new[@]}" run --rm -T --no-deps api)
+  # Also validate a wheel inherited from an existing site override before stopping services.
+  "${run[@]}" python - <<'PY'
+import os
+if os.environ.get("AE_EXECUTOR_TOKENIZERS_WHEEL"):
+    from autoeval.planning.planning_transport import WHEEL, runtime_files
+    if not runtime_files().get(WHEEL):
+        raise SystemExit("Executor tokenizer wheel missing from runtime files")
+PY
   mode=$("${run[@]}" python -c 'from autoeval.infrastructure.config import get_settings; print(get_settings().auth_mode)')
   case "$mode" in
     oauth|aiclusterhub|password) echo "Platform login: $mode" ;;

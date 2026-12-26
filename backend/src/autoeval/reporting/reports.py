@@ -7,11 +7,12 @@ from contextlib import closing
 from datetime import UTC, datetime
 from functools import partial
 from time import perf_counter
+from types import SimpleNamespace
 from typing import Any, Literal
 
 import anyio
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import String, and_, case, cast, func, literal_column, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
@@ -22,6 +23,7 @@ from autoeval.catalog.benchmarks import compare_baseline
 from autoeval.catalog.dataset_identity import report_dataset
 from autoeval.catalog.datasets import read_manifest, storage
 from autoeval.catalog.models import BenchmarkBaseline
+from autoeval.catalog.tokenizers import FrozenTokenizer
 from autoeval.evaluation.models import EvaluationReport
 from autoeval.identity.guards import (
     Principal,
@@ -32,6 +34,7 @@ from autoeval.identity.guards import (
 from autoeval.infrastructure.audit import record_audit
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.infrastructure.responses import Envelope, TotalPageEnvelope
+from autoeval.reporting.process_supplements import ProcessMetrics, with_backfill
 from autoeval.reporting.report_integrity import verified_report_body, verify_report_body_sync
 from autoeval.reporting.report_view import ACCURACY_DATASETS, report_data, report_task_type
 
@@ -42,10 +45,22 @@ ADMIN_GUARD = Depends(require_admin)
 USER_GUARD = Depends(require_user)
 
 
+class DatasetReport(BaseModel, extra="allow"):
+    dataset_key: str
+    process_metrics: ProcessMetrics | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+class ReportVersion(BaseModel):
+    id: str
+    version: int
+
+
 class ReportView(BaseModel):
+    process_tokenizer: FrozenTokenizer | None = Field(default=None, exclude_if=lambda v: v is None)
     task_type: Literal["accuracy", "performance", "other"]
     dataset_concurrency: int | None = None
-    dataset_results: list[dict] | None = None
+    dataset_results: list[DatasetReport] | None = None
+    versions: list[ReportVersion] | None = Field(default=None, exclude_if=lambda v: v is None)
     id: str
     run_id: str
     execution_kind: str
@@ -208,23 +223,33 @@ async def catalog(
                 catalog_query = catalog_query.where(
                     task_type_expression(RunSnapshot.canonical_body) == task_type
                 )
-            options = (await session.execute(
-                catalog_query.with_only_columns(model_name, status).distinct()
-            )).all()
+            options = (
+                await session.execute(
+                    catalog_query.with_only_columns(model_name, status).distinct()
+                )
+            ).all()
             if model:
                 catalog_query = catalog_query.where(model_name == model)
             if analysis_status:
                 catalog_query = catalog_query.where(status == analysis_status)
             if query:
                 searchable = func.concat_ws(
-                    " ", cast(EvaluationReport.id, String), cast(EvaluationRun.id, String), model_name
+                    " ",
+                    cast(EvaluationReport.id, String),
+                    cast(EvaluationRun.id, String),
+                    model_name,
                 )
                 catalog_query = catalog_query.where(searchable.icontains(query, autoescape=True))
             total = await session.scalar(catalog_query.with_only_columns(func.count()))
-            selected = (await session.execute(
-                catalog_query.order_by(EvaluationReport.created_at.desc(), EvaluationReport.id.desc())
-                .offset(offset).limit(limit)
-            )).all()
+            selected = (
+                await session.execute(
+                    catalog_query.order_by(
+                        EvaluationReport.created_at.desc(), EvaluationReport.id.desc()
+                    )
+                    .offset(offset)
+                    .limit(limit)
+                )
+            ).all()
             baselines = (await session.scalars(select(BenchmarkBaseline))).all()
 
         if evidence_check == "deferred":
@@ -273,6 +298,10 @@ async def catalog(
 
 @router.get("/{report_id}", response_model=Envelope[ReportView])
 async def detail(report_id: uuid.UUID, request: Request):
+    return await _detail(report_id, request)
+
+
+async def _detail(report_id, request, *, cases=False):
 
     try:
         async with request.app.state.sessions() as session:
@@ -303,6 +332,16 @@ async def detail(report_id: uuid.UUID, request: Request):
             if row is None:
                 raise HTTPException(404, "Report not found")
 
+            if cases:
+                status, body = await verified_report_body(
+                    request.app.state.settings, *row, include_scores=True
+                )
+                if status != "verified" or not body:
+                    raise HTTPException(409, "Report evidence unavailable")
+                body = await asyncio.to_thread(
+                    with_backfill, request.app.state.settings, row[0], body
+                )
+                return body.get("datasets", [])
             baselines = (await session.scalars(select(BenchmarkBaseline))).all()
 
             job = await session.scalar(
@@ -327,7 +366,27 @@ async def detail(report_id: uuid.UUID, request: Request):
                 evidence_status=status,
             )
 
-            attach_datasets(data, body, baselines)
+            if status == "verified":
+                body = await asyncio.to_thread(
+                    with_backfill, request.app.state.settings, row[0], body
+                )
+            if body and any(d.get("process_metrics") for d in body.get("datasets", [])):
+                versions = await session.execute(
+                    select(EvaluationReport.id, EvaluationReport.version)
+                    .where(EvaluationReport.run_id == row[0].run_id)
+                    .order_by(EvaluationReport.version.desc())
+                )
+                data["versions"] = [{"id": str(key), "version": v} for key, v in versions]
+            if body and body.get("supplemental"):
+                data["dataset_results"] = [
+                    {
+                        **{k: v for k, v in d.items() if k != "process_archives"},
+                        "baseline_comparison": data["baseline_comparison"],
+                    }
+                    for d in body["datasets"]
+                ]
+            else:
+                attach_datasets(data, body, baselines)
 
     except SQLAlchemyError as exc:
         raise HTTPException(503, "Report database unavailable") from exc
@@ -363,9 +422,13 @@ async def performance_csv(report_id: uuid.UUID, path: str, request: Request):
                 yield chunk
 
     name = quote(PurePosixPath(path).name, safe="")
-    return StreamingResponse(chunks(), media_type="text/csv", headers={
-        "Content-Disposition": "attachment; filename*=UTF-8''" + name,
-    })
+    return StreamingResponse(
+        chunks(),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": "attachment; filename*=UTF-8''" + name,
+        },
+    )
 
 
 @router.post("/{report_id}/review", response_model=Envelope[dict])
@@ -524,7 +587,11 @@ def attach_datasets(data, body, baselines, *, summary_only=False):
 
     data["dataset_results"] = [
         {
-            **d,
+            **{
+                k: v
+                for k, v in d.items()
+                if k != "process_archives" and (k != "case_index" or "process_metrics" not in d)
+            },
             "evidence_status": "verified" if d["archive"] else "missing",
             "baseline_comparison": compare_baseline(d["summary"], d["context"], baselines),
             "nomination_dataset": report_dataset(d["context"]),
@@ -536,3 +603,152 @@ def attach_datasets(data, body, baselines, *, summary_only=False):
         }
         for d in body["datasets"]
     ]
+
+
+class RoundCoverage(BaseModel):
+    observed: int
+    expected: int
+    missing: dict[str, int]
+
+
+class ProcessCase(BaseModel, extra="allow"):
+    round_coverage: RoundCoverage | None = Field(default=None, exclude_if=lambda v: v is None)
+    score: float | None = None
+    sample_id: str
+    failed: bool | None
+    timeout: bool | None
+    truncated: bool | None
+    value: int | None
+    usage: dict
+    selection: dict | None = None
+
+
+class ProcessPage(BaseModel):
+    items: list[ProcessCase]
+    total: int
+
+
+@router.get("/{report_id}/process-metrics/cases", response_model=Envelope[ProcessPage])
+async def process_cases(
+    report_id: uuid.UUID,
+    request: Request,
+    dataset_key: str,
+    repeat_index: int = Query(1, ge=1, le=10),
+    scope: Literal["selected", "cumulative"] = "selected",
+    dimension: Literal[
+        "input",
+        "output",
+        "total",
+        "reasoning",
+        "think",
+        "content",
+        "other",
+        "think_estimated",
+        "content_estimated",
+        "other_estimated",
+    ] = "total",
+    lower: int | None = Query(None, ge=0),
+    upper: int | None = Query(None, ge=0),
+    order: Literal["asc", "desc"] = "desc",
+    outcome: Literal[
+        "all", "scored", "correct", "zero", "failed", "timeout", "truncated",
+        "selection_verified", "selection_correct", "selection_wrong",
+    ] = "all",
+    offset: int = Query(0, ge=0),
+    limit: int = Query(25, ge=1, le=100),
+):
+    sections = await _detail(report_id, request, cases=True)
+    section = next(
+        (
+            d
+            for d in sections
+            if d.get("dataset_key") == dataset_key and d.get("repeat_index", 1) == repeat_index
+        ),
+        None,
+    )
+    if section is None or "process_archives" not in section:
+        raise HTTPException(404, "Process metrics unavailable")
+    if lower is not None and upper is not None and lower >= upper:
+        raise HTTPException(422, "Invalid token range")
+    records = []
+    try:
+        for ref in section["process_archives"]:
+            chunk = await asyncio.to_thread(
+                read_manifest, request.app.state.settings, SimpleNamespace(**ref)
+            )
+            records.extend(chunk["cases"])
+        rows = case_page(
+            records, scope, dimension, order, lower, upper,
+            outcome=outcome, scores=section.get("_case_scores"),
+        )
+    except (BotoCoreError, ClientError, ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(503, "Process evidence unavailable") from exc
+    page = rows[offset : offset + limit]
+    return {
+        "data": {"items": page, "total": len(rows)},
+        "request_id": request.state.request_id,
+    }
+
+
+def case_page(records, scope, dimension, order, lower, upper, *, outcome="all", scores=None):
+    from autoeval.reporting.process_metrics import SPLITS, split_source
+
+    field = dimension.removesuffix("_estimated")
+    source = "estimated" if field != dimension else "native"
+    rows = []
+    for record in records:
+        if scores is not None:
+            record = dict(record, score=scores.get(record["sample_id"]))
+        score = record.get("score")
+        selection = record.get("selection")
+        verdict = selection.get("correct") if isinstance(selection, dict) else None
+        if outcome != "all" and not {
+            "scored": score is not None,
+            "correct": score == 1,
+            "zero": score == 0,
+            "failed": record.get("failed") is True,
+            "timeout": record.get("timeout") is True,
+            "truncated": record.get("truncated") is True,
+            "selection_verified": isinstance(verdict, bool),
+            "selection_correct": verdict is True,
+            "selection_wrong": verdict is False,
+        }[outcome]:
+            continue
+        usage = record[scope]
+        value = usage[field]
+        if field in SPLITS and split_source(usage, field) != source:
+            value = None
+        if lower is not None and (value is None or value < lower):
+            continue
+        if upper is not None and (value is None or value >= upper):
+            continue
+        rounds = [s for t in usage.get("attempts", []) for s in t.get("rounds", [])]
+        missing = Counter(
+            s.get("split_reason", "missing_channel")
+            for s in rounds
+            if any(
+                s.get(k) is None for k in ("content_estimated", "think_verified", "other_estimated")
+            )
+        )
+        rows.append(
+            {
+                **(
+                    {
+                        "round_coverage": {
+                            "observed": len(rounds) - sum(missing.values()),
+                            "expected": len(rounds),
+                            "missing": missing,
+                        }
+                    }
+                    if rounds
+                    else {}
+                ),
+                **{k: v for k, v in record.items() if k not in ("selected", "cumulative")},
+                "usage": usage,
+                "value": value,
+            }
+        )
+    sign = 1 if order == "asc" else -1
+    return sorted(
+        rows, key=lambda r: (r["value"] is None, sign * (r["value"] or 0), r["sample_id"])
+    )

@@ -18,6 +18,7 @@ from autoeval.infrastructure.db import create_database
 from autoeval.reporting.langfuse_integration import TraceImport, import_configured, intent
 from autoeval.reporting.models import CaseExecutionRecord
 from autoeval.reporting.recover_results import automation_task
+from autoeval.resources.target_versions import frozen_version_id
 
 FILES = {"result.json", "verifier/reward.json", "agent/trajectory.json"}
 
@@ -119,7 +120,7 @@ async def recover(args):
                 task = automation_task(snapshot.canonical_body, args.repeat_index)
                 repeat_index = task.get("repeat_index", 1)
                 target = await db.get(
-                    TargetBinding, uuid.UUID(snapshot.canonical_body["target_id"])
+                    TargetBinding, uuid.UUID(frozen_version_id(snapshot.canonical_body))
                 )
                 model_secret = FileSecretStore(settings.secret_store_path).model_key(
                     target.credential_ref

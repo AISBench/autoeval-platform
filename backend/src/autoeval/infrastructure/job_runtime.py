@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 
 ROOT = Path(os.environ.get("AE_JOB_ROOT", "/work/autoeval-jobs"))
@@ -158,8 +159,6 @@ def child(folder):
                         raise ValueError("Credential unavailable for result validation")
                     output = job_output_dir(folder)
                     captured = {}
-                    if outputs := job_outputs(folder, credential):
-                        captured["job_outputs"] = outputs
                     try:
                         result, size = read_unified_result(output, credential)
                         restore_accuracy_indices(result, spec.get("case_contract"))
@@ -179,15 +178,18 @@ def child(folder):
                             pass
                     contract = spec.get("case_contract")
                     if contract:
-                        from native_predictions import collect, selected
+                        from native_predictions import capture_predictions, collect, selected
 
                         try:
                             files = collect(output, contract)
                             selected(files, contract)
                             if files and all(credential not in file["content"] for file in files):
                                 captured.update(native_files=files, case_contract=contract)
+                                capture_predictions(captured, spec)
                         except (OSError, TypeError, ValueError, KeyError):
                             pass
+                    if outputs := job_outputs(folder, credential):
+                        captured["job_outputs"] = outputs
                     if captured:
                         atomic_json(result_path, captured)
             except (ImportError, OSError, ValueError, KeyError, TypeError):
@@ -202,12 +204,20 @@ def child(folder):
         try:
             from planning_runtime import controlled_failure_reason, execute
         except ImportError:
+            if spec.get("process_tokenizer"):
+                (private_dir(folder) / ".process-tokenizer.json").unlink(missing_ok=True)
             atomic_json(
                 folder / "exit.json", {"state": "failed", "reason": "runtime_import_failed"}
             )
             return
         try:
-            result = execute(folder, spec)
+            binding = nullcontext()
+            if "process_tokenizer" in spec:
+                from job_tokenizer import activate
+
+                binding = activate(private_dir(folder), spec)
+            with binding:
+                result = execute(folder, spec)
             atomic_json(folder / "result.json", result)
             config = spec.get("compilation", {}).get("config", {})
             perf = config.get("subcommand") in {"llm_perf", "agentx"} and config.get("params", {}).get("kind") in {"inference", "agentx"}
@@ -303,6 +313,9 @@ print(json.dumps(cases))
     except (OSError, KeyError, ValueError, subprocess.SubprocessError):
         return result
     if cases:
+        from native_predictions import restore_predictions
+
+        restore_predictions(cases, result.pop("prediction_counts", {}))
         result["unified_result"] = {
             "schema_version": 1,
             "tool": "ais_bench",
@@ -345,6 +358,7 @@ def main():
                 raise ValueError("Cancelled submission key cannot be reused")
             spec = json.load(sys.stdin)
             credential = None
+            tokenizer = None
             if spec.get("kind") == "framework_smoke":
                 if (
                     set(spec) != {"kind", "duration_seconds"}
@@ -356,6 +370,10 @@ def main():
                 from planning_runtime import validate_spec
 
                 validate_spec(spec)
+                if "process_tokenizer" in spec:
+                    from job_tokenizer import unpack
+
+                    tokenizer = unpack(spec)
                 credential = spec.pop("credential")
                 spec["credential"] = "runtime-only"
             digest = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
@@ -383,13 +401,22 @@ def main():
                     write_credential(secret_path, credential)
                 atomic_json(folder / "spec.json", spec)
                 with (folder / "output.log").open("ab") as log:
-                    proc = subprocess.Popen(
-                        [sys.executable, __file__, "child", key],
-                        stdin=subprocess.DEVNULL,
-                        stdout=log,
-                        stderr=log,
-                        start_new_session=True,
-                    )
+                    if tokenizer is not None:
+                        from job_tokenizer import FILE, stage
+
+                        stage(private_dir(folder), tokenizer)
+                    try:
+                        proc = subprocess.Popen(
+                            [sys.executable, __file__, "child", key],
+                            stdin=subprocess.DEVNULL,
+                            stdout=log,
+                            stderr=log,
+                            start_new_session=True,
+                        )
+                    except OSError:
+                        if tokenizer is not None:
+                            (private_dir(folder) / FILE).unlink(missing_ok=True)
+                        raise
                 atomic_json(
                     folder / "job.json",
                     {
@@ -451,7 +478,7 @@ def main():
                 observed_state = cleanup["observed_state"]
             retained = private_dir(folder) != folder
             if retained and private_dir(folder).exists():
-                for name in ("credential.json", "private-config.json"):
+                for name in ("credential.json", "private-config.json", ".process-tokenizer.json"):
                     (private_dir(folder) / name).unlink(missing_ok=True)
                 private_dir(folder).rmdir()
             for path in folder.iterdir():

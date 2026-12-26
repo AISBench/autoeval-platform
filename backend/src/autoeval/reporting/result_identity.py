@@ -92,6 +92,15 @@ def normalize_result_identities(result, dataset, config, samples):
     sample_ids = {s["sample_id"] for s in samples}
     if not isinstance(value.get("cases"), list):
         raise ValueError("Invalid result cases")  # noqa: TRY004 - result validation contract
+    selection = value.get("best_of_n")
+    if isinstance(selection, dict) and isinstance(selection.get("samples"), dict):
+        groups = selection["samples"]
+        mapped = {aliases.get(key, key): group for key, group in groups.items()}
+        # Missing groups reduce coverage. Unknown or colliding IDs invalidate the evidence.
+        if mapped and len(groups) == len(mapped) and mapped.keys() <= sample_ids:
+            selection["samples"] = mapped
+        else:
+            value.pop("best_of_n", None)
     recovered_score = False
     for index, case in enumerate(value["cases"]):
         if not isinstance(case, dict):
@@ -203,6 +212,10 @@ def recover_cancelled_harbor_cases(task, trials, dispatch=None):
         scored = []
         for attempt, case in enumerate(sorted(group, key=lambda value: value["trial_name"]), 1):
             native = case.pop("native")
+            artifact = case["harbor_artifact"]
+            for field in ("input_tokens", "output_tokens", "process"):
+                if field in artifact:
+                    case[field] = artifact[field]
             case["attempt"] = attempt
             if native.get("exception_info"):
                 case["status"] = "failed"
@@ -228,7 +241,11 @@ def recover_cancelled_harbor_cases(task, trials, dispatch=None):
     return {
         "schema_version": 1,
         "tool": "ais_bench",
-        "subcommand": "harbor_agent",
+        "subcommand": (
+            "pier_agent"
+            if task.get("compilation", {}).get("config", {}).get("subcommand") == "pier_agent"
+            else "harbor_agent"
+        ),
         "case_count": len(cases),
         "cases": cases,
         "score_source": (

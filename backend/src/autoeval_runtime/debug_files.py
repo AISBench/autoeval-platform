@@ -18,9 +18,51 @@ ROOT = "/var/lib/autoeval/artifacts"
 MARKER = ".autoeval-storage-id"
 OUTPUT_ROOTS = ("output", "outputs")
 LIMIT = 64 * 1024
+
+
+def scrub_generated_configs(output, credential):
+    """Mask literal API keys in generated AISBench configs and the adaptor's own log."""
+    if not credential or not output.is_dir() or output.is_symlink():
+        return 0
+    secret = credential.encode()
+    changed = 0
+    for directory, dirs, names, parent in os.fwalk(output, follow_symlinks=False):
+        parts = Path(directory).relative_to(output).parts
+        if parts:
+            if parts != (".adaptor",) and not (len(parts) == 2 and parts[1] == "configs"):
+                dirs[:] = ["configs"] if len(parts) == 1 and "configs" in dirs else []
+                continue
+            dirs.clear()
+        for name in names:
+            if not (name.endswith(".py") if parts else name == "adaptor.log"):
+                continue
+            meta = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1:
+                continue
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(name, flags, dir_fd=parent), "rb") as src:
+                if not os.path.samestat(meta, os.fstat(src.fileno())):
+                    continue
+                if not any(secret in line for line in src):
+                    continue
+                src.seek(0)
+                temp = ".masked-" + uuid.uuid4().hex
+                fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+                try:
+                    with os.fdopen(fd, "wb") as dst:
+                        for line in src:
+                            dst.write(line.replace(secret, b"[REDACTED]"))
+                    os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
+                    changed += 1
+                except OSError:
+                    os.unlink(temp, dir_fd=parent)
+                    raise
+    return changed
+
+
 PROTECTED = re.compile(
     r"credential|private[-_]?(?:config|key)|secret|password|\.(?:pem|key|p12|pfx|jks)$"
-    r"|^\.(?:env(?:\.|$)|git$|ssh$|aws$|docker$|kube$|npmrc$|netrc$|pypirc$|redaction\.json$)"
+    r"|^\.(?:env(?:\.|$)|git$|ssh$|aws$|docker$|kube$|npmrc$|netrc$|pypirc$|redaction\.json$|process-tokenizer\.json$)"
     r"|^id_(?:rsa|dsa|ecdsa|ed25519)$",
     re.IGNORECASE,
 )
@@ -64,6 +106,55 @@ ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-
 
 def clean_log(content):
     return ANSI.sub("", content)
+
+
+def redact_json(raw, name, secrets=()):
+    """Decode before masking. Never return malformed or partially redacted JSON."""
+    if len(raw) > 64 * 1024 * 1024:
+        raise ValueError("JSON size limit exceeded")
+
+    def clean(value):
+        if isinstance(value, dict):
+            result = {}
+            for k, v in value.items():
+                key = clean(k)
+                if key in result:
+                    raise ValueError("Ambiguous key")
+                result[key] = "[REDACTED]" if SENSITIVE_FIELD.search(k) else clean(v)
+            return result
+        if isinstance(value, list):
+            return [clean(v) for v in value]
+        if isinstance(value, str):
+            for secret in secrets:
+                if secret:
+                    value = value.replace(secret, "[REDACTED]")
+            preview = text_preview(clean_log(value), 0, len(value), len(value))
+            if preview["state"] != "text":
+                raise ValueError("Protected JSON string")
+            return preview["content"]
+        return value
+
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("Ambiguous key")
+        return result
+
+    def line(data):
+        value = json.loads(data, object_pairs_hook=unique)
+        safe = clean(value)
+        encoded = json.dumps(safe, ensure_ascii=False, allow_nan=False).encode()
+        if safe == value:
+            return data
+        json.loads(encoded)
+        return encoded
+
+    if name.lower().endswith(".jsonl"):
+        return b"".join(
+            line(part.rstrip(b"\r\n")) + part[len(part.rstrip(b"\r\n")) :] if part.strip() else part
+            for part in raw.splitlines(True)
+        )
+    return line(raw)
 
 
 def text_preview(content, start, end, size):
@@ -250,15 +341,21 @@ def browse(root, request):
 def historical_outputs(request):
     """Expose file inventory when the original redaction fingerprint is missing."""
     path = Path(request["output_mount"])
-    if path.name != request["job"] or path.parent.parent != Path("/data/autoeval/outputs") or path.resolve() != path:
+    if (
+        path.name != request["job"]
+        or path.parent.parent != Path("/data/autoeval/outputs")
+        or path.resolve() != path
+    ):
         return {"state": "wrong_storage"}
     if request["view"] != "outputs":
         return {"state": "partial"}
     entries = []
     offset = request.get("offset", 0)
     seen = 0
+
     def fail(error):
         raise error
+
     for _, dirs, files, parent in os.fwalk(path, follow_symlinks=False, onerror=fail):
         dirs.sort()
         for name in sorted(files):
@@ -268,8 +365,15 @@ def historical_outputs(request):
                 continue
             if len(entries) == 100:
                 return {"state": "directory", "entries": entries, "more": True, "partial": True}
-            entries.append({"name": f"历史输出文件 {seen}", "directory": False, "metadata_only": True,
-                            "size": meta.st_size, "mtime": meta.st_mtime})
+            entries.append(
+                {
+                    "name": f"历史输出文件 {seen}",
+                    "directory": False,
+                    "metadata_only": True,
+                    "size": meta.st_size,
+                    "mtime": meta.st_mtime,
+                }
+            )
     return {"state": "directory", "entries": entries, "more": False, "partial": True}
 
 
@@ -309,8 +413,11 @@ def browse_job(root, request):
                 return historical_outputs(request)
             return {"state": "pending" if "store" in request else "unverified"}
         output_mount = request.get("output_mount")
-        if output_mount and ("store" in request or Path(output_mount).name != key
-                             or Path(output_mount).parent.parent != Path("/data/autoeval/outputs")):
+        if output_mount and (
+            "store" in request
+            or Path(output_mount).name != key
+            or Path(output_mount).parent.parent != Path("/data/autoeval/outputs")
+        ):
             return {"state": "unverified"}
         if request.get("view") == "outputs":
             return output_files(job, request.get("offset", 0), fingerprint, output_mount)
@@ -354,8 +461,14 @@ def browse_job(root, request):
                         }
                     )
             if not parts and output_mount and not any(e["name"] == "output" for e in entries):
-                entries.append({"name": "output", "directory": True, "size": 0,
-                                "mtime": os.fstat(opened(output_mount, directory=True)).st_mtime})
+                entries.append(
+                    {
+                        "name": "output",
+                        "directory": True,
+                        "size": 0,
+                        "mtime": os.fstat(opened(output_mount, directory=True)).st_mtime,
+                    }
+                )
             entries.sort(key=lambda e: (not e["directory"], e["name"]))
             start = request.get("offset", 0)
             return {
@@ -366,6 +479,7 @@ def browse_job(root, request):
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             return {"state": "forbidden"}
         if request.get("view") == "download-part":
+
             def version(st):
                 return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
 
@@ -381,7 +495,10 @@ def browse_job(root, request):
                 return {"state": "changed"}
             visible = masked_slice(raw, start - begin, end - begin, fingerprint, continuation=True)
             return {
-                "state": "part", "size": info.st_size, "version": identity, "end": end,
+                "state": "part",
+                "size": info.st_size,
+                "version": identity,
+                "end": end,
                 "data": base64.b64encode(visible).decode("ascii"),
             }
         tail = parts[-1].lower().endswith(".log")

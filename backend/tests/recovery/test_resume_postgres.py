@@ -157,6 +157,7 @@ async def test_cancelled_scope_and_conflicting_confirmations(
         "assigned_resource_kind": "customer_ssh",
     }
     frozen = {
+        "remote_model": "fixture",
         "inputs": {
             "tasks": [task, other_task],
             "target_id": str(target_id),
@@ -185,6 +186,8 @@ async def test_cancelled_scope_and_conflicting_confirmations(
             for native_id in ids
         ]
         for case in cases:
+            if case["case_id"] == "0":
+                case.update(input_tokens=500, output_tokens=500 if original else 300)
             if original and case["case_id"] == "0":
                 case["score"] = 1
             if (aborted and case["case_id"] == "6") or later_retry_failed:
@@ -640,6 +643,16 @@ async def test_cancelled_scope_and_conflicting_confirmations(
             ) as client:
                 original_report = (await client.get(f"{base}/report")).json()["data"]
                 original_index = original_report["datasets"][0]["case_index"]
+                metrics_path = f"/api/autoeval/v1/reports/{current.id}"
+                detail = (await client.get(metrics_path)).json()["data"]
+                dataset = detail["dataset_results"][0]
+                assert "process_cases" not in dataset and "process_archives" not in dataset
+                assert dataset["process_metrics"]["metrics"]["accuracy"]["value"] == 10
+                cases_url = f"{metrics_path}/process-metrics/cases?dataset_key=GPQA&limit=2"
+                page = (await client.get(cases_url)).json()["data"]
+                assert page["total"] == 10 and len(page["items"]) == 2
+                assert (await client.get(cases_url + "&repeat_index=2")).status_code == 404
+                assert (await client.get(cases_url + "&lower=100&upper=10")).status_code == 422
                 target = {"dataset_key": "GPQA", "sample_id": "q0"}
                 for number, expected_accuracy in ((6, 0), (7, None)):
                     later_retry_failed = number == 7
@@ -770,6 +783,20 @@ async def test_cancelled_scope_and_conflicting_confirmations(
                 assert [submitted[k] for k in submission_calls[before:]] == [{"0": "q0"}]
                 new_report = (await client.get(f"{base}/report")).json()["data"]
                 assert new_report["round"] == 9
+                async with app.state.sessions() as session:
+                    latest_id = await session.scalar(
+                        select(EvaluationReport.id).where(
+                            EvaluationReport.run_id == run_id, EvaluationReport.is_current
+                        )
+                    )
+                latest_url = f"/api/autoeval/v1/reports/{latest_id}/process-metrics/cases"
+                by_scope = {}
+                for scope in ("selected", "cumulative"):
+                    params = {"scope": scope, "dataset_key": "GPQA"}
+                    rows = (await client.get(latest_url, params=params)).json()["data"]["items"]
+                    by_scope[scope] = next(r for r in rows if r["sample_id"] == "q0")["value"]
+                assert by_scope == {"selected": 800, "cumulative": 4200}
+                assert (await client.get(cases_url)).json()["data"] == page
                 assert new_report["datasets"][1] == report["datasets"][1]
                 assert new_report["datasets"][0]["case_index"][1:] == report["datasets"][0]["case_index"][1:]
     finally:

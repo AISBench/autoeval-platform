@@ -90,6 +90,7 @@ def report_data(
 
     return {
         "task_type": report_task_type(snapshot.canonical_body),
+        "process_tokenizer": snapshot.canonical_body.get("process_tokenizer"),
         "id": str(row.id),
         "run_id": str(row.run_id),
         "dataset_concurrency": (snapshot.canonical_body.get("inputs") or {}).get("dataset_concurrency", 1),

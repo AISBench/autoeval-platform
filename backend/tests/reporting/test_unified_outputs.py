@@ -220,6 +220,109 @@ async def test_archive_idempotency_conflict_and_original_bytes():
         await engine.dispose()
 
 
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL and S3")
+async def test_local_process_archives():
+    """Read both local CPU measurements through S3, including the frozen beam ranking."""
+    from types import SimpleNamespace
+
+    from autoeval.catalog.datasets import read_manifest
+    from autoeval.reporting.process_metrics import project, selected_policy
+    from autoeval.reporting.report_integrity import verify_follow_up_cases
+    from autoeval.reporting.task_reports import archive_process_cases
+
+    settings = Settings(environment="test")
+    engine, sessions = create_database(settings)
+    run_id = uuid.uuid4()
+    try:
+        async with sessions() as session, session.begin():
+            session.add(
+                EvaluationRun(
+                    id=run_id,
+                    trigger_scope="TEST-process",
+                    idempotency_key=str(run_id),
+                    request_hash="a" * 64,
+                    run_mode="exploration",
+                    created_by="TEST-process",
+                    state="completed",
+                )
+            )
+        for name, dataset, ids in (
+            ("llm", "arithmetic", ["0", "1"]),
+            ("agent", "readonly", ["read"]),
+        ):
+            fixture = FIXTURES / "process_metrics" / (name + ".json")
+            body = json.loads(fixture.read_bytes())["output"]
+            raw = json.dumps(body).encode()
+            summary = await archive_output(
+                sessions, settings, run_id, name, raw, {dataset: ids}, dataset
+            )
+            async with sessions() as session:
+                rows = list(
+                    await session.scalars(
+                        select(CaseExecutionRecord)
+                        .where(
+                            CaseExecutionRecord.run_id == run_id,
+                            CaseExecutionRecord.dataset_key == dataset,
+                        )
+                        .order_by(CaseExecutionRecord.sample_id)
+                    )
+                )
+            assert [row.sample_id for row in rows] == ids
+            evidence = [await asyncio.to_thread(read_manifest, settings, row) for row in rows]
+            combined = {
+                "cases": [{**item["raw"], "dataset": dataset} for item in evidence],
+                "subcommand": body["subcommand"],
+                **selected_policy(evidence),
+            }
+            index = [
+                {
+                    "sample_id": row.sample_id,
+                    "attempts": [
+                        {"id": str(row.id), "object_key": row.object_key, "sha256": row.sha256}
+                    ],
+                }
+                for row in rows
+            ]
+            policy = {"n": 2, "selector_version": "transformers-4.57.6-beam-search-lp1"}
+            task = {
+                "dataset": dataset,
+                "samples": index,
+                "compilation": {"config": {"params": {"best_of_n": policy}}},
+            }
+            section = {"case_index": index, **project(task, summary, combined)}
+            assert await asyncio.to_thread(
+                verify_follow_up_cases,
+                lambda ref: read_manifest(settings, ref),
+                section,
+                task,
+                combined,
+            )
+            await archive_process_cases(settings, run_id, [section])
+            (ref,) = section["process_archives"]
+            stored = await asyncio.to_thread(read_manifest, settings, SimpleNamespace(**ref))
+            cases = stored["cases"]
+            if name == "llm":
+                assert (
+                    cases[0]["selection"]["sequence_scores"]
+                    == body["best_of_n"]["samples"]["0"]["sequence_scores"]
+                )
+                assert [case["selection"]["correct"] for case in cases] == [True, False]
+                combined["best_of_n"]["samples"]["0"]["selected"] = "1"
+                assert not await asyncio.to_thread(
+                    verify_follow_up_cases,
+                    lambda ref: read_manifest(settings, ref),
+                    section,
+                    task,
+                    combined,
+                )
+            else:
+                assert cases[0]["selected"]["think"] == 93
+                assert cases[0]["selected"]["content"] == 5
+    finally:
+        await engine.dispose()
+
+
 def test_pier_unified_output_uses_pier_identity():
     body = {
         "schema_version": 1,

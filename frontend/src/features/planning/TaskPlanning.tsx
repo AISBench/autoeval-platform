@@ -862,6 +862,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     </section><aside className="card stack planning-summary" aria-label="任务摘要">
     <h2>任务摘要</h2>
     <dl className="planning-checklist">
+      {targets.rows.find(t => t.id === target)?.tokenizer_version && <div><dt>分词器</dt><dd>{targets.rows.find(t => t.id === target)?.tokenizer_version}（提交时锁定）</dd></div>}
       <div><dt>模型服务</dt><dd>{targets.rows.find(t => t.id === target)?.remote_model || "待选择"}</dd></div>
       <div><dt>测评范围</dt><dd>{enabled.length} 个数据集 · {invalidRepeat ? "—" : jobCount} 个作业 · {invalidRepeat ? "—" : sampleCount.toLocaleString("zh-CN")} 个样本</dd></div>
       <div><dt>候选主机</dt><dd>{selectedHostCount ? `已选 ${selectedHostCount} 台` : "待选择"}</dd></div>

@@ -430,6 +430,13 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, u
     dialog.get_by_label("模型服务", exact=True).select_option("target-1")
     dialog.get_by_label("允许调整的参数 JSON", exact=True).fill('{"params":{"max_num_workers":1}}')
     save = dialog.get_by_role("button", name="校验并保存输入快照")
+    dialog.get_by_label("核验原生 Best-of-N 选优").check()
+    save.click()
+    expect(dialog.get_by_role("alert")).to_contain_text("工具原生选择器版本")
+    assert page.evaluate("window.compiledInput === null")
+    dialog.get_by_label("候选数 N").fill("3")
+    dialog.get_by_label("选择器版本").fill("fixture-selector-v1")
+    dialog.locator(".input-advanced").screenshot(path=artifacts / "selection-policy.png")
     if unified:
         expect(dialog.get_by_role("button", name="规划执行资源")).to_have_count(0)
         expect(dialog.get_by_label("AISBench 源码目录")).to_have_value("/opt/aisbench")
@@ -472,6 +479,10 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, u
             "fixture-b",
         ]
     assert page.evaluate("window.compiledInput.adjustments.params.max_num_workers") == 1
+    assert page.evaluate("window.compiledInput.adjustments.params.best_of_n") == {
+        "n": 3,
+        "selector_version": "fixture-selector-v1",
+    }
     assert page.evaluate("window.forbiddenCalls.length") == 0
     assert "api_key" not in page.evaluate("JSON.stringify(window.compiledInput)")
     dialog.get_by_role("button", name="关闭补全启动参数与模型映射").click()

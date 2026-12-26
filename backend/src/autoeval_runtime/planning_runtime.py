@@ -19,7 +19,10 @@ PLANNER_REVISION = "0ee9abf49a57c5accc62df8900693cdcea88ea9a"
 ADAPTOR_REVISION = "955089ab32ef696c231d628f5ad0d9da28f430c4"
 DEEPSWE_ADAPTOR = "db6bf10c61d28d37da32b1b122ba2c216bc8c3b7"
 PIER_ADAPTOR = "e5fc4f8f8f08bc06c933b2d0b95c34db02f26e32"
-EXECUTION_ADAPTORS = (ADAPTOR_REVISION, DEEPSWE_ADAPTOR, PIER_ADAPTOR)
+PROCESS_ADAPTOR = "5d78e6b5eac8ce652b4477459858c08c8082a1d6"
+PROCESS_ADAPTORS = ("dab837b8d14c4c71944478563616dbdcb7f15a72", "3b9d0b0686a47e3e8292d4a97757525271b20876", PROCESS_ADAPTOR)
+LOCAL_CLI_ADAPTORS = (DEEPSWE_ADAPTOR, *PROCESS_ADAPTORS, PIER_ADAPTOR)
+EXECUTION_ADAPTORS = (ADAPTOR_REVISION, *LOCAL_CLI_ADAPTORS)
 PACKAGE_MODULES = {
     "autoeval-task-planner": "autoeval_planner",
     "autoeval-benchmark-adaptor": "autoeval_adaptor",
@@ -211,9 +214,16 @@ def tool_available(spec):
     params = config.get("params", {})
     tool = spec.get("tool", {})
     reasons, warnings = [], []
+    if (
+        spec["compilation"].get("adaptor_revision") in PROCESS_ADAPTORS
+        and installed_revision("autoeval-benchmark-adaptor") != spec["compilation"]["adaptor_revision"]
+    ):
+        return None, ["process_adaptor_mismatch"], warnings
     expected = tool.get("revision")
     if config.get("subcommand") == "pier_agent":
         # Pier 场景不依赖 AISBench 源码根：只核对镜像内 Pier 与控制端可用
+        if not params.get("python_executable"):
+            params = {**params, "python_executable": scenario_python("pier", "pier_agent")}
         if not pier_available(params):
             return None, ["pier_unavailable"], warnings
         revision = pier_actual_version(params)
@@ -271,7 +281,7 @@ def _check_scorer(spec, tool, reasons, warnings):
 def adaptor_options(command=None):
     """按实际调用的适配器版本或 CLI 能力选择参数，兼容不支持 ``--local`` 的旧镜像。"""
     revision = installed_revision("autoeval-benchmark-adaptor")
-    if revision in {DEEPSWE_ADAPTOR, PIER_ADAPTOR}:
+    if revision in LOCAL_CLI_ADAPTORS:
         return ["--local"]
     if revision == ADAPTOR_REVISION:
         return []
@@ -303,19 +313,76 @@ def adaptor_options(command=None):
     return []
 
 
+def configured_adaptor(path):
+    entry = adaptor_command()
+    return [*entry, "--config", str(path), *adaptor_options(entry)]
+
+
 class AutomationSamplingMismatch(ValueError):
     """Request parameters conflict with the registered acceptance image."""
 
 
-def prepare_automation_sampling(params):
-    """Preserve the guarded DeepSeek wire format through Verifiers' token conversion."""
+def openai_gateway_model(name):
+    # Keep the complete registered route on the wire. LiteLLM otherwise consumes
+    # the first segment of e.g. "volcengine/model" as a provider name.
+    return f"openai/{name}" if name and not name.startswith("openai/") else name
+
+
+def approved_harbor_origin(params):
+    """Allow runner-side IPv4 resolution only for the job's explicit HTTPS host."""
     from urllib.parse import urlsplit
 
+    hosts = params.get("extra_allowed_hosts")
+    try:
+        endpoint = urlsplit(params.get("api_base") or "")
+        host = endpoint.hostname
+        if (
+            endpoint.scheme == "https"
+            and host
+            and endpoint.username is None
+            and endpoint.port in (None, 443)
+            and not endpoint.query
+            and not endpoint.fragment
+            and isinstance(hosts, list)
+            and host in hosts
+        ):
+            return f"https://{host}"
+    except ValueError:
+        return None
+    return None
+
+
+def prepare_automation_sampling(params):
+    """Route the official scaffold explicitly and respect the image's HTTP budget guard."""
+    from urllib.parse import urlsplit
+
+    if params.get("agent_import_path") != "automationbench_adapter.agent:AutomationBenchOfficialAgent":
+        return
+    # This agent ignores the top-level api_base and otherwise defaults to the
+    # public endpoint. Never let a gateway credential follow that default.
+    base = (params.get("api_base") or "").rstrip("/")
+    options = params.get("agent_kwargs") or {}
+    guarded = bool(os.getenv("AE_ACCEPTANCE_MAX_REQUESTS"))
+    allowed = os.getenv("AE_ACCEPTANCE_API_BASE", "https://api.deepseek.com/v1").rstrip("/")
+    target = urlsplit(base)
     if (
-        params.get("agent_import_path") != "automationbench_adapter.agent:AutomationBenchOfficialAgent"
-        or not os.getenv("AE_ACCEPTANCE_MAX_REQUESTS")
-        or urlsplit(params.get("api_base") or "").hostname != "api.deepseek.com"
+        not base
+        or (options.get("base_url") or base).rstrip("/") != base
+        or (
+            guarded
+            and (
+                base != allowed
+                or target.scheme != "https"
+                or not target.hostname
+                or target.username is not None
+                or target.query
+                or target.fragment
+            )
+        )
     ):
+        raise AutomationSamplingMismatch("automationbench_sampling_mismatch")
+    params["agent_kwargs"] = {**options, "base_url": base}
+    if not guarded:
         return
     sampling = (params.get("agent_kwargs") or {}).get("sampling_args") or {}
     extra = sampling.get("extra_body") or {}
@@ -346,22 +413,11 @@ def check_tool_environment(config, *, local=False, python_executable=None):
         path = Path(directory) / "config.json"
         path.write_text(json.dumps(value), encoding="utf-8")
         path.chmod(0o600)
-        adaptor_entry = [
-            sys.executable,
-            "-c",
-            "from autoeval_adaptor.cli import main; raise SystemExit(main())",
-        ]
-        extra = adaptor_options(adaptor_entry)
+        command = configured_adaptor(path)
         if local and python_executable:
-            extra += ["--python", python_executable]
+            command += ["--python", python_executable]
         result = subprocess.run(
-            [
-                *adaptor_entry,
-                "--config",
-                str(path),
-                "--preflight-only",
-                *extra,
-            ],
+            [*command, "--preflight-only"],
             capture_output=True,
             check=False,
             timeout=10,
@@ -478,9 +534,11 @@ AGENT_SCENARIOS = {
 }
 
 
-def deployed_template(task):
-    """冻结模板是否由平台部署结果合成（决定适配器在本机执行并指定镜像内解释器）。"""
-    return bool((task.get("execution_template") or {}).get("deployed_runtime"))
+def uses_scenario_python(task):
+    """独立 Pier 镜像和平台部署的执行器都使用场景内的解释器。"""
+    return task["compilation"]["config"].get("subcommand") == "pier_agent" or bool(
+        (task.get("execution_template") or {}).get("deployed_runtime")
+    )
 
 
 def model_endpoint(params):
@@ -806,8 +864,8 @@ def blocking_detail(code, context):
         return {
             "code": code,
             "title": "AutomationBench 请求参数与镜像限制不符",
-            "detail": "模型、输出 Token 上限或推理参数与当前镜像的验收配置不一致。",
-            "action": "请核对标准配置和镜像允许的请求参数后重新预检。",
+            "detail": "服务地址、模型、输出 Token 上限或推理参数与当前镜像的验收配置不一致。",
+            "action": "核对模型服务地址与 Agent 的 base_url，选择支持该地址和请求参数的镜像后重新预检。",
         }
     if code == "harbor_agent_bundle_unavailable":
         return {
@@ -853,6 +911,13 @@ def blocking_detail(code, context):
             "title": "持久化挂载不可用",
             "detail": f"执行器 {resource_id} 缺少可写持久挂载。",
             "action": "为规划容器登记可写持久卷后重新预检。",
+        }
+    if code == "process_adaptor_mismatch":
+        return {
+            "code": code,
+            "title": "过程指标适配器版本不匹配",
+            "detail": "当前镜像未安装编译时指定的过程指标适配器版本。",
+            "action": "请选择包含该 Git 版本的执行镜像，或用默认适配器重新编译。",
         }
     if code == "adaptor_unavailable":
         return {
@@ -960,7 +1025,7 @@ def inspect_dataset(task, *, networks, validated, endpoint_probes=None):
         except (ImportError, KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             reasons.append("dataset_mount_content_mismatch")
     if not reasons and config.get("subcommand") in {"harbor_agent", "pier_agent"}:
-        deployed = deployed_template(task)
+        deployed = uses_scenario_python(task)
         subcommand = config["subcommand"]
         agent_python = (
             params.get("python_executable")
@@ -1216,6 +1281,7 @@ def validate_spec(spec):
             "credential",
             "case_contract",
             "harbor_dispatch_contract",
+            "process_tokenizer",
             "skip_aisbench_warmup",
             "http_endpoint",
         } or not {
@@ -1226,6 +1292,10 @@ def validate_spec(spec):
         }.issubset(spec):
             raise ValueError("Unknown adaptor fields")
         config = spec["compilation"].get("config", {})
+        if "process_tokenizer" in spec and config.get("subcommand") not in {
+            "llm_accuracy", "harbor_agent", "pier_agent"
+        }:
+            raise ValueError("Unexpected tokenizer for non-accuracy job")
         perf = config.get("subcommand") in {"agentx", "llm_perf"} and config.get("params", {}).get("kind") in {"agentx", "inference"}
         allowed_revisions = (performance_adapter.adapter_digest(),) if perf else EXECUTION_ADAPTORS
         if spec["compilation"]["adaptor_revision"] not in allowed_revisions:
@@ -1319,6 +1389,37 @@ def controlled_failure_reason(spec, exc):
     return "remote_probe_failed"
 
 
+def missing_prediction_diagnostic(output):
+    """Only expose a fixed reason, never model responses or credentials from native logs."""
+    fallback = (
+        "AISBench exited successfully but produced no unified cases "
+        "or native prediction files for the frozen selection."
+    )
+    try:
+        for index, path in enumerate(output.glob("*/logs/infer/*/*.out")):
+            if index >= 16:
+                break
+            if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(
+                output.resolve()
+            ):
+                continue
+            with path.open("rb") as stream:
+                stream.seek(max(0, os.fstat(stream.fileno()).st_size - 65536))
+                for line in stream.read(65536).splitlines():
+                    if (
+                        b"TINFER-RUNTIME-001" in line
+                        and b"all warmup requests failed" in line
+                        and b"Payment Required" in line
+                    ):
+                        return (
+                            "AISBench 模型预热失败（Payment Required），未生成预测。"
+                            "请检查模型服务的余额、额度及计费状态。"
+                        )
+    except (OSError, RuntimeError):
+        pass
+    return fallback
+
+
 def read_unified_result(output, credential):
     candidates = list(output.rglob("unified_result.json"))
     if len(candidates) != 1 or candidates[0].is_symlink() or not candidates[0].is_file():
@@ -1345,6 +1446,13 @@ def restore_accuracy_indices(result, contract):
             raise ValueError("Unified output exceeds frozen accuracy slice")
         case["native_case_id"] = index
         case["case_id"] = mapping[index]
+    selection = result.get("best_of_n")
+    if isinstance(selection, dict) and isinstance(selection.get("samples"), dict):
+        groups = selection["samples"]
+        if all(index in mapping for index in groups):
+            selection["samples"] = {mapping[index]: value for index, value in groups.items()}
+        else:
+            result.pop("best_of_n", None)
 
 
 def collect_terminal_harbor_trials(output, credential):
@@ -1388,9 +1496,9 @@ def job_outputs(folder, credential):
     import stat
 
     if __package__:
-        from .debug_files import AUTH, LIMIT, OUTPUT_ROOTS, permitted, text_preview
+        from .debug_files import AUTH, LIMIT, OUTPUT_ROOTS, permitted, redact_json, text_preview
     else:
-        from debug_files import AUTH, LIMIT, OUTPUT_ROOTS, permitted, text_preview
+        from debug_files import AUTH, LIMIT, OUTPUT_ROOTS, permitted, redact_json, text_preview
 
     entries = []
     budget = 1024 * 1024
@@ -1445,7 +1553,20 @@ def job_outputs(folder, credential):
                 decoder = codecs.getincrementaldecoder("utf8")()
                 text = decoder.decode(visible, final=limit == opened.st_size)
                 end = limit - len(decoder.getstate()[0])
-                preview = text_preview(text, 0, end, opened.st_size)
+                if name.lower().endswith((".json",".jsonl")):
+                    if limit!=opened.st_size:
+                        entry["state"]="separate"
+                        continue
+                    try:
+                        masked=redact_json(raw[:limit],name,(credential,))
+                    except (ValueError,RecursionError,OverflowError):
+                        entry.update(state="protected",preview_error="invalid_json")
+                        continue
+                    preview={"state":"text","content":masked.decode()}
+                    entry.update(original_sha256=hashlib.sha256(raw[:limit]).hexdigest(),
+                                 redacted_sha256=hashlib.sha256(masked).hexdigest(),redaction_rule="json-v1")
+                else:
+                    preview = text_preview(text, 0, end, opened.st_size)
                 if preview["state"] == "text":
                     cost = len(json.dumps(preview["content"]).encode())
                     if cost <= budget:
@@ -1463,6 +1584,10 @@ def job_outputs(folder, credential):
     return entries
 
 
+def observe_process(revision, config):
+    return config.get("subcommand") in ("llm_accuracy","harbor_agent","pier_agent")
+
+
 def attach_harbor_evidence(output, result, budget, credential=None, *, include_trajectories=True):
     """Keep scoring for every case before spending the remainder on trajectories."""
     root = output.resolve()
@@ -1471,6 +1596,7 @@ def attach_harbor_evidence(output, result, budget, credential=None, *, include_t
         if path.is_dir() and not path.is_symlink():
             directories.setdefault(path.name, []).append(path)
     trails = []
+    trials = []
 
     def content(path):
         if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(root):
@@ -1507,8 +1633,33 @@ def attach_harbor_evidence(output, result, budget, credential=None, *, include_t
             raise ValueError("Scoring evidence exceeds collection budget; preserve remote output")
         budget -= size
         case["harbor_artifact"] = artifact
+        if len(paths) == 1 and "result.json" in files:
+            trials.append((case, paths[0], files["result.json"]))
         if len(paths) == 1 and include_trajectories:
             trails.append((case, paths[0] / "agent/trajectory.json"))
+    # Reserve space for every score first, then counts, then optional trajectories.
+    if trials:
+        if __package__:
+            from .automation_events import configured_tokenizer, live_fields
+            from .mini_events import live_mini
+        else:
+            from automation_events import configured_tokenizer, live_fields
+            from mini_events import live_mini
+        for case, directory, text in trials:
+            fields = live_mini(directory, case, configured_tokenizer())
+            if not fields and result.get("subcommand") != "pier_agent":
+                fields = live_fields(directory, case, text)
+            if not fields:
+                continue
+            target = case if "case_id" in case else case["harbor_artifact"]
+            extra = len(json.dumps(fields).encode()) + 32
+            if extra <= budget:
+                target.update(fields)
+                budget -= extra
+            elif "case_id" in case:
+                for key in ("input_tokens", "output_tokens"):
+                    if key in fields and case.get(key) == 0 and fields[key] != 0:
+                        case[key] = None
     for case, path in trails:
         value = content(path)
         if value is None:
@@ -1525,6 +1676,23 @@ def attach_harbor_evidence(output, result, budget, credential=None, *, include_t
                 "relative_path": str(path.relative_to(output)),
                 "sha256": hashlib.sha256(value.encode()).hexdigest(),
             }
+
+
+PIER_ROOTLESS_HOOK = """\
+import os
+import shlex
+import sys
+
+if os.path.basename(sys.argv[0]) == "pier" and sys.argv[1:2] == ["run"]:
+    from pier.environments.docker.docker import DockerEnvironment
+
+    async def _restore_owner(self, path, recursive=False):
+        # In the private daemon only uid/gid 0 maps to the controller account.
+        flags = "-hR" if recursive else "-h"
+        await self.exec(f"chown {flags} 0:0 -- {shlex.quote(path)}", user="root")
+
+    DockerEnvironment._chown_to_host_user = _restore_owner
+"""
 
 
 def scope_harbor_compose(folder, environment):
@@ -1793,6 +1961,7 @@ def execute(folder, spec):
     if str(folder.parent) in {"/var/lib/autoeval/artifacts", os.getenv("AE_RETAINED_JOB_ROOT")}:
         private = Path("/tmp") / ("autoeval-private-" + folder.name)
     agent_config_path = None
+    output = None
     secret_path = private / "credential.json"
     key = json.loads(secret_path.read_text())["value"]
     try:
@@ -1916,10 +2085,8 @@ def execute(folder, spec):
         output.mkdir(exist_ok=True)
         config["params"]["work_dir"] = str(output)
         config_path = private / "private-config.json"
-        command = adaptor_command()
-        command += adaptor_options(command)
-        command += ["--config", str(config_path)]
-        if deployed_template(spec):
+        command = configured_adaptor(config_path)
+        if uses_scenario_python(spec):
             # 部署合成模板的镜像解释器未必带场景工具，按场景声明指定
             subcommand = config.get("subcommand")
             scenario = AGENT_SCENARIOS.get(subcommand)
@@ -1951,12 +2118,19 @@ def execute(folder, spec):
         )
         environment = dict(os.environ)
         if config.get("subcommand") == "pier_agent":
+            # Pier has its own virtualenv without MMEngine. Do not import it here.
+            (compatibility / "sitecustomize.py").write_text(
+                PIER_ROOTLESS_HOOK if environment.get("AE_PIER_ROOTLESS") == "1" else "",
+                encoding="utf-8",
+            )
             # Pier 在进程内用 tempfile 生成额外的 compose 资源覆盖文件（含 Node CPU clamp 挂载）。
             # 容器内 /tmp 对宿主机 Docker daemon 不可见，改到宿主与容器同路径挂载的输出目录。
             pier_tmp = output / ".autoeval-tmp"
             pier_tmp.mkdir(exist_ok=True)
             environment["TMPDIR"] = str(pier_tmp)
         contract = spec.get("case_contract")
+        observe = observe_process(spec["compilation"].get("adaptor_revision"), config)
+        harbor_contract = None
         tool_root = config["params"].get("ais_bench_root")
         if config.get("subcommand") == "llm_accuracy" and contract:
             with (compatibility / "sitecustomize.py").open("a", encoding="utf-8") as stream:
@@ -1967,8 +2141,18 @@ def execute(folder, spec):
                     "import GenInferencer\n"
                     f"    install(GenInferencer, {str(folder / 'sample-dispatch')!r}, {contract!r})\n"
                 )
+                if observe:
+                    stream.write(
+                        "    from process_observer import install_predictions\n"
+                        "    install_predictions()\n"
+                        f"if is_task_process({tool_root!r}, 'llm_judging'):\n"
+                        "    from ais_bench.benchmark.openicl.icl_evaluator.icl_base_evaluator "
+                        "import BaseEvaluator\n"
+                        "    from process_observer import observe_evaluator\n"
+                        f"    observe_evaluator(BaseEvaluator, {str(folder)!r}, {len(contract['case_ids'])})\n"
+                    )
+        params = config["params"]
         if config.get("subcommand") == "harbor_agent":
-            params = config["params"]
             prepare_automation_sampling(params)
             if (
                 params.get("agent_name") == "mini-swe-agent"
@@ -1978,10 +2162,7 @@ def execute(folder, spec):
             ):
                 # Harbor also consumes the model name before constructing the installed agent.
                 if params.get("model_names"):
-                    params["model_names"] = [
-                        f"openai/{name}" if name and "/" not in name else name
-                        for name in params["model_names"]
-                    ]
+                    params["model_names"] = list(map(openai_gateway_model, params["model_names"]))
                 environment["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
                 params["agent_env"] = {
                     **(params.get("agent_env") or {}),
@@ -1989,7 +2170,7 @@ def execute(folder, spec):
                 }
             kwargs = params.get("agent_kwargs") or {}
             if (
-                spec["compilation"]["adaptor_revision"] == DEEPSWE_ADAPTOR
+                spec["compilation"]["adaptor_revision"] in LOCAL_CLI_ADAPTORS
                 and params.get("agent_name") == "mini-swe-agent"
                 and not params.get("agent_import_path")
                 and params.get("dataset_abbr") == "harbor_deepswe-v1.1"
@@ -2011,14 +2192,42 @@ def execute(folder, spec):
             if harbor_contract:
                 with (compatibility / "sitecustomize.py").open("a", encoding="utf-8") as stream:
                     stream.write(
-                        "from sample_dispatch import install_harbor, is_task_process\n"
-                        f"if is_task_process({tool_root!r}, 'harbor_agent'):\n"
+                        "from sample_dispatch import install_harbor, is_task_process, is_inline_harbor\n"
+                        f"_agent_worker = is_task_process({tool_root!r}, 'harbor_agent')\n"
+                        "if _agent_worker:\n"
                         "    from harbor.trial.trial import Trial\n"
                         f"    install_harbor(Trial, {str(folder / 'sample-dispatch')!r}, "
                         f"{harbor_contract['aliases']!r})\n"
                     )
+                    if observe:
+                        stream.write(
+                            f"if _agent_worker or is_inline_harbor({tool_root!r}):\n"
+                            "    from harbor.trial.trial import Trial\n"
+                            "    from process_observer import observe_harbor\n"
+                            f"    observe_harbor(Trial, {str(folder)!r}, {harbor_contract['aliases']!r})\n"
+                        )
+                    if observe and params.get("agent_name")=="mini-swe-agent":
+                        stream.write(
+                            "    try:\n"
+                            "        import litellm\n"
+                            "        from process_observer import observe_completions\n"
+                            f"        observe_completions(litellm, {str(folder)!r})\n"
+                            "    except Exception:\n"
+                            "        pass\n"
+                        )
             scope_harbor_compose(folder, environment)
         if config.get("subcommand") == "pier_agent":
+            harbor_contract = spec.get("harbor_dispatch_contract")
+            if observe and harbor_contract:
+                with (compatibility / "sitecustomize.py").open("a", encoding="utf-8") as stream:
+                    stream.write(
+                        "\nimport os, sys\n"
+                        "if os.path.basename(sys.argv[0]) == 'pier' and sys.argv[1:2] == ['run']:\n"
+                        "    from pier.trial.trial import Trial\n"
+                        "    from process_observer import observe_harbor\n"
+                        f"    observe_harbor(Trial, {str(folder)!r}, "
+                        f"{harbor_contract['aliases']!r}, pier=True)\n"
+                    )
             # Pier 同样用 docker compose 起 trial/verifier，限定项目名后再做 Docker I/O
             scope_harbor_compose(folder, environment)
         from urllib.parse import urlsplit
@@ -2040,6 +2249,11 @@ def execute(folder, spec):
             bypass = ",".join(filter(None, [environment.get("NO_PROXY", ""), hostname]))
             environment["NO_PROXY"] = environment["no_proxy"] = bypass
             if config.get("subcommand") == "harbor_agent":
+                # The isolated trial may have no resolver. Harbor checks the
+                # phase allowlist again before sharing this mapping with it.
+                origin = approved_harbor_origin(config["params"])
+                if origin:
+                    environment["AE_DEEPSWE_MODEL_ORIGIN"] = origin
                 agent_env = config["params"].setdefault("agent_env", {})
                 agent_env["NO_PROXY"] = agent_env["no_proxy"] = bypass
         with config_path.open("w", encoding="utf-8") as stream:
@@ -2069,8 +2283,12 @@ def execute(folder, spec):
         (folder / "progress.json").write_text(json.dumps(progress))
         import time
 
-        from native_predictions import collect, selected
+        from native_predictions import collect, prediction_stages, selected
 
+        if observe:
+            import process_observer
+
+        final_stages = {}
         start = datetime.now(UTC).timestamp()
         with (folder / "tool.log").open("wb") as log:
             retained = private != folder
@@ -2096,6 +2314,7 @@ def execute(folder, spec):
                             finish_count=len(found),
                             total_count=len(contract["case_ids"]),
                             source="aisbench_native_predictions",
+                            stages=prediction_stages(output, contract, found),
                             process_id=proc.pid,
                             start_time=start,
                             snapshot_kind="final" if final else "live",
@@ -2114,6 +2333,27 @@ def execute(folder, spec):
                             value["tool_exit_code"] = proc.returncode
                     except (OSError, ValueError, UnicodeError):
                         value["collection_error"] = "native_prediction_observation_failed"
+                if observe:
+                    try:
+                        if contract and "stages" in value:
+                            process_observer.llm_stages(folder, value["stages"], found)
+                        elif harbor_contract:
+                            value.update(
+                                stages=process_observer.harbor_stages(
+                                    folder, harbor_contract["case_ids"], params.get("n_attempts", 1)
+                                ),
+                                snapshot_kind="final" if final else "live",
+                            )
+                        if final:
+                            value["tool_exit_code"] = proc.returncode
+                            final_stages.update(value.get("stages", {}))
+                            for phase in final_stages.values():
+                                # An interrupted worker has no authoritative phase terminal event.
+                                if phase.get("status") in ("waiting", "running"):
+                                    phase.pop("status")
+                    except (LookupError, TypeError, OSError, ValueError, RuntimeError, AttributeError):
+                        # Optional telemetry must not interrupt a running tool.
+                        value["collection_error"] = "phase_observation_failed"
                 temporary = folder / "progress.tmp"
                 temporary.write_text(json.dumps(value))
                 temporary.replace(folder / "progress.json")
@@ -2133,16 +2373,30 @@ def execute(folder, spec):
             diagnostic = diagnostic.replace(key, "[REDACTED]")
         result, size = read_unified_result(output, key)
         restore_accuracy_indices(result, contract)
+        if observe and contract and final_stages:
+            try:
+                process_observer.singleton_timing(folder, result, final_stages)
+            except (KeyError, TypeError, OSError, ValueError, AttributeError):
+                pass
         if config.get("subcommand") in {"harbor_agent", "pier_agent"}:
             attach_harbor_evidence(output, result, max(0, 12 * 1024 * 1024 - size), key)
+            if observe:
+                try:
+                    process_observer.attach_timings(folder,result)
+                except (OSError, ValueError, TypeError,AttributeError):
+                    pass
         native_files = collect(output, contract) if contract else []
+        if contract and native_files:
+            from native_predictions import capture_predictions
+
+            capture_predictions(
+                {"unified_result": result, "native_files": native_files, "case_contract": contract},
+                spec,
+            )
         if completed.returncode:
             result_diagnostic = diagnostic
         elif contract and contract["case_ids"] and not result.get("cases") and not native_files:
-            result_diagnostic = (
-                "AISBench exited successfully but produced no unified cases "
-                "or native prediction files for the frozen selection."
-            )
+            result_diagnostic = missing_prediction_diagnostic(output)
         else:
             result_diagnostic = None
         return {
@@ -2166,6 +2420,15 @@ def execute(folder, spec):
             agent_config_path.unlink(missing_ok=True)
         secret_path.unlink(missing_ok=True)
         (private / "private-config.json").unlink(missing_ok=True)
+        if output is not None and key:
+            if __package__:
+                from .debug_files import scrub_generated_configs
+            else:
+                from debug_files import scrub_generated_configs
+            try:
+                scrub_generated_configs(output, key)
+            except OSError:
+                print("Generated configuration cleanup incomplete", flush=True)
 
 
 if __name__ == "__main__":

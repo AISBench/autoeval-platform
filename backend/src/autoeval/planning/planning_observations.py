@@ -11,17 +11,17 @@ from autoeval.catalog.standard_inputs import digest
 from autoeval.evaluation.output_downloads import collect_file, save_file
 from autoeval.evaluation.task_monitor import MonitorBinding, save_observation
 from autoeval.reporting.models import UnifiedArtifact
-from autoeval_runtime.debug_files import LIMIT, OUTPUT_ROOTS, binary_preview, permitted
+from autoeval_runtime.debug_files import LIMIT, OUTPUT_ROOTS, binary_preview, permitted, redact_json
 from autoeval_runtime.native_predictions import selected
 
 
 def case_contract(task):
     aliases = {"GPQA": "GPQA_diamond", "MMMU-Pro": "mmmu_pro"}
-    if task["dataset"] not in aliases:
+    if task["dataset"] not in aliases and task.get("compilation",{}).get("config",{}).get("subcommand")!="llm_accuracy":
         return None
     params = task["compilation"]["config"]["params"]
     abbr = params["abbr"]
-    dataset = params.get("dataset_abbr") or aliases[task["dataset"]]
+    dataset = params.get("dataset_abbr") or aliases.get(task["dataset"],task["dataset"])
     if any(
         not isinstance(x, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", x)
         for x in (abbr, dataset)
@@ -45,9 +45,9 @@ def case_contract(task):
 
 
 def harbor_dispatch_contract(task):
-    if task["dataset"] not in {"DeepSWE", "AutomationBench"}:
+    if task["dataset"] not in {"DeepSWE", "AutomationBench"} and task.get("compilation",{}).get("config",{}).get("subcommand") not in ("harbor_agent","pier_agent"):
         return None
-    namespace = {"DeepSWE": "datacurve/", "AutomationBench": "automationbench/"}[task["dataset"]]
+    namespace = {"DeepSWE": "datacurve/", "AutomationBench": "automationbench/"}.get(task["dataset"],"")
     cases = {sample["tool_case_id"]: sample["sample_id"] for sample in task["samples"]}
     names = {**{tool_id: tool_id for tool_id in cases}}
     for tool_id in cases:
@@ -101,7 +101,12 @@ async def publish(sessions, settings, run_id, child, progress):
         if progress.get("total_count") is None:
             progress = {**progress, "total_count": len(child.payload["samples"])}
         label = "Pier" if source == "pier_result_files" else "Harbor"
-        description = f"{label} 已写出终态 trial；评分结果独立归档"
+        if progress.get("finish_count"):
+            description = f"{label} 已写出 {progress['finish_count']} 个样本的终态记录，评分结果独立归档"
+        elif final:
+            description = f"{label} 已退出，未读取到样本终态记录"
+        else:
+            description = f"{label} 运行中，等待首个样本的终态记录"
     else:
         description = "已完成原生预测记录；评分结果独立归档"
     task = {
@@ -117,6 +122,7 @@ async def publish(sessions, settings, run_id, child, progress):
         else (binding.latest or {}).get("total_count"),
         "progress_description": description,
         "online_badcase": progress.get("online_badcase"),
+        **({"stages":progress["stages"]} if isinstance(progress.get("stages"),dict) else {}),
         "cases": progress.get("cases"),
         "score_count": progress.get("score_count"),
         "score_sum": progress.get("score_sum"),
@@ -179,7 +185,16 @@ async def archive_output_previews(settings, adapter, run_id, child_id, entries, 
         if any(secret and secret in item["path"] for secret in secrets):
             continue
         entry = dict(item)
-        if "content" in entry:
+        if ("content" in entry and entry["path"].lower().endswith((".json",".jsonl"))
+                and entry.get("end")==entry["size"]):
+            try:
+                content=entry.pop("content").encode()
+                masked=redact_json(content,entry["path"],secrets)
+                entry.update(content=masked.decode(),redaction_rule="json-v1",
+                             redacted_sha256=hashlib.sha256(masked).hexdigest())
+            except (ValueError,RecursionError,OverflowError):
+                entry.update(state="protected",preview_error="invalid_json")
+        elif "content" in entry:
             for secret in secrets:
                 if secret:
                     entry["content"] = entry["content"].replace(secret, "[REDACTED]")
@@ -207,9 +222,11 @@ async def archive_output_previews(settings, adapter, run_id, child_id, entries, 
             return await asyncio.to_thread(read_store, adapter, payload, owned_root=root)
 
         if full:
-            file = await collect_file(read, binary, secrets)
+            file = await collect_file(read, binary, secrets,name=entry["path"])
             entry.pop("content", None)
             entry.pop("end", None)
+            if file.get("preview_error"):
+                entry["preview_error"]=file["preview_error"]
             if file["state"] in {"binary", "protected", "forbidden"}:
                 entry["state"] = "protected" if file["state"] == "forbidden" else file["state"]
                 continue
@@ -259,10 +276,36 @@ async def archive_output_previews(settings, adapter, run_id, child_id, entries, 
     return saved
 
 
+def retain_protected_previews(entries, previous):
+    """Retrying an archive must never promote a protected preview after a chmod."""
+    protected = {
+        (item["path"], item["size"])
+        for item in previous
+        if item.get("state") == "protected" and set(item) == {"path", "size", "state"}
+    }
+    return [
+        dict(item, state="protected")
+        if set(item) == {"path", "size"} and (item["path"], item["size"]) in protected
+        else item
+        for item in entries
+    ]
+
+
 async def archive_native(
     sessions, settings, run_id, child, result, secret, *, adapter=None, model_secret=None
 ):
     if outputs := result.get("job_outputs"):
+        if (child.summary or {}).get("archive_pending"):
+            async with sessions() as session:
+                old = await session.scalar(
+                    select(UnifiedArtifact).where(
+                        UnifiedArtifact.run_id == run_id,
+                        UnifiedArtifact.collection_key == f"job-outputs:{child.id}",
+                    )
+                )
+                if old:
+                    previous = await asyncio.to_thread(read_manifest, settings, old)
+                    outputs = retain_protected_previews(outputs, previous["files"])
         outputs = await archive_output_previews(
             settings, adapter, run_id, child.id, outputs, (secret, model_secret)
         )
@@ -277,7 +320,7 @@ async def archive_native(
         )
     trials = result.get("harbor_native_trials")
     if trials:
-        if child.payload["compilation"]["config"]["subcommand"] != "harbor_agent":
+        if child.payload["compilation"]["config"]["subcommand"] not in {"harbor_agent", "pier_agent"}:
             raise ValueError("Harbor trial evidence belongs to a different tool")
         await archive_native_bundle(
             sessions, settings, run_id, child.id, "planning-harbor", {"trials": trials}, secret

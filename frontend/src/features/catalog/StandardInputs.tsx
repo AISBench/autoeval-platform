@@ -81,6 +81,18 @@ function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersio
   const [targetId, setTargetId] = useState("");
   const [mappingLoading, setMappingLoading] = useState(true);
   const [adjustments, setAdjustments] = useState(JSON.stringify({ tool: standardTool, subcommand: standardSubcommand, params: {} }, null, 2));
+  const [selection, setSelection] = useState<{n: string; selector: string} | null>(null);
+  function effectiveAdjustments() {
+    const raw = JSON.parse(adjustments);
+    if (!selection) return raw;
+    const n = Number(selection.n);
+    const selector = selection.selector.trim();
+    if (!Number.isSafeInteger(n) || n < 2 || !selector) {
+      throw new Error("请填写至少 2 个候选和工具原生选择器版本");
+    }
+    if (raw.params?.best_of_n !== undefined) throw new Error("请移除 JSON 中重复配置的 best_of_n");
+    return { ...raw, params: { ...raw.params, best_of_n: { n, selector_version: selector } } };
+  }
   function standardPath(key: string) {
     const value = entry.locked_fields?.[`params.${key}`];
     return typeof value === "string" && value.startsWith("/") ? value : "";
@@ -196,7 +208,7 @@ function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersio
     try {
       const response = await apiPost<{ candidate: { model_id: string | null; target_id: string | null; template: unknown; template_version: string }; preview: Compilation; template_source: string; notes: string[] }>(`/standard-inputs/${entry.id}/autocomplete`, {
         model_id: modelId || null, target_id: targetId || null, execution,
-        adjustments: JSON.parse(adjustments), datasets_dir: datasetsDir || null,
+        adjustments: effectiveAdjustments(), datasets_dir: datasetsDir || null,
         task_path: taskPath || null, tool_root: pier ? null : effectiveRoot || null, resource_ids: boundIds,
       });
       setSuggestion({ ...response, changes: { version: response.candidate.template_version, template: response.candidate.template } });
@@ -209,7 +221,7 @@ function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersio
     try {
       const snapshot = await apiPost<Compilation>(`/standard-inputs/${entry.id}/compile`, {
         input_policy: "repository", model_id: modelId || null, target_id: targetId || null,
-        adjustments: JSON.parse(adjustments), execution,
+        adjustments: effectiveAdjustments(), execution,
         datasets_dir: datasetsDir || null, task_path: taskPath || null, tool_root: pier ? null : effectiveRoot || null, resource_ids: boundIds,
       });
       setResult(snapshot);
@@ -271,6 +283,18 @@ function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersio
       <details className="input-advanced">
         <summary>高级参数调整</summary>
         <div className="input-advanced-fields">
+          {standardSubcommand === "llm_accuracy" && <>
+            <label><input type="checkbox" checked={!!selection} onChange={e => {
+              setSelection(e.target.checked ? { n: "2", selector: "" } : null); changed();
+            }} />核验原生 Best-of-N 选优</label>
+            {selection && <>
+              <label>候选数 N<input type="number" min={2} step={1} value={selection.n}
+                onChange={e => { setSelection({ ...selection, n: e.target.value }); changed(); }} /></label>
+              <label>选择器版本<input maxLength={100} value={selection.selector}
+                onChange={e => { setSelection({ ...selection, selector: e.target.value }); changed(); }} /></label>
+              <small>使用过程指标适配器。工具须支持原生候选生成并提供选优记录。缺少证据时准确率留空，不会自动重复请求。</small>
+            </>}
+          </>}
           <label>允许调整的参数 JSON<textarea aria-label="允许调整的参数 JSON" spellCheck={false} rows={6} value={adjustments} onChange={e => { setAdjustments(e.target.value); changed(); }} /></label>
           <small>按需调整未锁定的工具参数。模型服务与执行环境由上方选项提供。</small>
         </div>

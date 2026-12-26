@@ -114,14 +114,14 @@ def verify_follow_up_cases(read, dataset, task, combined, *, deep=True):
             or record.get("sample_id") != sample_id
         ):
             raise ValueError("Archived follow-up case identity differs")
-        return {
+        return record, {
             **record["raw"],
             "dataset": record["dataset_key"],
             "case_id": record["sample_id"],
             "attempt": record["attempt_no"],
         }
 
-    if not deep:
+    if not deep and "best_of_n" not in combined:
         # Fast path for read-only dashboards: the immutable dataset archive itself is
         # checksum-verified above. Verify its case index structure and counts without
         # re-downloading every case-evidence object on each page view.
@@ -148,7 +148,13 @@ def verify_follow_up_cases(read, dataset, task, combined, *, deep=True):
             cases = list(pool.map(load, references))
     else:
         cases = [load(item) for item in references]
-    return cases == combined["cases"]
+    from autoeval.reporting.process_metrics import selected_policy
+
+    return (
+        [case for _, case in cases] == combined["cases"]
+        and selected_policy([record for record, _ in cases]).get("best_of_n")
+        == combined.get("best_of_n")
+    )
 
 
 async def verified_report_body(
@@ -160,21 +166,23 @@ async def verified_report_body(
     verify_performance_bytes=False,
     verify_case_evidence=True,
     use_cache=True,
+    include_scores=False,
 ):
     return await asyncio.to_thread(
         verify_report_body_sync, settings, report, run, snapshot,
         verify_performance_bytes=verify_performance_bytes,
         verify_case_evidence=verify_case_evidence,
         use_cache=use_cache,
+        include_scores=include_scores,
     )
 
 
 def verify_report_body_sync(
     settings, report, run, snapshot, *, verify_performance_bytes=False, client=None,
-    verify_case_evidence=True, use_cache=True
+    verify_case_evidence=True, use_cache=True, include_scores=False
 ):
     cache_key = None
-    if client is None and use_cache:
+    if client is None and use_cache and not include_scores:
         cache_key = _report_body_cache_key(
             settings,
             report,
@@ -245,6 +253,10 @@ def verify_report_body_sync(
                 return "invalid", None
             tasks = snapshot.canonical_body["inputs"]["tasks"]
             datasets = body.get("datasets", [])
+            if include_scores:
+                # Case scores belong to this view only, never to the cached report.
+                datasets = [dict(section) for section in datasets]
+                body = dict(body, datasets=datasets)
             if len(tasks) != len(datasets) or len({section_key(d) for d in datasets}) != len(
                 tasks
             ):
@@ -261,12 +273,14 @@ def verify_report_body_sync(
                 archive = d.get("archive")
                 if archive:
                     raw = read(SimpleNamespace(**archive))
+                    scores = {} if include_scores else None
                     follow_up = archive.get("kind") == "follow_up"
                     if (
                         scored_summary(
                             canonical_manifest(raw),
                             task,
                             require_attempt_group=follow_up,
+                            case_scores=scores,
                             legacy_latest_attempt="incomplete_attempt_groups" not in d["summary"],
                             allow_partial_native=d["summary"].get("metric_conversion")
                             == "verified_native_summary",
@@ -282,6 +296,8 @@ def verify_report_body_sync(
                         read, d, task, raw, deep=verify_case_evidence
                     ):
                         return "invalid", None
+                    if include_scores:
+                        d["_case_scores"] = scores
                 elif d["validity"] == "complete":
                     return "invalid", None
             summary = body["summary"]

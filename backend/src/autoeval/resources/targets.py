@@ -12,14 +12,16 @@ import httpx
 import paramiko
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from autoeval.catalog.models import Asset, AssetVersion, ModelConfigBinding
+from autoeval.infrastructure.responses import PageEnvelope
 from autoeval.infrastructure.secrets import FileSecretStore
 from autoeval.resources.models import ConnectionProbe, SSHResourceBinding, TargetBinding
 from autoeval.resources.ssh_executor import SSHExecutor
 from autoeval.resources.ssh_resources import connection_for
+from autoeval.resources.target_versions import current_target, service_id
 
 
 class CredentialInput(BaseModel):
@@ -147,7 +149,9 @@ async def create_target(body: TargetInput, request: Request):
     except ValueError as exc:
         if body.service_kind == "local":
             raise HTTPException(422, "请填写本地模型服务的 HTTP 或 HTTPS 基础地址") from exc
-        raise HTTPException(422, "模型服务地址须使用允许列表中的 HTTPS 主机和默认 HTTPS 端口") from exc
+        raise HTTPException(
+            422, "模型服务地址须使用允许列表中的 HTTPS 主机和默认 HTTPS 端口"
+        ) from exc
     try:
         if body.credential_ref:
             FileSecretStore(settings.secret_store_path).get(body.credential_ref)
@@ -157,7 +161,11 @@ async def create_target(body: TargetInput, request: Request):
         raise HTTPException(422, "平台无法读取该服务的凭据引用，请重新登记密钥") from exc
     try:
         async with request.app.state.sessions() as session, session.begin():
-            if await session.get(AssetVersion, body.model_version_id) is None:
+            if not await session.scalar(
+                select(AssetVersion.id)
+                .join(Asset)
+                .where(AssetVersion.id == body.model_version_id, Asset.kind == "model")
+            ):
                 raise HTTPException(404, "Model version not found")
             target = TargetBinding(
                 model_version_id=body.model_version_id,
@@ -184,26 +192,36 @@ def probe_from_ssh(connection, url, model, key):
     script = Path(__file__).with_name("model_list_probe.py").read_text(encoding="utf8")
     with executor.connect() as client:
         raw = executor.command(
-            client, ["/usr/bin/python3", "-I", "-c", script],
-            json.dumps([url, model, key]), timeout=15,
+            client,
+            ["/usr/bin/python3", "-I", "-c", script],
+            json.dumps([url, model, key]),
+            timeout=15,
         )
     # Treat remote output as untrusted. Only return the documented statuses and HTTP code.
     result = json.loads(raw)
     if not isinstance(result, list) or len(result) != 2:
         raise ValueError("Invalid SSH probe response")
     outcome, details = result
-    if outcome not in ("matched", "model_not_found", "connection_error", "invalid_response", "upstream_error"):
+    if outcome not in (
+        "matched",
+        "model_not_found",
+        "connection_error",
+        "invalid_response",
+        "upstream_error",
+    ):
         raise ValueError("Invalid SSH probe response")
     status = details.get("http_status") if isinstance(details, dict) else None
     return outcome, {"http_status": status} if type(status) is int and 100 <= status <= 599 else {}
 
 
 @router.post("/targets/{target_id}/connection-tests")
-async def check_connection(target_id: uuid.UUID, request: Request, body: ModelConnectionTestInput | None = None):
+async def check_connection(
+    target_id: uuid.UUID, request: Request, body: ModelConnectionTestInput | None = None
+):
     settings = request.app.state.settings
     try:
         async with request.app.state.sessions() as session:
-            target = await session.get(TargetBinding, target_id)
+            target = await current_target(session, target_id)
             if target is None:
                 raise HTTPException(404, "Target not found")
             resource_id = body.ssh_resource_id if body else None
@@ -253,7 +271,24 @@ async def check_connection(target_id: uuid.UUID, request: Request, body: ModelCo
     return {"data": result, "request_id": request.state.request_id}
 
 
-@router.get("/target-bindings")
+class ServiceView(BaseModel):
+    id: str
+    model_id: str
+    model_key: str
+    model_name: str
+    model_version_id: str
+    model_version: str
+    tokenizer_version: str | None = None
+    default_config_version_id: str | None
+    base_url: str
+    remote_model: str
+    service_kind: ServiceKind | None
+    service_name: str
+    archived: bool
+    credential_configured: bool
+
+
+@router.get("/target-bindings", response_model=PageEnvelope[ServiceView])
 async def list_targets(
     request: Request,
     offset: int = 0,
@@ -272,7 +307,12 @@ async def list_targets(
                     .join(AssetVersion, AssetVersion.id == TargetBinding.model_version_id)
                     .join(Asset, Asset.id == AssetVersion.asset_id)
                     .outerjoin(ModelConfigBinding, ModelConfigBinding.model_asset_id == Asset.id)
-                    .where(TargetBinding.id == target_id if target_id else True)
+                    .where(TargetBinding.superseded.is_(False))
+                    .where(
+                        func.coalesce(TargetBinding.service_id, TargetBinding.id) == target_id
+                        if target_id
+                        else True
+                    )
                     .where(
                         True if include_archived or target_id else TargetBinding.archived.is_(False)
                     )
@@ -290,18 +330,22 @@ async def list_targets(
             ).all()
             data = [
                 {
-                    "id": str(t.id),
+                    "id": str(service_id(t)),
                     "model_id": str(model.id),
                     "model_key": model.asset_key,
                     "model_name": model.name,
                     "model_version_id": str(version.id),
                     "model_version": version.version,
+                    "tokenizer_version": version.metadata_json.get("process_tokenizer", {}).get(
+                        "version"
+                    ),
                     "default_config_version_id": str(binding.default_config_version_id)
                     if binding
                     else None,
                     "base_url": t.base_url,
                     "remote_model": t.remote_model,
                     "service_kind": service_kind(t),
+                    "credential_configured": bool(t.credential_ref),
                     "service_name": t.service_name or t.remote_model,
                     "archived": t.archived,
                 }
@@ -317,6 +361,10 @@ async def list_targets(
 
 
 class ServiceUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    base_url: str | None = Field(default=None, max_length=2048)
+    remote_model: str | None = Field(default=None, min_length=1, max_length=128)
+    credential_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     service_kind: ServiceKind | None = None
     service_name: str = Field(min_length=1, max_length=128)
     archived: bool = False
@@ -325,15 +373,65 @@ class ServiceUpdate(BaseModel):
 @router.patch("/target-bindings/{target_id}")
 async def update_service(target_id: uuid.UUID, body: ServiceUpdate, request: Request):
     async with request.app.state.sessions() as session, session.begin():
-        target = await session.get(TargetBinding, target_id)
+        target = await current_target(session, target_id, lock=True)
         if target is None:
             raise HTTPException(404, "Target not found")
-        target.service_name = body.service_name.strip()
-        if body.service_kind is not None:
-            if body.service_kind == "official" and not target.credential_ref:
-                raise HTTPException(422, "官方 API 需要访问密钥")
-            target.service_kind = body.service_kind
+        name = body.service_name.strip()
+        model = (
+            body.remote_model if body.remote_model is not None else target.remote_model
+        ).strip()
+        if not name or not model:
+            raise HTTPException(422, "服务名称和远程模型名不能为空")
+        kind = body.service_kind or target.service_kind
+        url = target.base_url
+        ref = target.credential_ref
+        if body.base_url is not None or body.service_kind is not None:
+            try:
+                candidate = body.base_url if body.base_url is not None else url
+                url = (
+                    local_registration_url(candidate)
+                    if kind == "local"
+                    else validate_url(candidate, request.app.state.settings.allowed_model_hosts)
+                )
+            except ValueError as exc:
+                raise HTTPException(422, "模型服务地址与来源或允许列表不匹配") from exc
+        if "credential_ref" in body.model_fields_set:
+            ref = body.credential_ref or ""
+            if ref:
+                try:
+                    FileSecretStore(request.app.state.settings.secret_store_path).model_key(ref)
+                except (ValueError, OSError) as exc:
+                    raise HTTPException(422, "平台无法读取该服务的凭据引用") from exc
+        elif ref and urlsplit(url)[:2] != urlsplit(target.base_url)[:2]:
+            raise HTTPException(422, "服务地址的协议或主机已改变，请为新地址重新填写密钥")
+        if kind == "official" and not ref:
+            raise HTTPException(422, "官方 API 需要访问密钥")
+        old_config = (
+            target.base_url,
+            target.remote_model,
+            target.credential_ref,
+            target.service_kind,
+        )
+        if (url, model, ref, kind) != old_config:
+            # Workers resolve credentials by binding version, including during recovery.
+            # Keep the previous binding and its probes available to frozen runs.
+            if target.archived:
+                raise HTTPException(409, "该服务版本已归档，请刷新列表")
+            target.archived = True
+            target.superseded = True
+            await session.flush()
+            target = TargetBinding(
+                service_id=target_id,
+                model_version_id=target.model_version_id,
+                base_url=url,
+                remote_model=model,
+                credential_ref=ref,
+            )
+            session.add(target)
+        target.service_name = name
+        target.service_kind = kind
         target.archived = body.archived
+        await session.flush()
     return {"data": {"id": str(target_id)}, "request_id": request.state.request_id}
 
 
@@ -373,7 +471,7 @@ async def deduplicate_services(request: Request):
             )
             if key in groups:
                 target.archived = True
-                removed.append(str(target.id))
+                removed.append(str(service_id(target)))
             else:
                 groups[key] = target.id
     return {

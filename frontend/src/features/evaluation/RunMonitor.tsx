@@ -1,5 +1,6 @@
 import { ChevronDown, CircleAlert } from "lucide-react";
 import { measurementLabel, type Measurement } from "../../shared/measurements";
+import type { components } from "../../shared/types/api";
 import { CopyIdentifier } from "../../shared/ui/CopyIdentifier";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { useEffect, useState, type ReactNode } from "react";
@@ -22,6 +23,7 @@ type OnlineBadcase = {
 };
 
 type Monitor = {
+  quality?: Quality[];
   datasets?: (Monitor & { dataset?: string })[];
   platform_state?: string;
   collection_status: string;
@@ -32,6 +34,7 @@ type Monitor = {
   attempt?: number;
   process_id?: number;
   tool_status?: string;
+  stages?: Record<string, components["schemas"]["StageObservation"]>;
   finish_count?: number | null;
   total_count?: number | null;
   score_count?: number | null;
@@ -64,8 +67,10 @@ const SNAPSHOT_LABEL: Record<string, string> = {
   last_observed: "最后观测",
 };
 const STATUS_LABEL: Record<string, string> = {
+  waiting: "等待中", running: "执行中", cancelled: "已取消", timeout: "已超时",
   finish: "已完成",
   finished: "已完成",
+  completed: "已完成",
   inferencing: "推理中",
   processing: "处理中",
   pending: "等待中",
@@ -250,10 +255,10 @@ function useRunMonitor(runId: string, terminal: boolean) {
   return { value, loading, error };
 }
 
-function groupAttempts(items: NonNullable<Monitor["datasets"]>) {
+function groupAttempts(items: NonNullable<Monitor["datasets"]>, results: DatasetResult[]) {
   const groups = new Map<string, NonNullable<Monitor["datasets"]>>();
   for (const item of items) {
-    const name = measurementLabel(item) || item.task_name || `执行记录 ${item.attempt ?? groups.size + 1}`;
+    const name = measurementLabel(item) || (results.length === 1 && measurementLabel(results[0])) || item.task_name || `执行记录 ${item.attempt ?? groups.size + 1}`;
     const group = groups.get(name);
     if (group) group.push(item);
     else groups.set(name, [item]);
@@ -264,12 +269,73 @@ function groupAttempts(items: NonNullable<Monitor["datasets"]>) {
   });
 }
 
+type Quality = components["schemas"]["ReportQuality"];
+const indicators = [
+  ["case_failure_rate", "执行失败"],
+  ["case_timeout_rate", "超时"],
+  ["attempt_error_rate", "尝试错误"],
+  ["truncated_case_rate", "发生截断"],
+];
+
+function QualityCounts({ items }: { items?: Quality[] }) {
+  if (!items?.length) return null;
+  return <section className="stack" aria-label="报告执行质量">
+    <div className="spread"><h3>报告执行质量</h3>
+      <span className="muted">当前报告选中尝试 · 命中数 / 可判定数</span></div>
+    <TableWrap><table><thead><tr>
+      <th>测评作业</th>{indicators.map(([key, name]) => <th key={key}>{name}</th>)}
+    </tr></thead><tbody>{items.map(item => {
+      const name = measurementLabel(item);
+      const params = new URLSearchParams({ process: name, scope: "selected" });
+      return <tr key={name}><td><a className="link" href={"#report/" + item.report_id + "?" + params}>{name}</a></td>
+        {indicators.map(([key]) => {
+          const stat = item.counts[key];
+          return <td key={key}>{stat?.observed && stat.hits != null
+            ? <>{stat.hits} / {stat.observed} · {Number((100 * stat.hits / stat.observed).toFixed(2))}%</>
+            : "未采集"}
+            {stat && <div className="muted">覆盖 {stat.observed}/{stat.expected}{key === "attempt_error_rate" ? " 次" : " 例"}</div>}</td>;
+        })}
+      </tr>;
+    })}</tbody></table></TableWrap>
+  </section>;
+}
+
+function Truncation({ item }: {item?: Quality}) {
+  const stat = item?.counts.truncated_case_rate;
+  if (!stat?.observed || stat.hits == null) return null;
+  return <small>本版截断 {stat.hits} / {stat.observed} 例 · 覆盖 {stat.observed}/{stat.expected}</small>;
+}
+
+function stageClock(iso: string) {
+  const time = new Date(iso);
+  if (!Number.isFinite(time.valueOf())) return "未知";
+  const fraction = iso.match(/\.(\d{1,6})/)?.[1];
+  return time.toLocaleTimeString("zh-CN", { hour12: false }) + (fraction ? "." + fraction : "");
+}
+
+function StageProgress({ value }: { value?: Pick<Monitor, "stages"> | null }) {
+  return <>{["inference", "judging"].map(key => {
+    const stage = value?.stages?.[key];
+    if (!stage) return null;
+    return <p key={key}>
+        {key === "inference" ? "推理" : "判分"} · {stage.status ? STATUS_LABEL[stage.status] || stage.status : "未采集状态"}
+        {stage.source === "cli-native-v1" && "（原生归档）"}
+        {stage.source === "workspace-native-v1" && "（作业归档）"}
+        {stage.stale && "（最后观测）"}{" · 完成 "}{stage.finish_count ?? "—"}{stage.total_count != null && " / " + stage.total_count}
+        {stage.started_at && <span title={[stage.started_at, stage.finished_at].filter(Boolean).join(" – ")}>
+          {" · 开始 "}{stageClock(stage.started_at)}{stage.finished_at && " · 结束 " + stageClock(stage.finished_at)}
+        </span>}
+        {stage.finish_count != null && <> · 失败 {stage.failed_count}（超时 {stage.timeout_count}）{stage.cancelled_count != null && <> · 取消 {stage.cancelled_count}</>}</>}
+      </p>;
+  })}</>;
+}
+
 export function RunProgress({ runId, terminal, stage, state, createdAt, events = [], performanceTask = false, results = [], action, caseErrors = 0 }: {
   caseErrors?: number;
   runId: string; terminal: boolean; stage: string; state: string; createdAt?: string; events?: ProgressEvent[]; results?: DatasetResult[]; performanceTask?: boolean; action?: ReactNode;
 }) {
   const { value, error } = useRunMonitor(runId, terminal);
-  const datasets = groupAttempts(value?.datasets ?? []);
+  const datasets = groupAttempts(value?.datasets ?? [], results);
   const names = [...new Set([...results.map(measurementLabel), ...datasets.map(group => group.name)])];
   // Without per-dataset observations the monitor can return a run-wide archive count.
   const archiveOnly = datasets.length === 0 && value?.source === "archived_case_executions"
@@ -322,11 +388,14 @@ export function RunProgress({ runId, terminal, stage, state, createdAt, events =
         const saved = datasetSampleProgress(results.find(row => measurementLabel(row) === name));
         return <div key={name}>
           <div><b>{name}</b>{!terminal && latest?.tool_status && <span> · {STATUS_LABEL[latest.tool_status] ?? latest.tool_status}</span>}</div>
+          <StageProgress value={latest} />
+          <Truncation item={value?.quality?.find(item => measurementLabel(item) === name)} />
           <MonitorProgress value={latest ?? null} saved={saved} error={Boolean(error)} terminal={terminal} />
         </div>;
       })}
-    </div> : <MonitorProgress value={datasets[0]?.latest ?? value} saved={datasetSampleProgress(results[0])}
-      error={Boolean(error)} terminal={terminal} />)}
+    </div> : <><StageProgress value={datasets[0]?.latest ?? value} /><MonitorProgress value={datasets[0]?.latest ?? value} saved={datasetSampleProgress(results[0])}
+      error={Boolean(error)} terminal={terminal} /></>)}
+    {!performanceTask && !grouped && <Truncation item={value?.quality?.[0]} />}
     {recoveredAfterEnd && <p>总耗时截至原始运行结束。</p>}
     {(value?.stale || error) && <p className="notice" role="status">{error ? "读取监控接口失败，保留上次观测。" : "监控数据更新延迟，保留上次观测。"}</p>}
   </section>;
@@ -368,7 +437,7 @@ function MonitorJob({ name, result, attempts, group, terminal, error }: {
   const latest = group?.latest;
   const env = attempts.at(-1)?.environment;
   const status = latest?.tool_status;
-  const tone = !status ? "neutral" : ["finish", "finished", "succeeded"].includes(status) ? "success"
+  const tone = !status ? "neutral" : ["finish", "finished", "completed", "succeeded"].includes(status) ? "success"
     : status === "failed" ? "error" : "info";
   const errors = result?.outcome?.case_error_count;
   const saved = datasetSampleProgress(result);
@@ -400,6 +469,7 @@ function MonitorJob({ name, result, attempts, group, terminal, error }: {
       <span className="monitor-job-toggle"><span>详情</span><ChevronDown size={16} aria-hidden="true" /></span>
     </summary>
     <div className="monitor-job-body">
+      <StageProgress value={latest} />
       {!attempts.length && !group && <p className="muted">暂无该作业的执行环境和工具观测记录。</p>}
       {attempts.map(({ round, job_id, environment: env }) => <div key={job_id}>
         {attempts.length > 1 && <p>第 {round} 轮 · 作业 {job_id}</p>}
@@ -459,7 +529,7 @@ export function MonitorSnapshots({ runId, terminal, results = [], jobs = [] }: {
   }, [runId, selected]);
 
   const collected = value && (value.collection_status !== "not_collected" || value.log);
-  const datasets = groupAttempts(value?.datasets ?? []);
+  const datasets = groupAttempts(value?.datasets ?? [], results);
   const names = [...new Set([...results.map(measurementLabel), ...jobs.map(measurementLabel), ...datasets.map(group => group.name)])];
   const multi = names.length > 1 && datasets.length > 0;
   const finalCount = datasets.filter(({ latest }) => latest.snapshot_kind === "final").length;
@@ -501,6 +571,7 @@ export function MonitorSnapshots({ runId, terminal, results = [], jobs = [] }: {
           group={datasets.find(item => item.name === name)} terminal={terminal} error={Boolean(error)} />;
       })}
     </div>}
+    <QualityCounts items={value?.quality} />
     <h3>监控快照</h3>
     {collected && <div className="inline"><span>采集状态</span><span className={`badge ${kindTone}`}>{headerKind}</span></div>}
     {evidenceError && <p role="status">{evidenceError}</p>}
@@ -537,6 +608,7 @@ export function MonitorSnapshots({ runId, terminal, results = [], jobs = [] }: {
     {evidence !== null && (
       <div className="monitor-evidence">
         <h4>快照内容 · 已通过完整性校验</h4>
+        <StageProgress value={detail} />
         <p>{detail?.progress_description?.trim() || detail?.progress_text?.trim() || "未记录进展"}</p>
         <dl className="detail-properties">
           <div><dt>数据集</dt><dd>{(selectedSnapshot && measurementLabel(selectedSnapshot)) || "未记录"}</dd></div>

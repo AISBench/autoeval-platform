@@ -1,0 +1,354 @@
+{
+  "output": {
+    "schema_version": 1,
+    "tool": "ais_bench",
+    "subcommand": "llm_accuracy",
+    "total_score": 0.5,
+    "score_source": "ais_bench_results_json",
+    "case_count": 2,
+    "summary": {
+      "datasets": [
+        {
+          "dataset": "arithmetic",
+          "score": 0.5,
+          "raw_accuracy": null,
+          "total_count": 2,
+          "case_count": 2,
+          "failed_count": 0
+        }
+      ]
+    },
+    "cases": [
+      {
+        "case_id": "0",
+        "dataset": "arithmetic",
+        "attempt": 1,
+        "status": "success",
+        "score": 1.0,
+        "started_at": null,
+        "finished_at": null,
+        "duration_sec": null,
+        "input_tokens": 22,
+        "output_tokens": 240,
+        "exception_type": null,
+        "exception_message": null,
+        "process": {
+          "reasoning_tokens": 230,
+          "content_tokens": 4,
+          "other_tokens": 6,
+          "reasoning_is_thinking": true,
+          "rule_version": "qwen3-token-ids-v1",
+          "tokenizer_version": "c1899de289a04d12100db370d81485cdf75e47ca",
+          "inference_seconds": 25.020037699956447,
+          "generations": [
+            {
+              "id": 0,
+              "finish_reason": "stop"
+            },
+            {
+              "id": 1,
+              "finish_reason": "stop"
+            }
+          ],
+          "generations_complete": true,
+          "judging_seconds": 1.3399985618889332e-05
+        }
+      },
+      {
+        "case_id": "1",
+        "dataset": "arithmetic",
+        "attempt": 1,
+        "status": "success",
+        "score": 0.0,
+        "started_at": null,
+        "finished_at": null,
+        "duration_sec": null,
+        "input_tokens": 24,
+        "output_tokens": 24,
+        "exception_type": null,
+        "exception_message": null,
+        "process": {
+          "inference_seconds": 2.536465200013481,
+          "generations": [
+            {
+              "id": 0,
+              "finish_reason": "length"
+            },
+            {
+              "id": 1,
+              "finish_reason": "length"
+            }
+          ],
+          "generations_complete": true,
+          "judging_seconds": 7.300055585801601e-06
+        }
+      }
+    ],
+    "best_of_n": {
+      "n": 2,
+      "selector_version": "transformers-4.57.6-beam-search-lp1",
+      "samples": {
+        "0": {
+          "candidates": {
+            "0": true,
+            "1": true
+          },
+          "selected": "0",
+          "sequence_scores": [
+            -0.30659663677215576,
+            -0.3104779124259949
+          ]
+        },
+        "1": {
+          "candidates": {
+            "0": false,
+            "1": false
+          },
+          "selected": "0",
+          "sequence_scores": [
+            -0.06333615630865097,
+            -0.1625051647424698
+          ]
+        }
+      }
+    }
+  },
+  "stages": [
+    {
+      "inference": {
+        "status": "waiting",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": []
+      },
+      "judging": {
+        "status": "waiting",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": []
+      }
+    },
+    {
+      "inference": {
+        "status": "running",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": []
+      },
+      "judging": {
+        "status": "waiting",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": []
+      }
+    },
+    {
+      "inference": {
+        "status": "running",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": [
+          {
+            "sample_id": "0",
+            "status": "succeeded"
+          }
+        ]
+      },
+      "judging": {
+        "status": "waiting",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": []
+      }
+    },
+    {
+      "inference": {
+        "status": "running",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": [
+          {
+            "sample_id": "0",
+            "status": "succeeded"
+          }
+        ]
+      },
+      "judging": {
+        "status": "waiting",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": []
+      }
+    },
+    {
+      "inference": {
+        "status": "succeeded",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": [
+          {
+            "sample_id": "0",
+            "status": "succeeded"
+          },
+          {
+            "sample_id": "1",
+            "status": "succeeded"
+          }
+        ]
+      },
+      "judging": {
+        "status": "waiting",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": []
+      }
+    },
+    {
+      "inference": {
+        "status": "succeeded",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": [
+          {
+            "sample_id": "0",
+            "status": "succeeded"
+          },
+          {
+            "sample_id": "1",
+            "status": "succeeded"
+          }
+        ]
+      },
+      "judging": {
+        "status": "running",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": []
+      }
+    },
+    {
+      "inference": {
+        "status": "succeeded",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": [
+          {
+            "sample_id": "0",
+            "status": "succeeded"
+          },
+          {
+            "sample_id": "1",
+            "status": "succeeded"
+          }
+        ]
+      },
+      "judging": {
+        "status": "running",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": [
+          {
+            "sample_id": "0",
+            "status": "succeeded"
+          }
+        ]
+      }
+    },
+    {
+      "inference": {
+        "status": "succeeded",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": [
+          {
+            "sample_id": "0",
+            "status": "succeeded"
+          },
+          {
+            "sample_id": "1",
+            "status": "succeeded"
+          }
+        ]
+      },
+      "judging": {
+        "status": "running",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": [
+          {
+            "sample_id": "0",
+            "status": "succeeded"
+          }
+        ]
+      }
+    },
+    {
+      "inference": {
+        "status": "succeeded",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": [
+          {
+            "sample_id": "0",
+            "status": "succeeded"
+          },
+          {
+            "sample_id": "1",
+            "status": "succeeded"
+          }
+        ]
+      },
+      "judging": {
+        "status": "succeeded",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": [
+          {
+            "sample_id": "0",
+            "status": "succeeded"
+          },
+          {
+            "sample_id": "1",
+            "status": "succeeded"
+          }
+        ]
+      }
+    }
+  ]
+}

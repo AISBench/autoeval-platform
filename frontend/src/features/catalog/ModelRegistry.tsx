@@ -1,3 +1,5 @@
+import { TokenizerManager } from "./TokenizerManager";
+import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { isTestModel, isModelScopeId } from "./modelIdentities";
 import { SearchableSelect } from "../../shared/ui/SearchableSelect";
 import { ModelIdentifierSelect } from "./ModelIdentifierSelect";
@@ -75,6 +77,7 @@ export function ModelRegistry({ onApply }: {
         body: JSON.stringify({ config_version_id: configId }) });
       await refresh(); setMessage("默认配置绑定已保存。");
     })}>保存默认绑定</button>
+    {selected && <ManagementDrawer title="管理分词器"><TokenizerManager key={selected} modelId={selected} name={models.find(m => m.id === selected)?.model_id ?? ""} /></ManagementDrawer>}
     <button disabled={busy || !selected} onClick={() => perform(async () => {
       const config = await request<{ model_id: string; config_key: string; version_label: string; items: Record<string, Params> }>(`/models/${selected}/default-test-config`);
       onApply(config.model_id, config.items, config.config_key, config.version_label); setMessage("已加载默认配置到当前表单；使用已保存服务的探索入口可创建真实任务。");

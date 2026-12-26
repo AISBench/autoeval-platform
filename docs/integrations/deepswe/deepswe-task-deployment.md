@@ -163,6 +163,19 @@ cat "$OUTPUT/images.json"
 
 构建脚本传入 `--build-context sources=$INPUTS/sources`、`--build-context build-wheels=$INPUTS/build-wheels`、`--build-context tool-locks=backend/tool-locks`，在 DeepSWE 阶段传入 `--build-context agent-wheels=$INPUTS/agent-wheels`。AISBench 和 Harbor 源码包包含锁定提交及其目录树和文件；Adaptor 包另含该提交的可达历史，以便 pip 从本地 Git 安装时记录 VCS 身份。脚本先校验实际输入字节，再在干净目录检出；预检可读取完整 Git 身份。每一级使用实测父镜像 ID，输出清单记录三套镜像各自的 ID、父 ID 和归档 SHA-256。
 
+### 过程指标候选镜像
+
+需要验证 [Issue 14](../../acceptance/issue-14-process-metrics.md) 时，给准备和构建两个脚本都添加 `--process-metrics`。参数沿用上节定义。候选构建仍需上节全部 Linux 镜像、任务目录和构建环境。
+
+```sh
+python3 deploy/executors/deepswe/native/prepare.py "$INPUTS" --process-metrics
+python3 deploy/executors/deepswe/native/build.py "$INPUTS" "$OUTPUT" --tasks "${TASKS:?}" --process-metrics
+```
+
+脚本从[候选适配器锁](../../../backend/tool-locks/process-adaptor.json)读取 PR 分支的固定提交与源码包摘要。其他源码、基础镜像和依赖沿用原锁。输入和输出都写入各自的 `process-metrics/` 子目录，标签附加 `-process-<提交前八位>`。实际工具锁、归档和镜像 ID 以候选输出的 `tool-locks/` 和 `images.json` 为准。原发布清单不适用于这些候选镜像。默认命令保持不变。
+
+在隔离资源上登记候选镜像后，编译请求的 `adaptor_revision` 显式指定候选锁中的完整提交。规划与执行会校验 Git 安装元数据。候选构建不包含模型分词器，缺少原生分段时需另外提供匹配的字符偏移或[适配器分词配置](../unified-output-integration.md#精度过程指标扩展)。
+
 ### 执行模板与资源预检
 
 使用完整工具 revision `eb8e0522b50c33e4d6a7bb6e5482f0de7e2f562c`、工具根 `/benchmark` 和 Harbor 解释器 `/opt/venvs/harbor/bin/python`。候选节点的 `deepswe_host_socket.image_id` 取输出清单 host-socket 行，`readonly_mounts` 登记同路径只读任务目录及 `/opt/autoeval-cache/host-case-images.json`。该清单对应已预置的 Case 镜像。私有引擎执行 DeepSWE 时，`harbor@<完整 revision>` 使用带依赖包的中间 Runner 和已登记的 rootless helper。使用通用 Runner 执行其他 Harbor 任务。部署前核对 Docker 入口、工具源码、解释器、Adaptor 和依赖包都来自候选镜像。

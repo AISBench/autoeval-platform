@@ -1,0 +1,166 @@
+{
+  "output": {
+    "schema_version": 1,
+    "tool": "ais_bench",
+    "subcommand": "harbor_agent",
+    "total_score": 1.0,
+    "score_source": "trials",
+    "case_count": 1,
+    "summary": {},
+    "cases": [
+      {
+        "case_id": "read",
+        "trial_name": "trial_read",
+        "trial_dir": "trial_read",
+        "attempt": 1,
+        "status": "success",
+        "score": 1.0,
+        "started_at": null,
+        "finished_at": null,
+        "duration_sec": null,
+        "input_tokens": 66,
+        "process": {
+          "reasoning_tokens": 93,
+          "content_tokens": 5,
+          "other_tokens": 4,
+          "reasoning_is_thinking": true,
+          "judging_seconds": 9.00006853044033e-06,
+          "inference_seconds": 14.669846400036477,
+          "iterations": [
+            {
+              "id": 0,
+              "input_tokens": 23,
+              "output_tokens": 3,
+              "reasoning_tokens": 0,
+              "content_tokens": 2
+            },
+            {
+              "id": 1,
+              "input_tokens": 43,
+              "output_tokens": 99,
+              "reasoning_tokens": 93,
+              "content_tokens": 3
+            }
+          ],
+          "iterations_complete": true,
+          "generations": [
+            {
+              "id": 0,
+              "finish_reason": "stop"
+            },
+            {
+              "id": 1,
+              "finish_reason": "stop"
+            }
+          ],
+          "generations_complete": true
+        },
+        "output_tokens": 102,
+        "exception_type": null,
+        "exception_message": null
+      }
+    ]
+  },
+  "stages": [
+    {
+      "inference": {
+        "status": "waiting",
+        "planned_ids": [
+          "read"
+        ],
+        "events": []
+      },
+      "judging": {
+        "status": "waiting",
+        "planned_ids": [
+          "read"
+        ],
+        "events": []
+      }
+    },
+    {
+      "inference": {
+        "status": "running",
+        "planned_ids": [
+          "read"
+        ],
+        "events": []
+      },
+      "judging": {
+        "status": "waiting",
+        "planned_ids": [
+          "read"
+        ],
+        "events": []
+      }
+    },
+    {
+      "inference": {
+        "status": "succeeded",
+        "planned_ids": [
+          "read"
+        ],
+        "events": [
+          {
+            "sample_id": "read",
+            "status": "succeeded"
+          }
+        ]
+      },
+      "judging": {
+        "status": "waiting",
+        "planned_ids": [
+          "read"
+        ],
+        "events": []
+      }
+    },
+    {
+      "inference": {
+        "status": "succeeded",
+        "planned_ids": [
+          "read"
+        ],
+        "events": [
+          {
+            "sample_id": "read",
+            "status": "succeeded"
+          }
+        ]
+      },
+      "judging": {
+        "status": "running",
+        "planned_ids": [
+          "read"
+        ],
+        "events": []
+      }
+    },
+    {
+      "inference": {
+        "status": "succeeded",
+        "planned_ids": [
+          "read"
+        ],
+        "events": [
+          {
+            "sample_id": "read",
+            "status": "succeeded"
+          }
+        ]
+      },
+      "judging": {
+        "status": "succeeded",
+        "planned_ids": [
+          "read"
+        ],
+        "events": [
+          {
+            "sample_id": "read",
+            "status": "succeeded"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,11 +1,17 @@
 """Build a task report against the original manifest from selected case evidence."""
 
 import asyncio
+import re
+from collections import Counter
 from types import SimpleNamespace
+
+from botocore.exceptions import BotoCoreError, ClientError
 
 from autoeval.catalog import datasets as catalog_datasets
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
 from autoeval.evaluation.repetitions import repetition_fields, section_key
+from autoeval.reporting.automation_projection import project_for_report
+from autoeval.reporting.process_metrics import native_mean, selected_policy
 from autoeval.reporting.task_reports import (
     aggregate_weighted_accuracy,
     any_failed_samples_scored_zero,
@@ -13,6 +19,33 @@ from autoeval.reporting.task_reports import (
     dataset_context,
     scored_summary,
 )
+
+
+def _selected_mean(settings, run_id, task, origins, choices):
+    """Recover an all-manifest native mean only from the exact original collection."""
+    if len(origins) != 1 or not choices:
+        return None
+    sha = next(iter(origins))
+    if not isinstance(sha, str) or not re.fullmatch("[a-f0-9]{64}", sha):
+        return None
+    repeat = task.get("repeat_index", 1)
+    folder = "" if repeat == 1 else f"repeat-{repeat}/"
+    key = f"unified-results/{run_id}/{folder}{sha}.json"
+    try:
+        body = read_manifest(settings, SimpleNamespace(object_key=key, sha256=sha))
+        if body.get("score_source") != "ais_bench_results_json" or Counter(
+            checksum(c) for c in body["cases"]
+        ) != Counter(checksum(c["raw"]) for c in choices):
+            return None
+        checked = scored_summary(canonical_manifest(body), task)
+        if checked["accuracy"] is None or checked.get("missing_cases"):
+            return None
+        mean = native_mean(body, checked, len(task["samples"]))
+        if not mean:
+            return None
+        return dict(mean, collection_sha256=sha, score_source=body["score_source"])
+    except (BotoCoreError, ClientError, ValueError, KeyError, TypeError, OSError):
+        return None
 
 
 async def _load_evidence(settings, client, records):
@@ -54,7 +87,9 @@ async def _load_evidence(settings, client, records):
     return results
 
 
-async def build_follow_up_report(settings, run_id, frozen, case_evidence, historical_state):
+async def build_follow_up_report(
+    settings, run_id, frozen, case_evidence, historical_state, records=(), *, session=None
+):
     """Each identity maps to the evidence selected from a single execution group."""
     client = catalog_datasets.storage(settings, max_pool_connections=32)
     try:
@@ -67,12 +102,14 @@ async def build_follow_up_report(settings, run_id, frozen, case_evidence, histor
                 ordered_records.extend(case_evidence.get((section_key(task), sample_id), ()))
             loaded = iter(await _load_evidence(settings, client, ordered_records))
             cases = []
+            choices = []
+            origins = set()
             index = []
             for sample in task["samples"]:
                 sample_id = sample["sample_id"]
-                records = case_evidence.get((section_key(task), sample_id), ())
+                sample_records = case_evidence.get((section_key(task), sample_id), ())
                 refs = []
-                for record in records:
+                for record in sample_records:
                     evidence = next(loaded)
                     if (
                         evidence.get("dataset_key") != dataset
@@ -81,6 +118,9 @@ async def build_follow_up_report(settings, run_id, frozen, case_evidence, histor
                         or evidence.get("attempt_no") != record.attempt_no
                     ):
                         raise ValueError("Archived case identity differs from the report selection")
+                    choices.append(evidence)
+                    metadata = getattr(record, "tool_metadata", None) or {}
+                    origins.add(metadata.get("native_summary_sha256"))
                     cases.append(
                         {
                             **evidence["raw"],
@@ -102,10 +142,32 @@ async def build_follow_up_report(settings, run_id, frozen, case_evidence, histor
                 "tool": "ais_bench",
                 "subcommand": task["compilation"]["config"]["subcommand"],
                 "cases": cases,
+                **selected_policy(choices),
                 "case_count": len(cases),
             }
             raw = canonical_manifest(combined)
             summary = scored_summary(raw, task, require_attempt_group=True)
+            selected_ids = {ref["id"] for entry in index for ref in entry["attempts"]}
+            history = []
+            for prior in records:
+                if (
+                    prior.dataset_key != dataset
+                    or getattr(prior, "repeat_index", 1) != task.get("repeat_index", 1)
+                    or str(prior.id) in selected_ids
+                    or not prior.object_key
+                ):
+                    continue
+                metadata = prior.tool_metadata or {}
+                if metadata.get("process_trial"):
+                    metadata = {"archived_trial": metadata["process_trial"]}
+                history.append({**metadata, "case_id": prior.sample_id, "attempt": prior.attempt_no})
+            projection = await project_for_report(
+                session, settings, run_id, task, summary, combined, history, records, frozen=frozen
+            )
+            if projection and len(origins) == 1 and None not in origins:
+                mean = await asyncio.to_thread(_selected_mean, settings, run_id, task, origins, choices)
+                if mean:
+                    projection["process_metrics"]["metrics"]["mean_score"] = mean
             sha = checksum(combined)
             index_number = task.get("repeat_index", 1)
             folder = "" if index_number == 1 else f"repeat-{index_number}/"
@@ -126,6 +188,7 @@ async def build_follow_up_report(settings, run_id, frozen, case_evidence, histor
                     "context": dataset_context(frozen, task),
                     "archive": {"object_key": key, "sha256": sha, "kind": "follow_up"},
                     "case_index": index,
+                    **projection,
                 }
             )
         complete = all(dataset["validity"] == "complete" for dataset in datasets)

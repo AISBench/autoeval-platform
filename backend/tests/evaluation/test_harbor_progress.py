@@ -4,8 +4,40 @@ import json
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
-from autoeval.planning.planning_transport import HARBOR_PROGRESS_SCRIPT
+import pytest
+
+from autoeval.planning.planning_transport import HARBOR_PROGRESS_SCRIPT, read_container_progress
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["pier", "harbor"])
+async def test_agent_waits_for_first_terminal_record(tool, monkeypatch):
+    from autoeval.planning import planning_observations as observations
+
+    child = SimpleNamespace(id=uuid4(), payload={"samples": [{}]})
+    sessions = MagicMock()
+    session = sessions.return_value.__aenter__.return_value
+    session.scalar = AsyncMock(return_value=SimpleNamespace(id=uuid4(), latest=None))
+    save = AsyncMock(return_value={})
+    monkeypatch.setattr(observations, "save_observation", save)
+    for count, kind, expected in (
+        (0, "live", "等待首个样本"),
+        (0, "final", "未读取到样本"),
+        (1, "live", "已写出 1 个样本"),
+    ):
+        progress = {
+            "source": tool + "_result_files",
+            "job_id": str(child.id),
+            "finish_count": count,
+            "snapshot_kind": kind,
+            "observed_at": "2026-12-25T00:00:00Z",
+        }
+        await observations.publish(sessions, None, uuid4(), child, progress)
+        assert expected in save.await_args.args[3]["progress_description"]
 
 
 def write_json(path, value):
@@ -23,6 +55,43 @@ def run_script(root):
         check=True,
     )
     return json.loads(completed.stdout)
+
+
+@pytest.mark.parametrize("command", ["pier_agent", "harbor_agent"])
+def test_scanned_phases_require_every_trial_and_keep_valid_zero(tmp_path, command):
+    write_json(
+        tmp_path / "spec.json",
+        {
+            "compilation": {"config": {"subcommand": command, "params": {"n_attempts": 2}}},
+            "harbor_dispatch_contract": {"case_ids": ["case-a"]},
+        },
+    )
+    for trial in ("one", "two"):
+        write_json(
+            tmp_path / "output" / "details" / trial / "result.json",
+            {
+                "task_name": "case-a",
+                "trial_name": trial,
+                "config": {"verifier": {"disable": False}},
+                "started_at": "2026-12-25T00:00:00Z",
+                "finished_at": "2026-12-25T00:01:00Z",
+                "agent_execution": {
+                    "started_at": "2026-12-25T00:00:02Z",
+                    "finished_at": "2026-12-25T00:00:22Z",
+                },
+                "agent_result": {"n_output_tokens": 31},
+                "verifier_result": {"rewards": {"reward": 0}},
+            },
+        )
+        payload = run_script(tmp_path)
+        if trial == "one":
+            assert "stages" not in payload
+    for phase in ("inference", "judging"):
+        assert payload["stages"][phase] == {
+            "planned_ids": ["case-a"],
+            "status": "succeeded",
+            "events": [{"sample_id": "case-a", "status": "succeeded"}],
+        }
 
 
 def test_harbor_progress_reports_finished_cases(tmp_path):
@@ -64,6 +133,33 @@ def test_harbor_progress_reports_finished_cases(tmp_path):
         {"sample_id": "case-a", "state": "succeeded"},
         {"sample_id": "case-b", "state": "failed"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_poll_reads_live_verifier_and_result_files_in_one_command(tmp_path):
+    job = SimpleNamespace(submission_key=str(uuid4()))
+    root = tmp_path / job.submission_key
+    write_json(root / "spec.json", {"compilation": {"config": {"subcommand": "harbor_agent"}}})
+    stage = {"planned_ids": ["x"], "events": [], "status": "running"}
+    write_json(
+        root / "progress.json",
+        {"job_id": root.name, "stage": "tool_running", "stages": {"judging": stage}},
+    )
+
+    def command(argv):
+        assert argv[-2].endswith("/" + root.name)
+        return subprocess.check_output([sys.executable, "-c", argv[-3], str(root), argv[-1]])
+
+    adapter = SimpleNamespace(command=MagicMock(side_effect=command), container_id="test")
+    result = await read_container_progress(adapter, job)
+    adapter.command.assert_called_once()
+    assert result["source"] == "harbor_result_files"
+    assert result["finish_count"] == 0
+    assert result["stages"]["judging"] == stage
+    (root / "spec.json").unlink()
+    other = {"job_id": root.name, "source": "aisbench_native_predictions", "finish_count": 1}
+    write_json(root / "progress.json", other)
+    assert await read_container_progress(adapter, job) == other
 
 
 def test_harbor_progress_passes_through_other_subcommands(tmp_path):

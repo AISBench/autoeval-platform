@@ -7,15 +7,20 @@ from autoeval.catalog.adaptor_versions import EXECUTION_ADAPTORS
 from autoeval.catalog.datasets import DatasetManifest, manifest_dataset_matches, read_manifest
 from autoeval.catalog.standard_inputs import StandardInputCompilation, StandardInputVersion
 from autoeval.planning.planning_engine import PLANNER_REVISION, apply_concurrency, selected_samples
-from autoeval.resources.models import TargetBinding
 from autoeval.resources.node_inventory import checked_aliases, planning_config
+from autoeval.resources.target_versions import (
+    current_target,
+    frozen_version_id,
+    snapshot_pin,
+    version_pin,
+)
 
 
 async def target_data(session, target_id):
-    target = await session.get(TargetBinding, target_id)
+    target = await current_target(session, target_id)
     if target is None:
         raise HTTPException(404, "Target not found")
-    return {"base_url": target.base_url, "model": target.remote_model}
+    return {"base_url": target.base_url, "model": target.remote_model, **version_pin(target)}
 
 
 async def resolve_inputs(session, settings, body, *, preflight=False, preview=False):
@@ -27,12 +32,14 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
     from autoeval.catalog.registry import Asset, AssetVersion
 
     target = await target_data(session, body.target_id)
+    pin = snapshot_pin(target)
+    target.pop("target_version_id", None)
     from autoeval.planning.schemas import PerformanceTask
 
     if isinstance(body, PerformanceTask):
         from autoeval.evaluation.performance import performance_inputs
 
-        return performance_inputs(settings, body, target)
+        return {**performance_inputs(settings, body, target), **pin}
     try:
         inventory = planning_config(settings)
         aliases = await checked_aliases(session, inventory)
@@ -49,8 +56,7 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
         if not compilation or not manifest:
             raise HTTPException(
                 404,
-                "Compilation or manifest not found. "
-                "请先为该数据集登记样本清单与评分规则后再提交。",
+                "Compilation or manifest not found. 请先为该数据集登记样本清单与评分规则后再提交。",
             )
         version = await session.get(AssetVersion, manifest.dataset_version_id)
         asset_row = await session.get(Asset, version.asset_id)
@@ -94,8 +100,11 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                 422,
                 "Compilation uses an unsupported adaptor revision. 请重新生成该数据集的执行配置。",
             )
-        if (compiled.get("credential_binding") or {}).get("target_id") != str(body.target_id):
+        binding = compiled.get("credential_binding") or {}
+        if binding.get("target_id") != str(body.target_id):
             raise HTTPException(422, "Compilation belongs to another target")
+        if frozen_version_id(binding) != pin.get("target_version_id", str(body.target_id)):
+            raise HTTPException(409, "模型服务配置已更新，请重新编译执行配置")
         source_input = await session.get(StandardInputVersion, compilation.input_id)
         if source_input.benchmark != ("GPQA_Diamond" if spec.dataset == "GPQA" else spec.dataset):
             raise HTTPException(422, "Compilation dataset identity mismatch")
@@ -350,9 +359,7 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                 "revision": source_input.revision,
                 "repository": source_input.repository,
                 "benchmark": source_input.benchmark,
-                "file": copy.deepcopy(
-                    source_input.payload.get("files", {}).get("baseline.json")
-                ),
+                "file": copy.deepcopy(source_input.payload.get("files", {}).get("baseline.json")),
             },
             "manifest_sha256": manifest.sha256,
             "profile_sha256": profile.sha256,
@@ -369,6 +376,7 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
         tasks.append(task)
     return {
         **body.model_dump(mode="json"),
+        **pin,
         "target": target,
         "tasks": tasks,
         "planner_revision": PLANNER_REVISION,

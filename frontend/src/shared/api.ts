@@ -136,3 +136,11 @@ export async function apiGetOptions<T>(path: string, signal?: AbortSignal): Prom
   }
   return { data: rows as T, next_offset: null };
 }
+
+export async function apiUploadBinary<T>(path: string, file: File): Promise<T> {
+  const response = await fetch(`/api/autoeval/v1${path}`, {
+    method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
+  });
+  if (!response.ok) throw await readError(response);
+  return (await response.json()).data as T;
+}

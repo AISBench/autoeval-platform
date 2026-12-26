@@ -379,8 +379,6 @@ async def test_planning_options_hides_test_profile_manifests_unless_include_test
 
         async def scalars(self, statement):
             sql = str(statement).lower()
-            if "standard_input_compilation" in sql:
-                return [compilation]
             if "compilation_display_name" in sql:
                 return []
             if "planning_artifact" in sql:
@@ -406,6 +404,8 @@ async def test_planning_options_hides_test_profile_manifests_unless_include_test
                 return Result([])
             if "standard_input_compilation" in sql and "evaluation_profile" in sql:
                 return Result([(compilation_id, profile)])
+            if "standard_input_compilation" in sql:
+                return Result([(compilation, False)])
             return await super().execute(statement)
 
     request = SimpleNamespace(

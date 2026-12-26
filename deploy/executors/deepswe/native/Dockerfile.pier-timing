@@ -1,0 +1,4 @@
+ARG BASE
+FROM ${BASE}
+COPY mini_timing.py /opt/autoeval/mini_timing.py
+RUN /opt/venvs/mini-swe-agent/bin/python /opt/autoeval/mini_timing.py

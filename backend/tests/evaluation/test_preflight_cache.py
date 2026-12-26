@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -10,6 +11,56 @@ from autoeval.planning import planning_worker, preflight_cache
 from autoeval.planning.artifacts import current_preflight
 from autoeval.planning.planning_transport import execution_template, select_execution_template
 from autoeval_runtime import planning_runtime
+
+
+@pytest.mark.asyncio
+async def test_archive_reader_recovery_never_submits_and_validates_before_install():
+    from autoeval.planning.planning_transport import IsolatedPlanningContainer
+
+    runner = SimpleNamespace(
+        restore_archive_reader=True,
+        validate=AsyncMock(side_effect=ValueError("wrong container")),
+        install_runtime=AsyncMock(),
+        _invoke=AsyncMock(return_value={"state": "succeeded"}),
+    )
+    key = str(uuid4())
+    with pytest.raises(ValueError, match="wrong container"):
+        await IsolatedPlanningContainer.lookup(runner, key)
+    runner.install_runtime.assert_not_awaited()
+    runner.validate.side_effect = None
+    for _ in range(2):
+        assert (await IsolatedPlanningContainer.lookup(runner, key)).state == "succeeded"
+    runner.install_runtime.assert_awaited_once()
+    runner._invoke.assert_awaited_with("status", key)
+
+
+@pytest.mark.asyncio
+async def test_pier_rootless_owner_only_for_pier_run(monkeypatch, tmp_path):
+    import runpy
+    import sys
+
+    env = SimpleNamespace(_chown_to_host_user=None)
+    module = SimpleNamespace(DockerEnvironment=env)
+    monkeypatch.setitem(sys.modules, "pier.environments.docker.docker", module)
+    for args in (["pier", "check"], ["harbor", "run"], ["pier", "run"]):
+        monkeypatch.setattr(sys, "argv", args)
+        assert env._chown_to_host_user is None
+        script = tmp_path / args[0]
+        script.write_text(planning_runtime.PIER_ROOTLESS_HOOK)
+        runpy.run_path(str(script))
+    api = SimpleNamespace(exec=AsyncMock())
+    await env._chown_to_host_user(api, "/logs/a b", recursive=True)
+    api.exec.assert_awaited_once_with("chown -hR 0:0 -- '/logs/a b'", user="root")
+
+
+def test_protected_retry_retains_only_unchanged_metadata():
+    from autoeval.planning.planning_observations import retain_protected_previews
+
+    entry = {"path": "output/a.json", "size": 1300000}
+    previous = dict(entry, state="protected")
+    items = [entry, dict(entry, size=7), dict(entry, path="b"), dict(entry, content="x")]
+    assert retain_protected_previews(items, [previous]) == [previous, *items[1:]]
+    assert "state" not in entry
 
 
 @pytest.mark.asyncio
@@ -605,6 +656,15 @@ def test_adaptor_options_follow_cli_help(monkeypatch, help_output, expected):
 def test_adaptor_cli_flags_fall_back_to_installed_revision(monkeypatch, current):
     revision = planning_runtime.DEEPSWE_ADAPTOR if current else planning_runtime.ADAPTOR_REVISION
     monkeypatch.setattr(planning_runtime, "installed_revision", lambda _: revision)
+    assert planning_runtime.adaptor_options() == (["--local"] if current else [])
+    monkeypatch.setattr(planning_runtime, "adaptor_command", lambda: ["pinned-cli"])
+    run = MagicMock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(planning_runtime.subprocess, "run", run)
+    assert planning_runtime.check_tool_environment({"subcommand": "harbor_agent", "params": {}})
+    argv = run.call_args.args[0]
+    assert argv[:-1] == planning_runtime.configured_adaptor(argv[2])
+    assert argv[:2] == ["pinned-cli", "--config"] and argv[-1] == "--preflight-only"
+    assert ("--local" in argv) is current
     monkeypatch.setattr(
         planning_runtime.subprocess,
         "run",
@@ -646,7 +706,103 @@ def test_check_tool_environment_uses_shared_adaptor_options(monkeypatch, tmp_pat
     assert calls[-1][calls[-1].index("--python") + 1] == "/opt/venv/bin/python"
 
 
-def test_offline_image_requires_registered_archive_and_pinned_identity(tmp_path):
+def test_process_adaptor_pin_and_preflight(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from autoeval.catalog.adaptor_versions import EXECUTION_ADAPTORS, PROCESS_ADAPTOR
+
+    root = Path(__file__).resolve().parents[3]
+    monkeypatch.syspath_prepend(str(root / "deploy/executors/deepswe/native"))
+    from source_lock import source_lock
+
+    released = source_lock(False)
+    candidate = source_lock(True)
+    assert released["sources"]["adaptor"]["revision"] == planning_runtime.DEEPSWE_ADAPTOR
+    assert candidate["sources"]["adaptor"]["revision"] == PROCESS_ADAPTOR
+    assert "images_manifest" not in candidate
+    assert EXECUTION_ADAPTORS == planning_runtime.EXECUTION_ADAPTORS
+    task = {"compilation": {
+        "adaptor_revision": PROCESS_ADAPTOR,
+        "config": {"subcommand": "llm_accuracy", "params": {"ais_bench_root": str(tmp_path)}},
+    }}
+    monkeypatch.setattr(planning_runtime, "installed_revision", lambda _: None)
+    assert planning_runtime.tool_available(task)[1] == ["process_adaptor_mismatch"]
+    monkeypatch.setattr(planning_runtime, "installed_revision", lambda _: PROCESS_ADAPTOR)
+    monkeypatch.setattr(planning_runtime, "_module_importable", lambda *_: True)
+    assert planning_runtime.adaptor_options() == ["--local"]
+    assert "process_adaptor_mismatch" not in planning_runtime.tool_available(task)[1]
+    previous = planning_runtime.PROCESS_ADAPTORS[0]
+    task["compilation"]["adaptor_revision"] = previous
+    assert planning_runtime.tool_available(task)[1] == ["process_adaptor_mismatch"]
+    monkeypatch.setattr(planning_runtime, "installed_revision", lambda _: previous)
+    assert "process_adaptor_mismatch" not in planning_runtime.tool_available(task)[1]
+    assert planning_runtime.adaptor_options() == ["--local"]
+
+
+@pytest.mark.skipif(not hasattr(os, "fwalk"), reason="Linux execution container")
+def test_mask_generated_configs_only(tmp_path):
+    from autoeval_runtime.debug_files import scrub_generated_configs
+
+    output = tmp_path / "output"
+    secret = "dummy-credential"
+    outside = tmp_path / "original.py"
+    outside.write_text(secret)
+    for path in (output / ".adaptor/tool.py", output / "run/configs/runtime.py"):
+        path.parent.mkdir(parents=True)
+        path.write_text(f"key = '{secret}'\nother = 1\n")
+    (output / ".adaptor/link.py").symlink_to(outside)
+    os.link(outside, output / "run/configs/other.py")
+    (output / "other").symlink_to(tmp_path, target_is_directory=True)
+    (output / "answer.py").write_text(secret)
+    log = output / "adaptor.log"
+    log.write_text(f"adaptor: {secret}\n")
+    assert scrub_generated_configs(output, secret) == 3
+    assert scrub_generated_configs(output, secret) == 0
+    assert log.read_text() == "adaptor: [REDACTED]\n"
+    assert path.read_text() == "key = '[REDACTED]'\nother = 1\n"
+    assert outside.read_text() == (output / "answer.py").read_text() == secret
+
+
+@pytest.mark.parametrize("model", ["model", "volcengine/model", "org/model"])
+def test_mini_gateway_keeps_model_route(model):
+    routed = planning_runtime.openai_gateway_model(model)
+    assert routed == "openai/" + model
+    assert planning_runtime.openai_gateway_model(routed) == routed
+
+
+def test_manual_pier_image_uses_its_own_interpreter(monkeypatch):
+    executable = "/opt/venvs/pier/bin/python"
+    task = {
+        "compilation": {"config": {"subcommand": "pier_agent", "params": {}}},
+        "execution_template": {"family": "pier"},
+    }
+    monkeypatch.setattr(planning_runtime, "scenario_python", lambda *args: executable)
+    monkeypatch.setattr(
+        planning_runtime, "pier_available", lambda p: p["python_executable"] == executable
+    )
+    monkeypatch.setattr(planning_runtime, "pier_actual_version", lambda p: "0.3.1")
+    assert planning_runtime.uses_scenario_python(task)
+    assert planning_runtime.tool_available(task) == ("0.3.1", [], [])
+    assert task["compilation"]["config"]["params"] == {}
+
+
+def test_warmup_payment_error_diagnostic_is_bounded_and_redacted(tmp_path):
+    path = tmp_path / "job/logs/infer/model/sample.out"
+    path.parent.mkdir(parents=True)
+    diagnostic = planning_runtime.missing_prediction_diagnostic
+    fallback = diagnostic(tmp_path)
+    path.write_bytes(b"Payment Required")
+    assert diagnostic(tmp_path) == fallback
+    error = b"TINFER-RUNTIME-001 all warmup requests failed: Payment Required secret"
+    path.write_bytes(error + b"\n" + b"x" * 65536)
+    assert diagnostic(tmp_path) == fallback
+    path.write_bytes(b"x" * 65536 + b"\n" + error)
+    assert "Payment Required" in diagnostic(tmp_path)
+    assert "secret" not in diagnostic(tmp_path)
+
+
+@pytest.mark.parametrize("family", ["harbor", "pier"])
+def test_offline_image_requires_registered_archive_and_pinned_identity(tmp_path, family):
     from autoeval.planning.planning_transport import (
         IsolatedPlanningContainer,
         NodeEnvironmentUnavailable,
@@ -664,14 +820,21 @@ def test_offline_image_requires_registered_archive_and_pinned_identity(tmp_path)
     }
     path = tmp_path / "inventory.json"
     settings = SimpleNamespace(planning_container_config=str(path))
-    task = {"dataset": "DeepSWE", "tool": {"revision": "rev"}, "compilation": {"config": {}}}
-    inventory = {node: {"executors": {"harbor@rev": entry}}}
+    task = {
+        "dataset": "DeepSWE",
+        "tool": {"revision": "rev"},
+        "compilation": {"config": {"subcommand": family + "_agent"}},
+    }
+    inventory = {node: {"executors": {family + "@rev": entry}}}
     path.write_text(json.dumps(inventory))
     with pytest.raises(ValueError, match="archive"):
         execution_template(settings, node, task)
     entry["readonly_mounts"] = [image["archive"]]
     path.write_text(json.dumps(inventory))
-    assert execution_template(settings, node, task)["case_image"] == image
+    template = execution_template(settings, node, task)
+    assert template["case_image"] == image
+    assert template["family"] == family
+    assert template["rootless_docker_helper"] == "/opt/helper"
 
     runner = MagicMock()
     runner.output_probe = False
@@ -747,7 +910,8 @@ def test_automation_sampling_preserves_guarded_request_and_rejects_conflicts(mon
         "agent_import_path": "automationbench_adapter.agent:AutomationBenchOfficialAgent",
         "agent_kwargs": {"sampling_args": args},
     }
-    planning_runtime.prepare_automation_sampling({**params, "api_base": "https://example.org"})
+    with pytest.raises(planning_runtime.AutomationSamplingMismatch):
+        planning_runtime.prepare_automation_sampling({**params, "api_base": "https://example.org"})
     assert args["max_tokens"] == 100
     planning_runtime.prepare_automation_sampling(params)
     planning_runtime.prepare_automation_sampling(params)
@@ -757,6 +921,22 @@ def test_automation_sampling_preserves_guarded_request_and_rejects_conflicts(mon
     with pytest.raises(planning_runtime.AutomationSamplingMismatch):
         planning_runtime.prepare_automation_sampling(params)
     assert args["max_tokens"] == 101
+
+
+def test_automation_explicit_gateway_never_uses_agent_default(monkeypatch):
+    monkeypatch.delenv("AE_ACCEPTANCE_MAX_REQUESTS", raising=False)
+    params = {
+        "api_base": "https://example.org/v1/",
+        "agent_import_path": "automationbench_adapter.agent:AutomationBenchOfficialAgent",
+        "agent_kwargs": {"sampling_args": {"max_tokens": 32}},
+    }
+    planning_runtime.prepare_automation_sampling(params)
+    assert params["agent_kwargs"] == {
+        "base_url": "https://example.org/v1", "sampling_args": {"max_tokens": 32}
+    }
+    for base in (None, "https://api.deepseek.com/v1"):
+        with pytest.raises(planning_runtime.AutomationSamplingMismatch):
+            planning_runtime.prepare_automation_sampling(dict(params, api_base=base))
 
 
 @pytest.mark.parametrize("mounted", [True, False])

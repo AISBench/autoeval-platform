@@ -230,6 +230,7 @@ async def evaluation_run_detail(sessions, settings, run_id):
                             "max_model_requests",
                             "target_id",
                             "model_version_id",
+                            "process_tokenizer",
                             "remote_model",
                             "resource_id",
                             "resource_kind",

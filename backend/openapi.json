@@ -1352,7 +1352,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_RunMonitorView_"
+                }
               }
             }
           },
@@ -5328,6 +5330,177 @@
         }
       }
     },
+    "/api/autoeval/v1/models/{model_id}/tokenizers": {
+      "get": {
+        "tags": [
+          "models"
+        ],
+        "summary": "List Tokenizers",
+        "operationId": "list_tokenizers_api_autoeval_v1_models__model_id__tokenizers_get",
+        "parameters": [
+          {
+            "name": "model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Model Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenizerResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Upload Tokenizer",
+        "description": "Upload the raw UTF-8 tokenizer.json as a new immutable version.",
+        "operationId": "upload_tokenizer_api_autoeval_v1_models__model_id__tokenizers_post",
+        "parameters": [
+          {
+            "name": "model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Model Id"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^[\\p{L}\\p{N}][\\p{L}\\p{N}._+-]*$",
+              "title": "Version"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenizerResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/models/{model_id}/versions/{model_version_id}/tokenizer": {
+      "put": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Bind Tokenizer",
+        "operationId": "bind_tokenizer_api_autoeval_v1_models__model_id__versions__model_version_id__tokenizer_put",
+        "parameters": [
+          {
+            "name": "model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Model Id"
+            }
+          },
+          {
+            "name": "model_version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Model Version Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindTokenizer"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenizerResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/autoeval/v1/credentials": {
       "post": {
         "tags": [
@@ -5475,7 +5648,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/PageEnvelope_ServiceView_"
+                }
               }
             }
           },
@@ -7655,6 +7830,199 @@
         }
       }
     },
+    "/api/autoeval/v1/reports/{report_id}/process-metrics/cases": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Process Cases",
+        "operationId": "process_cases_api_autoeval_v1_reports__report_id__process_metrics_cases_get",
+        "parameters": [
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Report Id"
+            }
+          },
+          {
+            "name": "dataset_key",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dataset Key"
+            }
+          },
+          {
+            "name": "repeat_index",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 10,
+              "minimum": 1,
+              "default": 1,
+              "title": "Repeat Index"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "selected",
+                "cumulative"
+              ],
+              "type": "string",
+              "default": "selected",
+              "title": "Scope"
+            }
+          },
+          {
+            "name": "dimension",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "input",
+                "output",
+                "total",
+                "reasoning",
+                "think",
+                "content",
+                "other",
+                "think_estimated",
+                "content_estimated",
+                "other_estimated"
+              ],
+              "type": "string",
+              "default": "total",
+              "title": "Dimension"
+            }
+          },
+          {
+            "name": "lower",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Lower"
+            }
+          },
+          {
+            "name": "upper",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Upper"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "type": "string",
+              "default": "desc",
+              "title": "Order"
+            }
+          },
+          {
+            "name": "outcome",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "all",
+                "scored",
+                "correct",
+                "zero",
+                "failed",
+                "timeout",
+                "truncated",
+                "selection_verified",
+                "selection_correct",
+                "selection_wrong"
+              ],
+              "type": "string",
+              "default": "all",
+              "title": "Outcome"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 25,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_ProcessPage_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/autoeval/v1/runs/{run_id}/badcase-comparison": {
       "get": {
         "tags": [
@@ -8360,6 +8728,34 @@
         ],
         "title": "BatchCaseSelection"
       },
+      "BindTokenizer": {
+        "properties": {
+          "tokenizer_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokenizer Id"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tokenizer_id",
+          "expected_revision"
+        ],
+        "title": "BindTokenizer"
+      },
       "BindingOverride": {
         "properties": {
           "name": {
@@ -8718,8 +9114,8 @@
           "tool_root": {
             "type": "string",
             "maxLength": 1024,
-            "minLength": 1,
-            "title": "Tool Root"
+            "title": "Tool Root",
+            "default": ""
           },
           "directory": {
             "type": "string",
@@ -8738,7 +9134,6 @@
         "required": [
           "name",
           "execution",
-          "tool_root",
           "directory",
           "concurrency"
         ],
@@ -8893,7 +9288,7 @@
           },
           "adaptor_revision": {
             "type": "string",
-            "pattern": "^(?:1fb877ace4a087cb805e9a3d5878dcce6349bc35|955089ab32ef696c231d628f5ad0d9da28f430c4|db6bf10c61d28d37da32b1b122ba2c216bc8c3b7|e5fc4f8f8f08bc06c933b2d0b95c34db02f26e32)$",
+            "pattern": "^(?:1fb877ace4a087cb805e9a3d5878dcce6349bc35|955089ab32ef696c231d628f5ad0d9da28f430c4|db6bf10c61d28d37da32b1b122ba2c216bc8c3b7|dab837b8d14c4c71944478563616dbdcb7f15a72|3b9d0b0686a47e3e8292d4a97757525271b20876|5d78e6b5eac8ce652b4477459858c08c8082a1d6|e5fc4f8f8f08bc06c933b2d0b95c34db02f26e32)$",
             "title": "Adaptor Revision",
             "description": "省略时，DeepSWE 选用原生 Agent 镜像对应的适配器，其他基准沿用其默认适配器。"
           },
@@ -9409,6 +9804,36 @@
         "title": "ConnectivityRequest",
         "description": "下载端连通测试：在真正发起下载的 Worker 上探测发布对象。"
       },
+      "CountCoverage": {
+        "properties": {
+          "hits": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hits"
+          },
+          "observed": {
+            "type": "integer",
+            "title": "Observed"
+          },
+          "expected": {
+            "type": "integer",
+            "title": "Expected"
+          }
+        },
+        "type": "object",
+        "required": [
+          "hits",
+          "observed",
+          "expected"
+        ],
+        "title": "CountCoverage"
+      },
       "CreateConfig": {
         "properties": {
           "config_key": {
@@ -9770,6 +10195,30 @@
           "target"
         ],
         "title": "DatasetMount"
+      },
+      "DatasetReport": {
+        "properties": {
+          "dataset_key": {
+            "type": "string",
+            "title": "Dataset Key"
+          },
+          "process_metrics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProcessMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "dataset_key"
+        ],
+        "title": "DatasetReport"
       },
       "DatasetSelection": {
         "properties": {
@@ -10441,6 +10890,23 @@
         ],
         "title": "Envelope[ProbeReconciled]"
       },
+      "Envelope_ProcessPage_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ProcessPage"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "Envelope[ProcessPage]"
+      },
       "Envelope_ReportView_": {
         "properties": {
           "data": {
@@ -10457,6 +10923,23 @@
           "request_id"
         ],
         "title": "Envelope[ReportView]"
+      },
+      "Envelope_RunMonitorView_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/RunMonitorView"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "Envelope[RunMonitorView]"
       },
       "Envelope_SubmittedRun_": {
         "properties": {
@@ -11432,6 +11915,49 @@
         ],
         "title": "FrozenConfigSpec"
       },
+      "FrozenTokenizer": {
+        "properties": {
+          "model_version_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Model Version Id"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256"
+          },
+          "size": {
+            "type": "integer",
+            "maximum": 20971520.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Size"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "model_version_id",
+          "id",
+          "version",
+          "sha256",
+          "size",
+          "revision"
+        ],
+        "title": "FrozenTokenizer"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -12060,6 +12586,27 @@
         ],
         "title": "ModelCreate"
       },
+      "MonitorDataset": {
+        "properties": {
+          "stages": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/StageObservation"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stages"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "title": "MonitorDataset"
+      },
       "MonitoredInput": {
         "properties": {
           "config_version_id": {
@@ -12328,6 +12875,39 @@
           "request_id"
         ],
         "title": "PageEnvelope[SSHNodeView]"
+      },
+      "PageEnvelope_ServiceView_": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceView"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "next_offset",
+          "request_id"
+        ],
+        "title": "PageEnvelope[ServiceView]"
       },
       "Parameters": {
         "properties": {
@@ -12817,6 +13397,265 @@
         ],
         "title": "ProbeReconciled"
       },
+      "ProcessCase": {
+        "properties": {
+          "round_coverage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoundCoverage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "sample_id": {
+            "type": "string",
+            "title": "Sample Id"
+          },
+          "failed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed"
+          },
+          "timeout": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timeout"
+          },
+          "truncated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Truncated"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "usage": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Usage"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "sample_id",
+          "failed",
+          "timeout",
+          "truncated",
+          "value",
+          "usage"
+        ],
+        "title": "ProcessCase"
+      },
+      "ProcessMetric": {
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "numerator": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Numerator"
+          },
+          "denominator": {
+            "type": "integer",
+            "title": "Denominator"
+          },
+          "observed": {
+            "type": "integer",
+            "title": "Observed"
+          },
+          "expected": {
+            "type": "integer",
+            "title": "Expected"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "missing_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missing Reason"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "value",
+          "unit",
+          "numerator",
+          "denominator",
+          "observed",
+          "expected",
+          "source",
+          "missing_reason"
+        ],
+        "title": "ProcessMetric"
+      },
+      "ProcessMetrics": {
+        "properties": {
+          "observation_rule": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observation Rule"
+          },
+          "tokenizer_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "used",
+                  "insufficient_evidence",
+                  "unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokenizer Status"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "agent": {
+            "type": "boolean",
+            "title": "Agent"
+          },
+          "metrics": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ProcessMetric"
+            },
+            "type": "object",
+            "title": "Metrics"
+          },
+          "selected": {
+            "$ref": "#/components/schemas/TokenScope"
+          },
+          "cumulative": {
+            "$ref": "#/components/schemas/TokenScope"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "agent",
+          "metrics",
+          "selected",
+          "cumulative"
+        ],
+        "title": "ProcessMetrics"
+      },
+      "ProcessPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ProcessCase"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "ProcessPage"
+      },
       "ProfileInput": {
         "properties": {
           "profile_key": {
@@ -13060,8 +13899,72 @@
         ],
         "title": "ReportPage"
       },
+      "ReportQuality": {
+        "properties": {
+          "report_id": {
+            "type": "string",
+            "title": "Report Id"
+          },
+          "dataset_key": {
+            "type": "string",
+            "title": "Dataset Key"
+          },
+          "repeat_index": {
+            "type": "integer",
+            "title": "Repeat Index"
+          },
+          "repeat_count": {
+            "type": "integer",
+            "title": "Repeat Count"
+          },
+          "counts": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CountCoverage"
+            },
+            "type": "object",
+            "title": "Counts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "report_id",
+          "dataset_key",
+          "repeat_index",
+          "repeat_count",
+          "counts"
+        ],
+        "title": "ReportQuality"
+      },
+      "ReportVersion": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "version"
+        ],
+        "title": "ReportVersion"
+      },
       "ReportView": {
         "properties": {
+          "process_tokenizer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FrozenTokenizer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "task_type": {
             "type": "string",
             "enum": [
@@ -13086,8 +13989,7 @@
             "anyOf": [
               {
                 "items": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/DatasetReport"
                 },
                 "type": "array"
               },
@@ -13096,6 +13998,20 @@
               }
             ],
             "title": "Dataset Results"
+          },
+          "versions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ReportVersion"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Versions"
           },
           "id": {
             "type": "string",
@@ -13316,6 +14232,32 @@
         ],
         "title": "ReviewInput"
       },
+      "RoundCoverage": {
+        "properties": {
+          "observed": {
+            "type": "integer",
+            "title": "Observed"
+          },
+          "expected": {
+            "type": "integer",
+            "title": "Expected"
+          },
+          "missing": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Missing"
+          }
+        },
+        "type": "object",
+        "required": [
+          "observed",
+          "expected",
+          "missing"
+        ],
+        "title": "RoundCoverage"
+      },
       "RunListItem": {
         "properties": {
           "id": {
@@ -13373,6 +14315,51 @@
           "remote_model"
         ],
         "title": "RunListItem"
+      },
+      "RunMonitorView": {
+        "properties": {
+          "stages": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/StageObservation"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stages"
+          },
+          "datasets": {
+            "items": {
+              "$ref": "#/components/schemas/MonitorDataset"
+            },
+            "type": "array",
+            "title": "Datasets"
+          },
+          "quality": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ReportQuality"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quality"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "datasets"
+        ],
+        "title": "RunMonitorView"
       },
       "SSHCredential": {
         "properties": {
@@ -13663,6 +14650,43 @@
       },
       "ServiceUpdate": {
         "properties": {
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "remote_model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remote Model"
+          },
+          "credential_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Ref"
+          },
           "service_kind": {
             "anyOf": [
               {
@@ -13690,11 +14714,114 @@
             "default": false
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "service_name"
         ],
         "title": "ServiceUpdate"
+      },
+      "ServiceView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "model_id": {
+            "type": "string",
+            "title": "Model Id"
+          },
+          "model_key": {
+            "type": "string",
+            "title": "Model Key"
+          },
+          "model_name": {
+            "type": "string",
+            "title": "Model Name"
+          },
+          "model_version_id": {
+            "type": "string",
+            "title": "Model Version Id"
+          },
+          "model_version": {
+            "type": "string",
+            "title": "Model Version"
+          },
+          "tokenizer_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokenizer Version"
+          },
+          "default_config_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Config Version Id"
+          },
+          "base_url": {
+            "type": "string",
+            "title": "Base Url"
+          },
+          "remote_model": {
+            "type": "string",
+            "title": "Remote Model"
+          },
+          "service_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "local",
+                  "official"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Kind"
+          },
+          "service_name": {
+            "type": "string",
+            "title": "Service Name"
+          },
+          "archived": {
+            "type": "boolean",
+            "title": "Archived"
+          },
+          "credential_configured": {
+            "type": "boolean",
+            "title": "Credential Configured"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "model_id",
+          "model_key",
+          "model_name",
+          "model_version_id",
+          "model_version",
+          "default_config_version_id",
+          "base_url",
+          "remote_model",
+          "service_kind",
+          "service_name",
+          "archived",
+          "credential_configured"
+        ],
+        "title": "ServiceView"
       },
       "SharedImage": {
         "properties": {
@@ -13735,6 +14862,116 @@
           "tool_root"
         ],
         "title": "SharedImage"
+      },
+      "StageObservation": {
+        "properties": {
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "stale": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stale"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "finish_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finish Count"
+          },
+          "total_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Count"
+          },
+          "failed_count": {
+            "type": "integer",
+            "title": "Failed Count"
+          },
+          "timeout_count": {
+            "type": "integer",
+            "title": "Timeout Count"
+          },
+          "cancelled_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancelled Count"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "status",
+          "finish_count",
+          "total_count",
+          "failed_count",
+          "timeout_count"
+        ],
+        "title": "StageObservation"
       },
       "StandardConfigOption": {
         "properties": {
@@ -14427,6 +15664,143 @@
           "failed_cancelled"
         ],
         "title": "TaskStatistics"
+      },
+      "TokenScope": {
+        "properties": {
+          "metrics": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ProcessMetric"
+            },
+            "type": "object",
+            "title": "Metrics"
+          },
+          "case_token_distribution": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ProcessMetric"
+            },
+            "type": "object",
+            "title": "Case Token Distribution"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metrics",
+          "case_token_distribution"
+        ],
+        "title": "TokenScope"
+      },
+      "TokenizerBinding": {
+        "properties": {
+          "model_version_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Model Version Id"
+          },
+          "model_version": {
+            "type": "string",
+            "title": "Model Version"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "tokenizer_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokenizer Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "model_version_id",
+          "model_version",
+          "revision",
+          "tokenizer_id"
+        ],
+        "title": "TokenizerBinding"
+      },
+      "TokenizerCatalog": {
+        "properties": {
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/TokenizerVersion"
+            },
+            "type": "array",
+            "title": "Versions"
+          },
+          "bindings": {
+            "items": {
+              "$ref": "#/components/schemas/TokenizerBinding"
+            },
+            "type": "array",
+            "title": "Bindings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "versions",
+          "bindings"
+        ],
+        "title": "TokenizerCatalog"
+      },
+      "TokenizerResult": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/TokenizerCatalog"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "TokenizerResult"
+      },
+      "TokenizerVersion": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "sha256",
+          "size",
+          "created_at"
+        ],
+        "title": "TokenizerVersion"
       },
       "ToolContract": {
         "properties": {

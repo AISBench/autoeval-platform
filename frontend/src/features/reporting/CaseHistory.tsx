@@ -67,8 +67,9 @@ function attemptDuration(seconds: number | null | undefined, taskView: boolean, 
   return taskView ? formatDuration(seconds, true) : `${seconds} 秒`;
 }
 
-export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, taskView = false, hasOutcome = false, filterRequest, showPending, onRetry, onBatchRetry }: {
+export function CaseHistory({ initialRun = "", initialSample = "", datasets = [], fixedDataset, taskView = false, hasOutcome = false, filterRequest, showPending, onRetry, onBatchRetry }: {
   initialRun?: string;
+  initialSample?: string;
   datasets?: Measurement[];
   fixedDataset?: string;
   taskView?: boolean;
@@ -118,7 +119,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
   const evidenceDialog = useRef<HTMLDialogElement>(null);
   const [run, setRun] = useState(initialRun);
   const [stateFilter, setStateFilter] = useState("");
-  const [sample, setSample] = useState("");
+  const [sample, setSample] = useState(initialSample);
   const [pageSize, setPageSize] = useState(20);
   const [query, setQuery] = useState<Query | null>(null);
   const [rows, setRows] = useState<Attempt[]>([]);
@@ -133,7 +134,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
   useEffect(() => {
     if (initialRun) {
       setRun(initialRun);
-      setQuery({ run: initialRun, sample: "", state: "", offset: 0, size: pageSize });
+      setQuery({ run: initialRun, sample: initialSample, state: "", offset: 0, size: pageSize });
     }
   }, [initialRun]);
 
