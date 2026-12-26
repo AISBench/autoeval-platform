@@ -2,7 +2,7 @@
 
 ## 28 项指标核对
 
-**v1.5.0 · 2026-12-26**　[RFC #14](https://github.com/AISBench/autoeval-platform/issues/14) 的 28 项指标中，27 项至少有一个远端观测。第 6 项的远端原生选优未通过。每个场景只取 1 例，结果用于验证采集链路，不代表整套数据集精度。
+**v1.5.1 · 2026-12-26**　[RFC #14](https://github.com/AISBench/autoeval-platform/issues/14) 的 28 项指标中，27 项至少有一个远端观测。第 6 项的远端原生选优未通过。主表每个场景取 1 例，另用两个 3 例任务核对实时进度，结果用于验证采集链路，不代表整套数据集精度。
 
 本地验收库、登记的 SSH 节点、火山网关 `volcengine/deepseek-v4.1-flash`，串行运行。GPQA、MMMU-Pro 和 AutomationBench 取 Lite 首例，DeepSWE 两个工具均取 `abs-module-cache-flags`。保留原任务、报告和正式成绩。各项用量单位为 Token，时延单位为秒。
 
@@ -47,16 +47,25 @@
 | DeepSWE · Pier | `5c7c1eda` | 1 | 8,654,340 | 655.888904 / 153.42403 | 80/80 |
 | AutomationBench Lite | `17d2571d` | 1 | 1,128,188 | 141.542392 / 7.861211 | 19/19 |
 
-- **阶段状态**　三个 Agent 均在 Chrome 捕获推理执行中、判分执行中和完成。GPQA、MMMU-Pro 核验终态及短判分起止时间，未捕获执行中。普通问答新增的推理起止窗口仅做模拟测试。未用真实任务制造取消、超时或失败切换。
+- **阶段状态**　三个 Agent 均在 Chrome 捕获推理执行中、判分执行中和完成。普通问答多例任务核验推理和判分起止时间，MMMU-Pro 捕获推理中。批次判分只持续约 1～2 毫秒，未捕获执行中。未用真实任务制造取消、超时或失败切换。
 - **用量与计时**　逐轮模型请求耗时之和与报告一致。Harbor 第 30 轮分词结果与原生计数不一致，保留原生推理和 85 轮可核验分项，不生成整例思考、正文、其他分布。第 17 项使用可核验轮次，正文与其他为估算。选中与累计用量分别复算覆盖、分桶和分位数。非零异常见固定产物，远端没有截断正例。
-- **原生选优**　标准输入可冻结 N 和选择器版本。[配置截图](issue-14/v150-selection.png)来自模拟接口。独立的 GPQA 远端探测指定 `n=2`，HTTP 200 只返回一个候选，没有可核验的选择器和选中记录。选优准确率留空。未将重复请求或平台重试拼成候选。[本地 CPU 原生选优回放](../../backend/tests/reporting/test_process_cpu_replay.py)正确 1/2。
+- **原生选优**　标准输入可冻结 N 和选择器版本。[配置截图](issue-14/v150-selection.png)来自模拟接口。独立的 GPQA 远端探测指定 `n=2`，HTTP 200 只返回一个候选，没有可核验的选择器和选中记录。选优准确率留空。未将重复请求或平台重试拼成候选。[本地 CPU 原生选优回放](../../backend/tests/reporting/test_process_cpu_replay.py)正确 1/2。通过[选优错误样本下钻](issue-14/v151-native-selection.png)核验选择器、选中 ID 和排名分，使用真实 CPU 归档和模拟浏览器接口。
 - **环境**　已恢复本地原执行模板，未变更共享站点。依赖登记见[集成说明](../integrations/unified-output-integration.md#mini-swe-agent-请求计时)。
+
+## 普通问答多样本验收
+
+各取原清单第 2～4 例，独立报告，不与首例合并计分。两份报告均已核验推理、判分时间窗口与各阶段 3/3 终态。工具提供批次判分时间，未提供独立逐例判分计时，第 24 项在这两份报告中留空。
+
+| 数据集与报告 | 正确数 | 总 Token | 平均推理（秒） | 浏览器证据 |
+|---|---:|---:|---:|---|
+| GPQA · `46ac5621` | 3/3 | 5,015 | 10.461475 | [阶段终态](issue-14/v151-gpqa-stage-final.png) |
+| MMMU-Pro · `4ba9d7ae` | 1/3 | 11,952 | 27.102342 | [推理中 1/3](issue-14/v151-mmmu-stage-running.png) · [阶段终态](issue-14/v151-mmmu-stage-final.png) |
 
 ## RFC 原型功能验收
 
 | 功能 | Chrome 验收结果 | 截图 |
 |---|---|---|
-| 任务概览 | GPQA 从累计用量下钻到本版已评分样本，任务和报告均为 546 Token。 | [概览](issue-14/v150-overview.png) · [已评分](issue-14/v150-filtered.png) |
+| 任务概览 | GPQA 从累计用量下钻到本版已评分样本，任务和报告均为 546 Token。 | [任务概览](issue-14/v151-overview.png) · [报告总览](issue-14/v151-report-overview.png) · [已评分](issue-14/v150-filtered.png) |
 | 推理和判分 | 推理与判分独立计数，已归档样本进度另列。 | [GPQA 终态](issue-14/v150-stage.png) · [Harbor 推理](issue-14/v150-harbor-running.png) · [Pier 判分](issue-14/v150-pier-judging.png) · [AutomationBench 判分](issue-14/v150-automation-judging.png) |
 | Token 区间 | GPQA 固定产物模拟接口回放命中 155/198 例，区间为 [0, 20000)。AutomationBench 的真实报告筛选至少 100 万 Token，命中 1 例。 | [GPQA](issue-14/rfc-gpqa-filter.png) · [MMMU-Pro](issue-14/v150-mmmu-filter.png) · [AutomationBench](issue-14/v150-automation-filter.png) |
 | 样本明细 | 切换页签保留本版筛选和用量范围，历次执行单列。逐轮查看计时、拆分和缺失原因。 | [联动](issue-14/v150-linked.png) · [Harbor](issue-14/v150-harbor-rounds.png) · [Pier](issue-14/v150-pier-rounds.png) · [AutomationBench](issue-14/v150-automation-rounds.png) |
