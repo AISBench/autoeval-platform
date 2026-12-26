@@ -213,7 +213,7 @@ def test_singleton_cancelled_and_matched_timing(tmp_path):
     assert result["cases"][0]["process"]["judging_seconds"] >= 0
 
 
-def test_streamed_usage_and_conflicts():
+def test_streamed_usage_and_conflicts(tmp_path):
     class Model:
         async def _parse_usage(self, json_content, output):
             return 2
@@ -236,6 +236,9 @@ def test_streamed_usage_and_conflicts():
         assert asyncio.run(model._parse_usage({"id": "a", **part}, output)) == 2
     row = Handler().get_prediction_result(output)
     assert row["reasoning_tokens"] == 0 and row["inference_seconds"] >= 0
+    stages = {"inference": {"planned_ids": ["a"], "events": [{"status": "succeeded"}]}}
+    observer.llm_stages(tmp_path, stages, {"a": (row, None)})
+    assert stages["inference"]["started_at"] <= stages["inference"]["finished_at"]
     assert row["finish_reason"] == "length" and row["generation_id"] == "request"
     asyncio.run(model._parse_usage({"id": "b"}, output))
     row = Handler().get_prediction_result(output)

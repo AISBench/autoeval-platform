@@ -114,12 +114,17 @@ def observe_predictions(model, handler, api):
         binding = configured_tokenizer()
         parts = {"model": binding[0], "output": output, "size": 0} if binding else None
         reset = _stream.set(parts)
+        started_at = datetime.now(UTC).isoformat()
         start = time.perf_counter()
         try:
             return await generate(self, input_data, max_out_len, output, *args, **kwargs)
         finally:
             with suppress(Exception):
                 output._ae_inference = time.perf_counter() - start
+                output._ae_window = {
+                    "started_at": started_at,
+                    "finished_at": datetime.now(UTC).isoformat(),
+                }
             _stream.reset(reset)
             if parts:
                 with suppress(Exception):
@@ -132,6 +137,8 @@ def observe_predictions(model, handler, api):
         with suppress(Exception):
             if hasattr(output, "_ae_inference"):
                 row["inference_seconds"] = output._ae_inference
+                if hasattr(output, "_ae_window"):
+                    row["ae_inference_window"] = output._ae_window
             state = getattr(output, "_ae_response", {})
             if not state.get("ambiguous") and row.get("success") is True:
                 reason = state.get("finish_reason")
@@ -307,6 +314,9 @@ def llm_stages(folder, stages, found):
         (Path(folder) / "sample-dispatch" / key).is_file() for key in ids if key.isdigit()
     ):
         inference["status"] = _status(inference["events"], len(ids))
+        windows = [row.get("ae_inference_window") for row, _ in found.values()]
+        if set(found) == set(ids) and all(isinstance(w, dict) for w in windows):
+            _phase_window(inference, windows)
     if not ids or set(found) != set(ids) or not all(v[0]["success"] for v in found.values()):
         return
     evaluation = _read(Path(folder) / "phase-progress" / "evaluation")
