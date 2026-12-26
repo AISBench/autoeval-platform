@@ -96,10 +96,11 @@ def normalize_result_identities(result, dataset, config, samples):
     if isinstance(selection, dict) and isinstance(selection.get("samples"), dict):
         groups = selection["samples"]
         mapped = {aliases.get(key, key): group for key, group in groups.items()}
-        if len(groups) == len(mapped) and set(mapped) == sample_ids:
+        # Missing groups reduce coverage. Unknown or colliding IDs invalidate the evidence.
+        if mapped and len(groups) == len(mapped) and mapped.keys() <= sample_ids:
             selection["samples"] = mapped
         else:
-            value.pop("best_of_n",None)
+            value.pop("best_of_n", None)
     recovered_score = False
     for index, case in enumerate(value["cases"]):
         if not isinstance(case, dict):

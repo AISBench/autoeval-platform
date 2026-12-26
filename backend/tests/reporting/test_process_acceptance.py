@@ -319,3 +319,37 @@ def test_selection_outcome_does_not_use_formal_score_or_missing_values():
     ]:
         matches = case_page(rows, "selected", "total", "desc", None, None, outcome=outcome)
         assert [r["sample_id"] for r in matches] == expected
+
+
+def test_partial_native_selection_survives_slice_and_dataset_identity_mapping():
+    from autoeval.reporting.result_identity import normalize_result_identities
+    from autoeval_runtime.planning_runtime import restore_accuracy_indices
+
+    body = json.loads((FIXTURES / "llm.json").read_bytes())["output"]
+    groups = body["best_of_n"]["samples"]
+    del groups["1"]
+    restore_accuracy_indices(body, {"slice_index_to_tool_id": {"0": "7", "1": "9"}})
+    samples = [
+        {"tool_case_id": key, "sample_id": f"item-{key}"} for key in ("7", "9")
+    ]
+    config = {"subcommand": "llm_accuracy", "params": {"best_of_n": POLICY}}
+    task = {"dataset": "arithmetic", "samples": samples, "compilation": {"config": config}}
+    normalized = normalize_result_identities(body, "arithmetic", config, samples)
+    ids = [s["sample_id"] for s in samples]
+    records, summary = parse_output(json.dumps(normalized).encode(), {"arithmetic": ids})
+    assert list(selected_policy(records)["best_of_n"]["samples"]) == ["item-7"]
+    projection = project(task, summary, normalized)
+    metric = projection["process_metrics"]["metrics"]["best_of_n_accuracy"]
+    assert (metric["observed"], metric["expected"], metric["value"]) == (1, 2, None)
+    assert metric["missing_reason"] == "incomplete_selection"
+    rows = projection["process_cases"]
+    verified = case_page(rows, "selected", "total", "desc", None, None, outcome="selection_verified")
+    assert [row["sample_id"] for row in verified] == ["item-7"]
+    assert [case["score"] for case in normalized["cases"]] == [1, 0]
+
+    for extra in ("item-7", "unplanned"):
+        groups = body["best_of_n"]["samples"]
+        groups[extra] = groups["7"]
+        rejected = normalize_result_identities(body, "arithmetic", config, samples)
+        assert "best_of_n" not in rejected
+        del groups[extra]

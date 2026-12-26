@@ -84,7 +84,7 @@ function Cards({ keys, metrics, pending, drill }: {drill?: Drill; keys: string[]
       {drill && dimension && m?.value != null && <button className="link" onClick={() => drill("all", dimension)}>
         查看{dims[dimension]}分布 →
       </button>}
-      {m && <small>{m.unit === "%" && m.numerator != null && key !== "mean_case_truncation_rate" && <>{key === "accuracy" ? "正确" : "命中"} {m.numerator}/{m.denominator} · </>}
+      {m && <small>{m.unit === "%" && m.value != null && m.numerator != null && key !== "mean_case_truncation_rate" && <>{key === "accuracy" || key === "best_of_n_accuracy" ? "正确" : "命中"} {m.numerator}/{m.denominator} · </>}
         覆盖 {m.observed}/{m.expected}{key.includes("per_iteration") && " 轮"}
         {m.missing_reason && explanations[m.missing_reason] && <> · {explanations[m.missing_reason]}</>}
         {m.value == null && key === "mean_content_tokens_per_iteration" && " · 缺少原生正文计数"}

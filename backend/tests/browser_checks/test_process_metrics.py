@@ -416,7 +416,8 @@ def test_verified_subtotals_are_independent_of_pagination(browser_page):
     expect(page.locator(".process-bins")).to_contain_text("6")
 
 
-def test_native_selection_drilldown(browser_page):
+@pytest.mark.parametrize("partial", [False, True])
+def test_native_selection_drilldown(browser_page, partial):
     """Use the two real CPU beam-search records, with browser transport mocked."""
     from autoeval.reporting.reports import case_page
     from autoeval.reporting.unified_outputs import parse_output
@@ -426,6 +427,8 @@ def test_native_selection_drilldown(browser_page):
     run = json.loads(fixture.read_bytes())
     body = run["llm"]["output"]
     ids = run["plan"]["arithmetic"]
+    if partial:
+        del body["best_of_n"]["samples"][ids[0]]
     _, summary = parse_output(json.dumps(body).encode(), {"arithmetic": ids}, "arithmetic")
     task = {
         "dataset": "arithmetic",
@@ -457,12 +460,16 @@ def test_native_selection_drilldown(browser_page):
     )
     page.goto(url + "/#report/chart-fixture?process=arithmetic")
     card = page.locator(".process-stat").filter(has_text="选优准确率")
-    expect(card.locator("strong")).to_have_text("50%")
+    expect(card.locator("strong")).to_have_text("选优证据不全" if partial else "50%")
+    if partial:
+        expect(card).to_contain_text("覆盖 1/2")
+        expect(card).not_to_contain_text("0/1")
+        card.screenshot(path=artifacts / "partial-selection.png")
     card.get_by_role("button").click()
     result_filter = page.get_by_label("样本结果")
     expect(result_filter).to_have_value("selection_verified")
     rows = page.locator(".process-table tbody tr")
-    expect(rows).to_have_count(2)
+    expect(rows).to_have_count(1 if partial else 2)
     result_filter.select_option("selection_wrong")
     expect(rows).to_have_count(1)
     expect(rows).to_contain_text("错误")
@@ -471,4 +478,5 @@ def test_native_selection_drilldown(browser_page):
     expect(dialog).to_contain_text("选中 ID 0 · 错误")
     expect(dialog).to_contain_text(run["policy"]["selector_version"])
     expect(dialog).to_contain_text("排名分")
-    dialog.screenshot(path=artifacts / "native-selection.png")
+    if not partial:
+        dialog.screenshot(path=artifacts / "native-selection.png")

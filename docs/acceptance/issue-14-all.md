@@ -2,7 +2,7 @@
 
 ## 28 项指标核对
 
-**v1.5.1 · 2026-12-26**　[RFC #14](https://github.com/AISBench/autoeval-platform/issues/14) 的 28 项指标中，27 项至少有一个远端观测。第 6 项的远端原生选优未通过。主表每个场景取 1 例，另用两个 3 例任务核对实时进度，结果用于验证采集链路，不代表整套数据集精度。
+**v1.5.2 · 2026-12-26**　[RFC #14](https://github.com/AISBench/autoeval-platform/issues/14) 的 28 项指标中，27 项至少有一个远端观测。第 6 项的远端原生选优未通过。主表每个场景取 1 例，另用两个 3 例任务核对实时进度，结果用于验证采集链路，不代表整套数据集精度。
 
 本地验收库、登记的 SSH 节点、火山网关 `volcengine/deepseek-v4.1-flash`，串行运行。GPQA、MMMU-Pro 和 AutomationBench 取 Lite 首例，DeepSWE 两个工具均取 `abs-module-cache-flags`。保留原任务、报告和正式成绩。各项用量单位为 Token，时延单位为秒。
 
@@ -49,7 +49,7 @@
 
 - **阶段状态**　三个 Agent 均在 Chrome 捕获推理执行中、判分执行中和完成。普通问答多例任务核验推理和判分起止时间，MMMU-Pro 捕获推理中。批次判分只持续约 1～2 毫秒，未捕获执行中。未用真实任务制造取消、超时或失败切换。
 - **用量与计时**　逐轮模型请求耗时之和与报告一致。Harbor 第 30 轮分词结果与原生计数不一致，保留原生推理和 85 轮可核验分项，不生成整例思考、正文、其他分布。第 17 项使用可核验轮次，正文与其他为估算。选中与累计用量分别复算覆盖、分桶和分位数。非零异常见固定产物，远端没有截断正例。
-- **原生选优**　标准输入可冻结 N 和选择器版本。[配置截图](issue-14/v150-selection.png)来自模拟接口。独立的 GPQA 远端探测指定 `n=2`，HTTP 200 只返回一个候选，没有可核验的选择器和选中记录。选优准确率留空。未将重复请求或平台重试拼成候选。[本地 CPU 原生选优回放](../../backend/tests/reporting/test_process_cpu_replay.py)正确 1/2。通过[选优错误样本下钻](issue-14/v151-native-selection.png)核验选择器、选中 ID 和排名分，使用真实 CPU 归档和模拟浏览器接口。
+- **原生选优**　标准输入可冻结 N 和选择器版本。[配置截图](issue-14/v150-selection.png)来自模拟接口。独立的 GPQA 远端探测指定 `n=2`，HTTP 200 只返回一个候选，没有可核验的选择器和选中记录。选优准确率留空。未将重复请求或平台重试拼成候选。[本地 CPU 原生选优回放](../../backend/tests/reporting/test_process_cpu_replay.py)正确 1/2。通过[选优错误样本下钻](issue-14/v151-native-selection.png)核验选择器、选中 ID 和排名分，使用真实 CPU 归档和模拟浏览器接口。移除一例选优记录后的[部分覆盖回放](issue-14/v152-partial-selection.png)显示覆盖 1/2，仍可查看已核验样本，整组选优准确率留空。
 - **环境**　已恢复本地原执行模板，未变更共享站点。依赖登记见[集成说明](../integrations/unified-output-integration.md#mini-swe-agent-请求计时)。
 
 ## 普通问答多样本验收
