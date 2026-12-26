@@ -19,6 +19,8 @@
   border-radius: 10px;
   container-type: inline-size;
 }
+.process-stat > .link { justify-self: start; align-self: end; font-size: 12px; padding: 0; }
+.process-stat > small { grid-row: 3; align-self: start; }
 .process-stat strong {
   font-size: clamp(18px, 15cqi, 24px);
   line-height: 1.35;

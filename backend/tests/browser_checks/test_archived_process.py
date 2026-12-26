@@ -137,3 +137,54 @@ def test_archived_process_reports(live_page):
                     )
                     if stage.get("source") == "workspace-native-v1":
                         expect(line).to_contain_text("（作业归档）")
+
+
+def test_report_drilldown_live(live_page):
+    """Capture a verified, scored single-case report without touching model endpoints."""
+    from playwright.sync_api import expect
+
+    page, url, artifacts = live_page
+    value = os.environ.get("AE_DRILL_REPORT")
+    if not value:
+        pytest.skip("Select a scored single-case report")
+    report_id = UUID(value)
+    response = page.request.get(f"{url}/api/autoeval/v1/reports/{report_id}")
+    assert response.ok
+    report = response.json()["data"]
+    assert report["evidence_status"] == "verified"
+    assert len(report["dataset_results"]) == 1
+    page.set_viewport_size({"width": 1800, "height": 1080})
+    page.goto(url + "/#run/" + report["run_id"])
+    progress = page.locator(".task-progress-panel")
+    expect(progress).to_contain_text("判分 ·")
+    expect(progress).to_contain_text("完成 1 / 1")
+    progress.screenshot(path=artifacts / "stage.png")
+    overview = page.get_by_role("region", name="指标概览")
+    overview.get_by_label("Token 范围").select_option("cumulative")
+    overview.screenshot(path=artifacts / "overview.png")
+    with page.expect_response(
+        lambda r: f"/reports/{report_id}/process-metrics/cases?" in r.url
+        and "outcome=scored" in r.url
+        and "scope=cumulative" in r.url
+    ) as loaded:
+        overview.get_by_role("button", name="查看已评分样本").click()
+    assert loaded.value.ok
+    row, = loaded.value.json()["data"]["items"]
+    assert row["score"] is not None
+    expect(page.get_by_label("样本结果")).to_have_value("scored")
+    expect(page.locator(".process-table")).to_contain_text(row["sample_id"])
+    page.locator(".process-bins button:enabled").first.click()
+    expect(page.locator(".process-table")).to_contain_text(row["sample_id"])
+    page.locator(".process-block").filter(has=page.locator(".process-table")).screenshot(
+        path=artifacts / "filtered.png"
+    )
+    page.get_by_role("button", name="查看样本明细 →").click()
+    expect(page.get_by_label("样本结果")).to_have_value("scored")
+    expect(page.get_by_label("Token 范围")).to_have_value("cumulative")
+    expect(page.get_by_role("button", name="清除区间")).to_be_visible()
+    expect(page.locator(".process-table")).to_contain_text(row["sample_id"])
+    page.locator(".process-block").filter(has=page.locator(".process-table")).screenshot(
+        path=artifacts / "linked.png"
+    )
+    page.get_by_role("button", name="返回过程指标").click()
+    expect(page.locator(".process-bins button[aria-pressed=true]")).to_have_count(1)

@@ -307,11 +307,17 @@ function Truncation({ item }: {item?: Quality}) {
 }
 
 function stageClock(iso: string) {
-  return new Date(iso).toLocaleTimeString("zh-CN", { hour12: false });
+  const time = new Date(iso);
+  if (!Number.isFinite(time.valueOf())) return "未知";
+  const fraction = iso.match(/\.(\d{1,6})/)?.[1];
+  return time.toLocaleTimeString("zh-CN", { hour12: false }) + (fraction ? "." + fraction : "");
 }
 
 function StageProgress({ value }: { value?: Pick<Monitor, "stages"> | null }) {
-  return <>{Object.entries(value?.stages ?? {}).map(([key, stage]) => <p key={key}>
+  return <>{["inference", "judging"].map(key => {
+    const stage = value?.stages?.[key];
+    if (!stage) return null;
+    return <p key={key}>
         {key === "inference" ? "推理" : "判分"} · {stage.status ? STATUS_LABEL[stage.status] || stage.status : "未采集状态"}
         {stage.source === "cli-native-v1" && "（原生归档）"}
         {stage.source === "workspace-native-v1" && "（作业归档）"}
@@ -320,7 +326,8 @@ function StageProgress({ value }: { value?: Pick<Monitor, "stages"> | null }) {
           {" · 开始 "}{stageClock(stage.started_at)}{stage.finished_at && " · 结束 " + stageClock(stage.finished_at)}
         </span>}
         {stage.finish_count != null && <> · 失败 {stage.failed_count}（超时 {stage.timeout_count}）{stage.cancelled_count != null && <> · 取消 {stage.cancelled_count}</>}</>}
-      </p>)}</>;
+      </p>;
+  })}</>;
 }
 
 export function RunProgress({ runId, terminal, stage, state, createdAt, events = [], performanceTask = false, results = [], action, caseErrors = 0 }: {
