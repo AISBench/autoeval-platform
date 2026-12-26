@@ -35,6 +35,19 @@ def test_process_fixture(dataset, total, inputs, outputs, percentiles, failures)
     data = project(task, summary, body)
     metrics = data["process_metrics"]["metrics"]
     assert metrics["accuracy"]["value"] == summary["accuracy"]
+    records = data["process_cases"]
+    for outcome, count in {
+        "correct": 175 if dataset == "GPQA" else 79,
+        "zero": 23 if dataset == "GPQA" else 33,
+        "failed": failures,
+        "timeout": failures,
+        "scored": total - failures,
+    }.items():
+        assert len(case_page(
+            records, "cumulative", "total", "desc", None, None, outcome=outcome, scores=scores
+        )) == count
+    if dataset == "GPQA":
+        assert metrics["accuracy"]["numerator"] == 175
     assert metrics["mean_score"]["value"] == body["total_score"]
     for field in ("case_failure_rate", "case_timeout_rate", "attempt_error_rate"):
         assert metrics[field]["numerator"] == failures

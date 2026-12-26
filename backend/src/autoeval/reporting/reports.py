@@ -650,6 +650,7 @@ async def process_cases(
     lower: int | None = Query(None, ge=0),
     upper: int | None = Query(None, ge=0),
     order: Literal["asc", "desc"] = "desc",
+    outcome: Literal["all", "scored", "correct", "zero", "failed", "timeout", "truncated"] = "all",
     offset: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=100),
 ):
@@ -673,26 +674,38 @@ async def process_cases(
                 read_manifest, request.app.state.settings, SimpleNamespace(**ref)
             )
             records.extend(chunk["cases"])
-        rows = case_page(records, scope, dimension, order, lower, upper)
+        rows = case_page(
+            records, scope, dimension, order, lower, upper,
+            outcome=outcome, scores=section.get("_case_scores"),
+        )
     except (BotoCoreError, ClientError, ValueError, KeyError, TypeError) as exc:
         raise HTTPException(503, "Process evidence unavailable") from exc
     page = rows[offset : offset + limit]
-    if "_case_scores" in section:
-        for item in page:
-            item["score"] = section["_case_scores"].get(item["sample_id"])
     return {
         "data": {"items": page, "total": len(rows)},
         "request_id": request.state.request_id,
     }
 
 
-def case_page(records, scope, dimension, order, lower, upper):
+def case_page(records, scope, dimension, order, lower, upper, *, outcome="all", scores=None):
     from autoeval.reporting.process_metrics import SPLITS, split_source
 
     field = dimension.removesuffix("_estimated")
     source = "estimated" if field != dimension else "native"
     rows = []
     for record in records:
+        if scores is not None:
+            record = dict(record, score=scores.get(record["sample_id"]))
+        score = record.get("score")
+        if outcome != "all" and not {
+            "scored": score is not None,
+            "correct": score == 1,
+            "zero": score == 0,
+            "failed": record.get("failed") is True,
+            "timeout": record.get("timeout") is True,
+            "truncated": record.get("truncated") is True,
+        }[outcome]:
+            continue
         usage = record[scope]
         value = usage[field]
         if field in SPLITS and split_source(usage, field) != source:

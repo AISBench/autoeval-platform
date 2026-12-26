@@ -111,6 +111,9 @@ def test_process_drilldown(browser_page, theme):
     overview.get_by_text("查看过程指标").click()
     expect(page.get_by_label("Token 范围")).to_have_value("cumulative")
     bar = page.locator(".process-bins button").first
+    page.get_by_role("button", name="查看已评分样本").click()
+    page.wait_for_function("window.caseUrl?.includes('outcome=scored')")
+    expect(page.get_by_label("样本结果")).to_have_value("scored")
     bar.focus()
     bar.press("Enter")
     page.wait_for_function("window.caseUrl?.includes('lower=0')")
@@ -151,6 +154,11 @@ def test_process_drilldown(browser_page, theme):
     )
     page.get_by_role("button", name="查看样本明细 →").click()
     expect(page.locator(".case-history")).to_be_visible()
+    expect(page.get_by_label("样本结果")).to_have_value("scored")
+    expect(page.get_by_label("每页样本数")).to_have_value("5")
+    expect(page.get_by_label("Token 范围")).to_have_value("cumulative")
+    page.get_by_role("button", name="返回过程指标").click()
+    expect(page.get_by_role("button", name="输入", exact=True)).to_have_attribute("aria-pressed", "true")
 
 
 def test_agent_usage_card_layout(browser_page):

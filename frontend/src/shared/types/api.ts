@@ -9881,6 +9881,7 @@ export interface operations {
                 lower?: number | null;
                 upper?: number | null;
                 order?: "asc" | "desc";
+                outcome?: "all" | "scored" | "correct" | "zero" | "failed" | "timeout" | "truncated";
                 offset?: number;
                 limit?: number;
             };

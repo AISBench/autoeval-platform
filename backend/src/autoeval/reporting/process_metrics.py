@@ -399,6 +399,16 @@ def project(task, summary, body, history=()):
                 [r["iterations"] for r in rows], n, "轮", operation=op
             )
     metrics["accuracy"] = _accuracy_metric(summary, n)
+    # A weighted score does not identify a count of correct cases.
+    if required == 1 and len(trials) == n and all(
+        t["status"] == "success" for t in trials
+    ):
+        binary = [c.get("score") for c in body["cases"]]
+        if len(binary) == n and all(type(v) in (int, float) and v in (0, 1) for v in binary):
+            correct = int(sum(binary))
+            accuracy = summary.get("accuracy")
+            if accuracy is not None and abs(accuracy - 100 * correct / n) < 1e-6:
+                metrics["accuracy"]["numerator"] = correct
     mean = native_mean(body, summary, n)
     if mean:
         metrics["mean_score"] = mean

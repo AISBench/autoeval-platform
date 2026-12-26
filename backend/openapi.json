@@ -7954,6 +7954,25 @@
             }
           },
           {
+            "name": "outcome",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "all",
+                "scored",
+                "correct",
+                "zero",
+                "failed",
+                "timeout",
+                "truncated"
+              ],
+              "type": "string",
+              "default": "all",
+              "title": "Outcome"
+            }
+          },
+          {
             "name": "offset",
             "in": "query",
             "required": false,

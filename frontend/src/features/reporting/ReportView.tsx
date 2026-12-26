@@ -413,7 +413,8 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
               <button className="link" onClick={() => { setDatasetKey(null); setView("智能分析"); }}>前往智能分析</button>
             </p>
           </>
-        ) : tab === "过程指标" ? <ProcessPanel showSamples={() => setTab("样本明细")} report={report} selected={selected} select={setDatasetKey} />
+        ) : (tab === "过程指标" || tab === "样本明细") && selected.process_metrics ? <ProcessPanel
+          samples={tab === "样本明细"} showSamples={() => setTab(tab === "样本明细" ? "过程指标" : "样本明细")} report={report} selected={selected} select={setDatasetKey} />
           : tab === "样本明细" ? <CaseHistory initialRun={report.run_id}
           fixedDataset={report.dataset_results || indexedDatasets ? measurementLabel(selected) : undefined} datasets={datasets} /> : (
           <section>
