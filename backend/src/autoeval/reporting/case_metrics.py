@@ -11,7 +11,10 @@ from autoeval.catalog.datasets import canonical_manifest, read_manifest
 from autoeval.evaluation.models import EvaluationReport
 from autoeval.evaluation.repetitions import record_key, section_key
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
-from autoeval.reporting.report_integrity import report_evidence_status
+from autoeval.reporting.report_integrity import (
+    cached_verified_report_body,
+    report_evidence_status,
+)
 from autoeval.reporting.unified_outputs import parse_output
 
 
@@ -32,15 +35,22 @@ async def current_metrics(session, settings, run_id, rows):
     report = await session.scalar(select(EvaluationReport).where(EvaluationReport.run_id == run_id, EvaluationReport.is_current))
     if report is None:
         return result
-    body = await asyncio.to_thread(read_manifest, settings, report)
-    if body.get("schema_version") != "task-report.v2":
-        return result
     snapshot = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
     run = await session.get(EvaluationRun, run_id)
+    body = None
+    if run is not None and snapshot is not None:
+        body = cached_verified_report_body(
+            settings, report, run, snapshot, verify_case_evidence=False
+        )
+    if body is None:
+        body = await asyncio.to_thread(read_manifest, settings, report)
+    if body.get("schema_version") != "task-report.v2":
+        return result
     if (
         run is None
         or snapshot is None
-        or await report_evidence_status(settings, report, run, snapshot) != "verified"
+        or await report_evidence_status(settings, report, run, snapshot, verify_case_evidence=False)
+        != "verified"
     ):
         raise ValueError("Current case metrics require verified task report evidence")
     for section in body["datasets"]:

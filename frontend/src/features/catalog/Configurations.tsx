@@ -199,11 +199,17 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
               </aside>
               <div className="card stack custom-parameter-panel"><h3>{active}</h3>{params[active]?.adapter_input ? <details><summary>{binding.modelId ? "通用测评参数" : "旧版兼容参数"}</summary><ParameterCards items={editing.items} active={active} params={{ ...params, [active]: { ...params[active], adapter_input: undefined } }} onChange={(next) => setParams({ ...next, [active]: { ...next[active], adapter_input: params[active].adapter_input } })} readonly={editing.official} /></details> : <ParameterCards items={editing.items} active={active} params={params} onChange={setParams} readonly={editing.official} />}
               {!editing.official && <VersionBindings dataset={active} scope={params[active]?.scope} binding={binding} onChange={setBinding}
-                onDefaults={(defaults, explicit) => {
+                onDefaults={(defaults, explicit, pier) => {
                   const current = params[active] || baseParams();
-                  const next = { ...current };
+                  if (pier) {
+                    setParams({ ...params, [active]: { concurrency: current.concurrency, scope: current.scope } });
+                    return;
+                  }
+                  const next = active === "DeepSWE" && current.output == null
+                    ? { ...baseParams(), ...current }
+                    : { ...current };
                   for (const field of ["temperature", "top_p", "output"] as const) {
-                    const pristine = editing.id === "new" && current[field] === baseParams()[field];
+                    const pristine = params[active]?.[field] == null || (editing.id === "new" && current[field] === baseParams()[field]);
                     if (defaults[field] != null && (explicit || pristine)) next[field] = defaults[field];
                   }
                   setParams({ ...params, [active]: next });

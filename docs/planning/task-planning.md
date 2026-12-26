@@ -6,7 +6,7 @@
 
 在「测评配置 → SSH 资源池」登记节点并验证 SSH 连接。在「控制台 → 精度测评」依次选择模型、配置数据集和样本范围、选择候选 SSH 节点。控制台按数据集显示环境预检结果，用户确认后手动提交测评。从控制台进入资源池时，「返回控制台」保留当前测评表单。
 
-连接验证检查主机指纹、凭据和基础环境。容器工具的版本、固定镜像、挂载与并发容量由部署侧配置，任务预检按所选数据集和节点检查运行环境。
+连接验证检查主机指纹、凭据和基础环境。容器工具的版本、固定镜像、挂载与并发容量由部署侧配置，任务预检按所选数据集和节点检查运行环境，并在评测执行环境中探测被测模型服务的 DNS、连接、TLS 与 HTTP 可访问性。平台部署数据集资产成功后，按资产 case 清单自动登记对应的全量/Lite 样本范围与默认 Profile；样本范围只展示当前执行镜像/节点已部署数据集资产版本对应的清单，不回退合并全局历史未绑定 Profile。
 
 
 控制台统一提交 GPQA、MMMU-Pro、DeepSWE 和 AutomationBench 测评。GPQA Lite 通过样本范围选择。规划器提供可选的耗时估算和参数建议。需要生成带吞吐、延迟和原生 CSV 的独立报告时，从「性能测评」页签提交普通推理或 AgentX 作业。[性能测评操作指南](../evaluation/performance/performance-evaluation.md)
@@ -39,7 +39,7 @@ python -m pip install 'git+https://github.com/SJTUyh/AutoEval-Benchmark-Adaptor@
 
 执行端通过发行包的 direct_url.json 核对提交号，不能用同名任意版本替代。还需 Git、对应 AISBench/Harbor 依赖及真实数据；Profile 固定工具提交、评分文件路径和校验和。
 
-资源通过工具可用性、数据目录及适用的 Harbor 环境与任务选择检查后，用户可以按所选清单提交，也可以先选 Lite 试跑。运维可用 `AE_VALIDATED_DATASETS` 声明已有小样本验收记录的数据集。缺少声明时，资源预检在对应数据集的 `warnings` 中返回 `dataset_not_validated`，控制台展示提示。预检本身不会调用模型。Harbor 仍需通过 `AE_HARBOR_NETWORK_CAPACITY` 所配置的网络容量检查。`AE_MAX_PROBE_CONCURRENCY` 默认 8，上限由资源预检返回。
+资源通过工具可用性、数据目录及适用的 Harbor 环境与任务选择检查后，用户可以按所选清单提交，也可以先选 Lite 试跑。运维可用 `AE_VALIDATED_DATASETS` 声明已有小样本验收记录的数据集。缺少声明时，资源预检在对应数据集的 `warnings` 中返回 `dataset_not_validated`，控制台展示提示。预检本身不会调用模型。Harbor 的网络容量由执行端从 Docker 默认地址池自动计算，运维可用 `AE_HARBOR_NETWORK_CAPACITY` 显式覆盖（兼容旧手工模板）。`AE_MAX_PROBE_CONCURRENCY` 默认 8，上限由资源预检返回。
 
 预检尊重 Linux cgroup CPU、内存上限，记录可用磁盘、节点启动身份和可用网段，并按所选目标服务、编译配置、Profile 和样本清单绑定快照。返回 Planner/Adaptor 实际与预期提交、各数据集工具提交、数据路径及分项阻塞原因；工具目录与入口、评分文件、数据目录、镜像、挂载、输出目录或 Harbor 网段缺失、不可读或不可用时，相应数据集不可执行。AISBench、Harbor、Adaptor 与评分文件的版本或哈希不同只作为提示，不再单独阻塞。新资源预检会产生新快照，输入或资源变化后旧预检不能用于采纳；采纳和提交要求 5 分钟内的成功预检。
 
@@ -76,7 +76,7 @@ AISBench 的独立预检容器和正式作业容器都在 `/benchmark/tmp` 挂�
 
 GPQA 和 MMMU-Pro 精度测评的环境检查会根据 AISBench 配置解析数据文件并核对样本范围。使用未声明独立数据挂载的旧镜像时，检查范围为配置中的 `datasets_dir`。父目录存在但缺少所选 CSV 或 TSV 文件时，预检会返回 `dataset_mount_content_mismatch`。
 
-Harbor 配置声明 `params.deps_path` 时，预检以执行账号确认依赖包是可读的非空文件。旧 Runner 未内置依赖包时，可通过已登记的只读文件挂载提供。该检查不运行安装脚本，也不能验证安装后的运行效果。预检与执行都按容器中实际安装的适配器版本决定是否添加 `--local`。
+Harbor 配置声明 `params.deps_path` 时，预检以执行账号确认依赖包是可读的非空文件，或平台部署的宿主机辅助资产目录中存在非空依赖包。旧 Runner 未内置依赖包时，可通过已登记的只读文件挂载或平台部署的 `mini-swe-agent` 宿主机辅助资产提供。该检查不运行安装脚本，也不能验证安装后的运行效果。预检与执行都按容器中实际安装的适配器版本决定是否添加 `--local`。
 
 AutomationBench 官方 Agent 使用带请求限制的 DeepSeek 验收镜像时，预检核对模型、输出 Token 上限和推理参数。执行时通过 `sampling_args.extra_body` 传递同值的 `max_tokens`，避免 Verifiers 将字段改名。镜像内的请求次数和参数检查继续生效。
 
@@ -122,6 +122,8 @@ AutomationBench 官方 Agent 使用带请求限制的 DeepSeek 验收镜像时�
   }
 }
 ```
+
+作业容器默认沿用节点 Docker DNS，不再无条件注入公共 DNS 或 `api.deepseek.com` 静态解析。节点确实需要显式 DNS 或 hosts 时，在执行模板条目中增加 `dns_servers`（IP 列表）与 `add_hosts`（`host:ip` 列表），或在 API/Worker 上显式设置 `AE_PLANNING_DNS_SERVERS` 与 `AE_PLANNING_ADD_HOSTS`（逗号分隔）；模板字段优先于环境变量，非法地址在创建容器前拒绝。
 
 1. 在 `backend/` 运行 `uv run python scripts/review_ssh_nodes.py` 生成只读核对清单。逐项核对地址、端口、账号、指纹、认证方式、工作目录、执行模板和已绑定快照。确认登录权限与数据访问等价后，将旧 UUID 填入主节点的 `legacy_ids`。同址不同账号分开登记。旧记录保留在数据库中，`display_name` 可以独立修改。
 2. 运维按数据集填写挂载。一个数据集可以登记多个只读目录；容器目标路径须与编译配置对应。用户在资源池展开节点可以查看路径及最近一次对应镜像和挂载的成功预检时间。源目录调整后，在控制台重新预检。当前执行资格仍按任务、配置、清单和有效期核验。

@@ -49,7 +49,7 @@ uv run python -m autoeval.catalog.import_standard_inputs --directory '<离线标
 
 ## 从自定义版本发起精度测评
 
-升级前先备份数据库，确认可恢复后从 `backend/` 执行 `uv run alembic upgrade head`。迁移 `0057_merge_repeats_custom` 汇合重复测评和自定义配置两条迁移链。可以从 `0055_dataset_repeats` 或 `0056_custom_config_versions` 升级，保留已有迁移记录。升级后同步重启 API 和 Worker。
+升级前先备份数据库，确认可恢复后从 `backend/` 执行 `uv run alembic upgrade head`。迁移 `0061_merge_runtime_custom` 汇合 Runtime 部署和自定义配置两条迁移链。可从 `0060_merge_runtime_dataset_heads` 或 `0057_merge_repeats_custom` 升级，保留已有迁移记录。升级后同步重启 API 和 Worker。
 
 重复测评按测评序号展示配置与回答质量。点击某次的输出长度、截断率或空答率，只查看该次的样本与回复。「最后一次尝试」在各次测评内独立选择。
 
@@ -64,7 +64,11 @@ uv run python -m autoeval.catalog.import_standard_inputs --directory '<离线标
 
 「回答质量」默认按各样本最后一次尝试汇总，可切换为全部尝试。截断率和空答率各按能判断该项的回复计算，点击数据集的平均 / 最大输出、截断率或空答率，会定位到下方「样本执行记录」，按当前统计口径筛出对应的样本尝试。点「查看回复」可在右侧「回复明细」抽屉核对轮次、输出 Token、结束原因及采集时间。每次尝试的回复独立分页。正常工具调用不计空答，Token 缺失显示未采集。Agent 可记录逐次模型回复，只有尝试总用量时在明细展示该总量。实时观测随工具写出结果更新；历史记录从已归档的测评证据读取。
 
-Harbor 已写出结果的样本会按冻结清单顺序出现在「已结束的样本」中。样本得分以归档后的执行记录为准。对同一试验的轨迹和模型回调，平台优先按唯一响应标识匹配，其次尝试带时区的唯一时间戳。无法可靠配对时只采用单一来源，缺失的结束原因保留为未采集。读取当前报告证据失败时，回答质量的样本尝试接口返回 503，恢复证据后可重试。
+Harbor 和 Pier 已写出结果的样本会按冻结清单顺序出现在「已结束的样本」中。样本得分以归档后的执行记录为准。对同一试验的轨迹和模型回调，平台优先按唯一响应标识匹配，其次尝试带时区的唯一时间戳。无法可靠配对时只采用单一来源，缺失的结束原因保留为未采集。读取当前报告证据失败时，回答质量的样本尝试接口返回 503，恢复证据后可重试。
+
+DeepSWE 自定义版本按标准输入的 `subcommand` 区分 Harbor 和 Pier。选择 Pier 后，只填写并发数量和数据范围。保存接口的对应数据集条目只接收 `concurrency` 和 `scope`，并发写入 `n_concurrent`。额外提交采样参数会返回 422。选择执行规则时，平台按工具族匹配，兼容旧版未声明工具族的规则。
+
+自定义版本解析生成新的编译 ID。预览、预检和提交时使用版本固定的执行规则，核对清单、规则摘要和数据集身份，并继续检查目标节点已部署的资产版本及归档状态。更换节点后若版本不匹配，需选择具备相应资产的节点或另存配置。
 
 精度工具的输出上限映射为 `max_out_len`，采样设置写入 `generation_kwargs`。Harbor 使用 `llm_kwargs`。样本并发分别对应 `batch_size` 和 `n_concurrent_trials`。如果完整工具参数或 Agent 自有设置与通用字段冲突，界面显示冲突路径。模型服务提供端点与运行时凭据，执行环境取自预检后的资源。
 
@@ -85,6 +89,8 @@ Harbor 已写出结果的样本会按冻结清单顺序出现在「已结束的�
 控制台调用 `POST /api/autoeval/v1/planning/batch-configure`，传入 `target_id`、`datasets` 和可选的 `resource_ids`、固定提交 `revision`、`input_ids`。`input_ids` 是数据集到标准输入 ID 的映射，用于显式改选某个数据集的 revision/tag，只重新编译显式指定的数据集；省略时按最新 revision 自动选择。控制台通过 `GET /api/autoeval/v1/planning/standard-configs?target_id=…&dataset=…` 获取该模型在各 revision 下的候选。每行返回 `dataset`、`compilation_id`、`display_name` 和 `blocking_reasons`。相同输入重复提交会复用快照。名称优先显示手动命名，其次使用保存时与提交匹配的标准 Tag（多 Tag 按名称排序取首个），无可确认的 Tag 时使用提交号前 12 位。原始完整提交和标准锁定参数随快照保存。
 
 标准仓有 `benchmark_config.json` 时优先使用。仅有 `standard_config.json` 时，精度与 Agent 基准分别使用匹配的内置启动模板。模板采用单工作进程和单批次或单试验并发，最终参数以标准锁定值为准。服务来自所选绑定，目录来自标准文件、统一镜像与数据挂载，或同数据集、相同运行方式的已绑定旧资源记录。目录有歧义时，选择资源或在详情中指定。输入详情的预览和保存共用同一套规则。
+
+DeepSWE 额外支持 `pier/pier_agent`：Pier 0.3.1 叠加 DeepSeek `dsh-minimal.patch`，镜像内内置 mini-swe-agent，仅支持 DeepSWE 与 x86_64。标准输入在 `standard_config.json` 中声明 `tool=pier`、`subcommand=pier_agent` 即走该路径；`BENCHMARKS` 的缺省子命令仍是 `harbor_agent`，历史配置不受影响。该子命令的并发字段为 `n_concurrent`，任务目录使用 `path`，编译不要求 `ais_bench_root`（也不注入 `deps_path`），其余锁定与合并规则与 Agent 基准一致。
 
 选定服务器后，编译以该服务器登记的镜像源码目录和数据集挂载路径为准；这些环境字段与标准锁定值不同时记录为覆盖项并保留在快照中，不再作为锁定冲突。未选服务器时，沿用从已登记资源推导源码目录和挂载路径的行为。
 
@@ -172,6 +178,6 @@ GET /standard-inputs 支持 revision（默认 latest，可传 all 或完整提�
 
 从控制台「载入自定义版本」进入「查看并补全未绑定模型的历史版本」。同一配置即使已有绑定版本，也能在此找到旧版。选择历史版本，点「补全执行绑定」，选择模型、标准输入、执行规则与清单后另存新版本。旧参数和旧任务不改写。升级时同步发布前后端并刷新旧页面。旧客户端保存时缺失已有绑定会返回 409，防止新版本丢失关联。
 
-- 应先合入重复测评迁移，再核对唯一 Alembic head 为 `0057_merge_repeats_custom`。本次只兼容读取模型服务的 `service_id` 和 `superseded` 字段。服务维护仅改名称、类型和归档状态，不会创建后继绑定。历史空值不回填，已标记替换的服务不可再提交。
+- 升级后用 `uv run alembic current` 核对当前版本为 `0061_merge_runtime_custom` 或其后继版本。本次只兼容读取模型服务的 `service_id` 和 `superseded` 字段。服务维护仅改名称、类型和归档状态，不会创建后继绑定。历史空值不回填，已标记替换的服务不可再提交。
 - 任务详情中的配置会递归隐藏地址、凭据、请求头和环境变量。导出脚本不得将「已隐藏」当作可执行参数。规划选项隐藏自定义编译快照，直接复制此类快照返回 422，请通过配置版本载入。
 - 数据工作台按具体测评序号匹配重复报告。外部调用需传 `repeat_index`，存在多份候选且未指定时返回 409。

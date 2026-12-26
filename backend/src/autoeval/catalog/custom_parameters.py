@@ -1,4 +1,4 @@
-"""Map versioned user controls into the two supported adapter contracts."""
+"""Map versioned user controls into the selected adapter contract."""
 
 from autoeval.catalog.standard_compilation import leaves, merge, validate_config
 
@@ -58,15 +58,23 @@ def generation_parameters(config):
 
 
 def parameter_overlay(standard, values):
-    agent = standard["subcommand"] == "harbor_agent"
+    subcommand = standard["subcommand"]
     if not 1 <= values["concurrency"] <= 256:
         raise ValueError("默认样本并发必须在 1 到 256 之间")
+    if subcommand == "pier_agent":
+        if values.keys() - {"scope", "concurrency"}:
+            raise ValueError("Pier 仅支持样本并发和数据范围，请重新选择标准输入")
+        return {"params": {"n_concurrent": values["concurrency"]}}
+    if subcommand not in {"harbor_agent", "llm_accuracy"}:
+        raise ValueError("该工具不支持自定义参数")
+    if not {"output", "temperature", "top_p"} <= values.keys():
+        raise ValueError("缺少输出上限或采样参数")
     sampling = {"temperature": values["temperature"], "top_p": values["top_p"]}
     params_in = standard["params"]
     capacity = (params_in.get("model_info") or {}).get("max_output_tokens")
     if isinstance(capacity, int) and values["output"] > capacity:
         raise ValueError("输出上限超过 params.model_info.max_output_tokens")
-    if agent:
+    if subcommand == "harbor_agent":
         sampling["max_tokens"] = values["output"]
         params = {"llm_kwargs": sampling, "n_concurrent_trials": values["concurrency"]}
         # Agent-specific model settings may independently own these values.
@@ -103,7 +111,7 @@ def parameter_overlay(standard, values):
 def apply_custom_parameters(result, standard, values):
     overlay = parameter_overlay(standard, values)
     # Inspect effective startup settings too, including nested Harbor overrides.
-    parameter_overlay(result["config"], {**values, "adapter_input": None})
+    parameter_overlay(result["config"], {k: v for k, v in values.items() if k != "adapter_input"})
     before = leaves(result["config"])
     result["config"] = merge(result["config"], overlay)
     validate_config(result["config"])

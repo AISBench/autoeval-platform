@@ -171,6 +171,8 @@ class GitCodeProvider(OAuthProvider):
 
 def available_providers(settings: Settings) -> dict[str, OAuthProvider]:
     """Providers with complete credentials and present in the enabled list."""
+    if settings.auth_mode == "password":
+        return {}
     enabled = set(settings.oauth_enabled_providers)
     callback_base = f"{settings.oauth_redirect_base.rstrip('/')}{CALLBACK_PATH}"
     providers: dict[str, OAuthProvider] = {}

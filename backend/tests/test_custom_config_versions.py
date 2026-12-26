@@ -15,7 +15,11 @@ from sqlalchemy import select
 from autoeval.catalog.custom_parameters import custom_conditions, parameter_overlay
 from autoeval.catalog.models import Asset, AssetVersion, DatasetManifest, EvaluationProfile
 from autoeval.catalog.standard_compilation import digest
-from autoeval.catalog.standard_inputs import STANDARD_REPO, StandardInputVersion
+from autoeval.catalog.standard_inputs import (
+    STANDARD_REPO,
+    StandardInputCompilation,
+    StandardInputVersion,
+)
 from autoeval.entrypoints.api import create_app
 from autoeval.evaluation.configuration_review import configuration_review
 from autoeval.evaluation.inputs import resolve_inputs
@@ -47,7 +51,16 @@ def test_only_supported_generation_parameters_are_applied(agent):
         parameter_overlay(standard, {**PARAMS, "adapter_input": standard})
 
 
-async def seed(sessions, revision=None, source_id=None, dataset="GPQA", built_in=False):
+async def seed(
+    sessions,
+    revision=None,
+    source_id=None,
+    dataset="GPQA",
+    built_in=False,
+    *,
+    pier=False,
+    scoped=False,
+):
     name = "custom-model-" + uuid.uuid4().hex
     async with sessions.begin() as db:
         model = Asset(kind="model", asset_key=name, name=name)
@@ -70,13 +83,28 @@ async def seed(sessions, revision=None, source_id=None, dataset="GPQA", built_in
         await db.flush()
         model_id, targets = str(model.id), [str(s.id) for s in services]
     source, rules = await seed_dataset(
-        sessions, name, dataset, revision, source_id, built_in=built_in
+        sessions,
+        name,
+        dataset,
+        revision,
+        source_id,
+        built_in=built_in,
+        pier=pier,
+        parent_model=model_id if scoped else None,
     )
     return model_id, source, targets, rules
 
 
 async def seed_dataset(
-    sessions, source_model, dataset_name, revision, source_id, *, built_in=False
+    sessions,
+    source_model,
+    dataset_name,
+    revision,
+    source_id,
+    *,
+    built_in=False,
+    pier=False,
+    parent_model=None,
 ):
     benchmark = "GPQA_Diamond" if dataset_name == "GPQA" else dataset_name
     name = f"{source_model}-{dataset_name}"
@@ -134,7 +162,14 @@ async def seed_dataset(
                 "params": {"ais_bench_root": "/benchmark", "max_num_workers": 3},
             }
             files["benchmark_config.json"].update(raw=json.dumps(startup), sha256=digest(startup))
-        if built_in:
+        if pier:
+            standard = {
+                "tool": "pier",
+                "subcommand": "pier_agent",
+                "params": {"path": "/data/pier/tasks", "n_concurrent": 1, "n_attempts": 1},
+            }
+            del files["benchmark_config.json"]
+        elif built_in:
             del files["benchmark_config.json"]
             standard["params"]["ais_bench_root"] = "/benchmark"
             if dataset_name != "DeepSWE":
@@ -147,10 +182,20 @@ async def seed_dataset(
             source_model=source_model,
             benchmark=benchmark,
             content_sha256=digest(files),
-            payload={"benchmark": benchmark, "files": files},
+            payload={"benchmark": benchmark, "files": files, "subcommand": standard["subcommand"]},
         )
         db.add_all([full, source])
         await db.flush()
+        parent = None
+        if parent_model:
+            parent = StandardInputCompilation(
+                input_id=source.id,
+                model_id=uuid.UUID(parent_model),
+                sha256=digest([name, "parent"]),
+                payload={"config": standard, "input_ready": False},
+            )
+            db.add(parent)
+            await db.flush()
         rules = []
         for size in (5, 2):
             lite = DatasetManifest(
@@ -165,13 +210,18 @@ async def seed_dataset(
             db.add(lite)
             await db.flush()
             profile = EvaluationProfile(
+                compilation_id=parent.id if parent else None,
                 profile_key=name,
                 version=str(size),
                 dataset_name=dataset_name,
                 full_manifest_id=full.id,
                 lite_manifest_id=lite.id,
                 contract={
-                    "family": "harbor" if dataset_name == "DeepSWE" else "aisbench",
+                    "family": "pier"
+                    if pier
+                    else "harbor"
+                    if dataset_name == "DeepSWE"
+                    else "aisbench",
                     "revision": "a" * 40,
                 },
                 sha256=digest([name, "profile", size]),
@@ -492,7 +542,6 @@ def test_custom_and_batch_lock_shared_inputs_in_same_order(monkeypatch, core_pos
 )
 def test_repository_templates_and_agent_defaults(core_postgres_url, dataset, built_in):
     from autoeval.catalog.adaptor_versions import DEEPSWE_ADAPTOR
-    from autoeval.catalog.standard_inputs import StandardInputCompilation
 
     app = create_app(
         Settings(environment="test", auth_mode="local", database_url=core_postgres_url)
@@ -549,3 +598,120 @@ def test_repository_templates_and_agent_defaults(core_postgres_url, dataset, bui
             assert compiled["adaptor_revision"] == DEEPSWE_ADAPTOR
             assert actual["deps_path"].endswith("mini-swe-agent.tar.gz")
             assert actual["llm_kwargs"] == {"temperature": 1, "top_p": 1, "max_tokens": 2048}
+
+
+def test_pier_scoped_profile_survives_derived_compilation(core_postgres_url, monkeypatch):
+    from functools import partial
+
+    from autoeval.catalog.adaptor_versions import PIER_ADAPTOR
+    from autoeval.catalog.profiles import allowed_manifest_ids
+
+    settings = Settings(environment="test", auth_mode="local", database_url=core_postgres_url)
+    app = create_app(settings)
+    prefix = "/api/autoeval/v1"
+    with TestClient(app) as client:
+        model, source, targets, rules = client.portal.call(
+            partial(seed, app.state.sessions, dataset="DeepSWE", pier=True, scoped=True)
+        )
+        profile_id, manifest_id = rules[0]
+        key = "pier-" + uuid.uuid4().hex
+        body = {
+            "config_key": key,
+            "display_name": key,
+            "version_label": "v1",
+            "expected_version": 0,
+            "model_asset_id": model,
+            "standard_inputs": {"DeepSWE": source},
+            "profile_bindings": {"DeepSWE": profile_id},
+            "items": {"DeepSWE": PARAMS},
+        }
+        rejected = client.post(prefix + "/test-configs", json=body)
+        assert rejected.status_code == 422 and "Pier" in rejected.text
+        body["items"]["DeepSWE"] = {"scope": "Lite", "concurrency": 3}
+        saved = client.post(prefix + "/test-configs", json=body)
+        assert saved.status_code == 201, saved.text
+        resolved = client.post(
+            prefix + "/planning/resolve-custom-config",
+            json={
+                "target_id": targets[0],
+                "config_version_id": saved.json()["data"]["id"],
+            },
+        )
+        assert resolved.status_code == 200, resolved.text
+        row = resolved.json()["data"][0]
+        assert row["compilation_id"] and not row["blocking_reasons"], row
+        assert row["parameters"] == body["items"]["DeepSWE"]
+        plan = PlanInput(
+            target_id=targets[0],
+            resource_kind="customer_ssh",
+            resource_id=uuid.uuid4(),
+            tasks=[
+                {
+                    "dataset": "DeepSWE",
+                    "task_id": "pier",
+                    "manifest_id": manifest_id,
+                    "compilation_id": row["compilation_id"],
+                }
+            ],
+        )
+        monkeypatch.setattr(
+            "autoeval.planning.planning_transport.select_execution_template",
+            lambda settings, candidates, supported, task: (
+                str(candidates[0]),
+                {"image_id": "fixture", "readonly_mounts": []},
+            ),
+        )
+        monkeypatch.setattr(
+            "autoeval.evaluation.inputs.read_manifest",
+            lambda settings, m: {
+                "samples": [
+                    {"sample_id": f"id-{i}", "sha256": digest(i)} for i in range(m.sample_count)
+                ]
+            },
+        )
+
+        async def check():
+            async with app.state.sessions() as db:
+                pin = await db.get(EvaluationProfile, uuid.UUID(profile_id))
+                derived = await db.get(StandardInputCompilation, uuid.UUID(row["compilation_id"]))
+                assert pin.compilation_id and pin.compilation_id != derived.id
+                assert derived.payload["adaptor_revision"] == PIER_ADAPTOR
+                assert not await allowed_manifest_ids(
+                    db,
+                    dataset_name="DeepSWE",
+                    compilation_id=derived.id,
+                    config=derived.payload["config"],
+                    runtime_config=derived.payload["runtime_config"],
+                )
+                task = (await resolve_inputs(db, settings, plan))["tasks"][0]
+                assert task["profile_sha256"] == pin.sha256
+                assert task["tool"]["family"] == "pier"
+                assert task["concurrency"] == 3
+                params = task["compilation"]["config"]["params"]
+                assert params["n_concurrent"] == 3
+                assert (
+                    not {
+                        "batch_size",
+                        "max_out_len",
+                        "generation_kwargs",
+                        "llm_kwargs",
+                        "n_concurrent_trials",
+                    }
+                    & params.keys()
+                )
+                assert params["task_names"] == [f"id-{i}" for i in range(5)]
+                pin.sha256 = digest("changed")
+                with pytest.raises(HTTPException, match="执行规则"):
+                    await resolve_inputs(db, settings, plan)
+
+        client.portal.call(check)
+
+
+def test_runtime_and_custom_migrations_have_one_shared_head():
+    from alembic.script import ScriptDirectory
+
+    scripts = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "migrations"))
+    head = scripts.get_current_head()
+    assert head
+    revisions = {rev.revision for rev in scripts.iterate_revisions(head, "base")}
+    assert {"0060_merge_runtime_dataset_heads", "0057_merge_repeats_custom"} <= revisions

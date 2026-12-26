@@ -194,6 +194,65 @@ async def attempt_items(session, request, run_id, rows, evidence_version):
     ]
 
 
+async def live_cases(session, settings, run_id, dataset_key, sample_id, state):
+    """运行中尚无归档记录时，用执行进度里的逐样本状态占位（无证据）。"""
+    from autoeval.evaluation.models import DatasetExecution
+    from autoeval.reporting.langfuse_integration import trace_view
+
+    rows = (
+        await session.scalars(
+            select(DatasetExecution).where(
+                DatasetExecution.run_id == run_id,
+                DatasetExecution.state.in_(["running", "submitting"]),
+            )
+        )
+    ).all()
+    items = []
+    for row in rows:
+        dataset = str((row.payload or {}).get("dataset") or "")
+        if dataset_key is not None and dataset != dataset_key:
+            continue
+        progress = (row.summary or {}).get("progress") or {}
+        observed = progress.get("observed_at")
+        for entry in progress.get("cases") or []:
+            case_id = str(entry.get("sample_id") or "")
+            if not case_id or (sample_id is not None and case_id != sample_id):
+                continue
+            case_state = "succeeded" if entry.get("state") == "succeeded" else "failed"
+            if state is not None and state != case_state:
+                continue
+            items.append(
+                {
+                    **trace_view(None, settings),
+                    "id": f"live:{row.id}:{case_id}",
+                    "dataset_key": dataset,
+                    "sample_id": case_id,
+                    "attempt_no": 1,
+                    "state": case_state,
+                    "error_code": None,
+                    "evidence_sha256": None,
+                    "evidence_available": False,
+                    "created_at": observed or (
+                        row.started_at.isoformat() if row.started_at else ""
+                    ),
+                    "finished_at": observed,
+                    "tool_metadata": {
+                        "live": True,
+                        "input_tokens": entry.get("input_tokens"),
+                        "output_tokens": entry.get("output_tokens"),
+                        **(
+                            {"score": entry.get("score")}
+                            if entry.get("score") is not None
+                            else {}
+                        ),
+                    },
+                    "metadata_provenance": {"source": "live_progress"},
+                }
+            )
+    items.sort(key=lambda item: (item["dataset_key"], item["sample_id"]))
+    return items
+
+
 @router.get("/runs/{run_id}/case-executions", response_model=TotalPageEnvelope[CaseExecutionItem])
 async def history(
     run_id: uuid.UUID,
@@ -234,6 +293,24 @@ async def history(
             total = await session.scalar(
                 select(func.count()).select_from(CaseExecutionRecord).where(*filters)
             )
+            if not total and state != "current_errors":
+                live = await live_cases(
+                    session,
+                    request.app.state.settings,
+                    run_id,
+                    dataset_key,
+                    sample_id,
+                    state,
+                )
+                if live:
+                    return {
+                        "data": live[offset : offset + limit],
+                        "next_offset": (
+                            offset + limit if len(live) > offset + limit else None
+                        ),
+                        "total": len(live),
+                        "request_id": request.state.request_id,
+                    }
             priority = (
                 (
                     case(

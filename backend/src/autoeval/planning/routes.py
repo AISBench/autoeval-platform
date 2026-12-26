@@ -39,7 +39,7 @@ from autoeval.infrastructure.responses import (
 )
 from autoeval.planning.artifacts import artifact, current_preflight
 from autoeval.planning.models import PlanningArtifact, PlanningJob
-from autoeval.planning.planning_engine import DATASETS, apply_concurrency
+from autoeval.planning.planning_engine import DATASETS, apply_concurrency, planning_blocker
 from autoeval.planning.schemas import (
     ApplyInput,
     CurveInput,
@@ -162,9 +162,71 @@ class CompilationName(Strict):
 
 class CompilationCopy(CompilationName):
     execution: Literal["local", "docker"]
-    tool_root: str = Field(min_length=1, max_length=1024)
+    tool_root: str = Field(default="", max_length=1024)
     directory: str = Field(max_length=1024)
     concurrency: int = Field(ge=1, le=256)
+
+
+def copy_changes(payload: dict, body: CompilationCopy, compilation_id) -> dict:
+    """按子命令计算副本设置（纯函数，便于回归复制→预检契约）。"""
+    config = payload["config"]
+    params = config["params"]
+    runtime = payload.setdefault("runtime_config", {})
+    subcommand = config["subcommand"]
+    pier = subcommand == "pier_agent"
+    agent = subcommand in {"harbor_agent", "pier_agent"}
+    from autoeval.evaluation.tool_dispatch import tool_for
+
+    concurrency_field = tool_for({"compilation": payload}).concurrency_field
+    changes = {"execution": body.execution, concurrency_field: body.concurrency}
+    if pier:
+        # Pier 不消费 AISBench 源码根；移除历史副本中可能残留的字段
+        params.pop("ais_bench_root", None)
+        runtime.pop("ais_bench_root", None)
+        payload.get("locked_fields", {}).pop("params.ais_bench_root", None)
+    else:
+        if not body.tool_root.strip():
+            raise HTTPException(422, "请输入 AISBench 源码目录")
+        changes["ais_bench_root"] = body.tool_root
+    if body.directory or not agent or params.get("path"):
+        changes["path" if agent else "datasets_dir"] = body.directory
+    for key in ("ais_bench_root", "path", "datasets_dir"):
+        if key in changes and (
+            not changes[key].startswith("/") or ".." in changes[key].split("/")
+        ):
+            raise HTTPException(422, "请输入执行环境内的绝对路径")
+    identity = digest({"source": str(compilation_id), "settings": body.model_dump()})[:32]
+    changes.update(
+        work_dir="/work/autoeval/inputs/" + identity,
+        container_name="autoeval-input-" + identity,
+    )
+    return changes
+
+
+def apply_copy_changes(payload: dict, changes: dict) -> None:
+    config = payload["config"]
+    params = config["params"]
+    runtime = payload["runtime_config"]
+    locked = payload.get("locked_fields", {})
+    for key, value in changes.items():
+        field = "params." + key
+        if field in locked and locked[field] != value:
+            raise HTTPException(422, "标准锁定字段不可修改：" + key)
+        before = runtime.get(key, params.get(key))
+        if key in RUNTIME_FIELDS:
+            runtime[key] = value
+        if key not in RUNTIME_FIELDS or payload.get("adaptor_revision") == LEGACY_ADAPTOR:
+            params[key] = value
+        if before != value:
+            payload.setdefault("overrides", []).append(
+                {
+                    "field": field,
+                    "before": before,
+                    "after": value,
+                    "source": "configuration-copy",
+                }
+            )
+            payload.setdefault("field_sources", {})[field] = "configuration-copy"
 
 
 @router.post("/compilations/{compilation_id}/copy")
@@ -187,31 +249,8 @@ async def copy_compilation(compilation_id: uuid.UUID, body: CompilationCopy, req
         if not payload.get("input_ready"):
             raise HTTPException(422, "源配置尚未就绪")
         config = payload["config"]
-        params = config["params"]
-        runtime = payload.setdefault("runtime_config", {})
-        agent = config["subcommand"] == "harbor_agent"
-        changes = {"execution": body.execution, "ais_bench_root": body.tool_root,
-                   "n_concurrent_trials" if agent else "batch_size": body.concurrency}
-        if body.directory or not agent or params.get("path"):
-            changes["path" if agent else "datasets_dir"] = body.directory
-        for key in ("ais_bench_root", "path", "datasets_dir"):
-            if key in changes and (not changes[key].startswith("/") or ".." in changes[key].split("/")):
-                raise HTTPException(422, "请输入执行环境内的绝对路径")
-        identity = digest({"source": str(compilation_id), "settings": body.model_dump()})[:32]
-        changes.update(work_dir="/work/autoeval/inputs/" + identity, container_name="autoeval-input-" + identity)
-        for key, value in changes.items():
-            field = "params." + key
-            locked = payload.get("locked_fields", {})
-            if field in locked and locked[field] != value:
-                raise HTTPException(422, "标准锁定字段不可修改：" + key)
-            before = runtime.get(key, params.get(key))
-            if key in RUNTIME_FIELDS:
-                runtime[key] = value
-            if key not in RUNTIME_FIELDS or payload.get("adaptor_revision") == LEGACY_ADAPTOR:
-                params[key] = value
-            if before != value:
-                payload.setdefault("overrides", []).append({"field": field, "before": before, "after": value, "source": "configuration-copy"})
-                payload.setdefault("field_sources", {})[field] = "configuration-copy"
+        changes = copy_changes(payload, body, compilation_id)
+        apply_copy_changes(payload, changes)
         try:
             validate_config(config)
         except ValueError as exc:
@@ -259,7 +298,11 @@ async def rename_compilation(compilation_id: uuid.UUID, body: CompilationName, r
 @router.get("/options", response_model=ObjectPageEnvelope[PlanningOptions])
 async def options(request: Request, offset: int = 0, limit: int = 100, include_test: bool = False):
     from autoeval.catalog.models import EvaluationProfile
-    from autoeval.catalog.profiles import applicable_profile
+    from autoeval.catalog.profiles import (
+        allowed_manifest_ids,
+        applicable_profile,
+        visible_profile_clause,
+    )
 
     if offset < 0 or not 1 <= limit <= 200:
         raise HTTPException(422, "Invalid pagination")
@@ -278,9 +321,7 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
             select(CompilationDisplayName.compilation_id, CompilationDisplayName.name)
             .where(CompilationDisplayName.compilation_id.in_([c.id for c in compilations]))
         )).all())
-        visible_profile = True if include_test else ~EvaluationProfile.profile_key.bool_op("~")(
-            r"^(fixture-[a-f0-9]{32}|browser-[a-f0-9]{12}|pipeline-[a-f0-9]{32})$"
-        )
+        visible_profile = visible_profile_clause(include_test)
         profiles = list(
             await session.scalars(
                 select(EvaluationProfile)
@@ -328,15 +369,30 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
         for compilation_id, profile in profile_rows:
             if revision := profile.contract.get("revision"):
                 tool_revisions.setdefault(compilation_id, set()).add(revision)
-            allowed_manifests[compilation_id].update(
-                str(mid) for mid in (profile.full_manifest_id, profile.lite_manifest_id)
-                if mid and mid not in archived
-            )
+        dataset_by_compilation = {
+            c.id: ("GPQA" if sources.get(c.input_id) == "GPQA_Diamond" else sources.get(c.input_id))
+            for c in compilations
+        }
+        scope_cache = {}
         for c in compilations:
-            bound = c.payload.get("runtime_config", {}).get("manifest_ids")
-            if isinstance(bound, list):
-                allowed_manifests[c.id].intersection_update(bound)
-        manifest_ids = {m for p in profiles for m in (p.full_manifest_id, p.lite_manifest_id) if m}
+            dataset_name = dataset_by_compilation.get(c.id)
+            if dataset_name not in DATASETS:
+                continue
+            allowed_manifests[c.id] = await allowed_manifest_ids(
+                session,
+                dataset_name=dataset_name,
+                compilation_id=c.id,
+                config=c.payload.get("config") or {},
+                runtime_config=c.payload.get("runtime_config") or {},
+                archived_manifest_ids=archived,
+                visible_profile=None if include_test else visible_profile,
+                cache=scope_cache,
+            )
+        manifest_dataset = {}
+        for c in compilations:
+            for manifest_id in sorted(allowed_manifests[c.id]):
+                manifest_dataset.setdefault(manifest_id, dataset_by_compilation.get(c.id))
+        manifest_ids = {uuid.UUID(manifest_id) for manifest_id in manifest_dataset}
         manifests = list(
             await session.scalars(
                 select(DatasetManifest).where(
@@ -379,20 +435,16 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
                         }
                         for c in compilations
                     ],
-                    "manifests": list(
+                    "manifests": [
                         {
-                            str(m.id): {
-                                "id": str(m.id),
-                                "scope": m.scope,
-                                "sample_count": m.sample_count,
-                                "sha256": m.sha256,
-                                "dataset": p.dataset_name,
-                            }
-                            for p in profiles
-                            for m in manifests
-                            if m.id in {p.full_manifest_id, p.lite_manifest_id}
-                        }.values()
-                    ),
+                            "id": str(m.id),
+                            "scope": m.scope,
+                            "sample_count": m.sample_count,
+                            "sha256": m.sha256,
+                            "dataset": manifest_dataset.get(str(m.id)),
+                        }
+                        for m in manifests
+                    ],
                     "curves": [
                         {
                             "id": str(c.id),
@@ -467,6 +519,8 @@ class DatasetEnvironmentPreview(BaseModel):
     image_id: str | None
     readonly_mounts: list[str | dict[str, str]]
     blocking_reasons: list[str]
+    # 场景库存解析结果：唯一 Runtime 身份、数据集准备状态与阻塞原因
+    runtime_selection: dict | None = None
 
 
 @router.post("/resources/preview", response_model=Envelope[list[DatasetEnvironmentPreview]])
@@ -771,6 +825,8 @@ async def cancel_job(job_id: uuid.UUID, request: Request):
 async def plan(body: PlanInput, request: Request):
     async with request.app.state.sessions() as session:
         inputs = await resolve_inputs(session, request.app.state.settings, body)
+        if reason := planning_blocker(inputs):
+            raise HTTPException(422, reason)
         if not body.throughput_profile_id:
             raise HTTPException(422, "Select or probe a throughput curve before estimating")
         curve = await session.get(PlanningArtifact, body.throughput_profile_id)

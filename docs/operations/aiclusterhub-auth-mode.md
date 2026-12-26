@@ -9,12 +9,13 @@
 - 管理员仍从 AutoEval 原生入口登录，使用用户管理、平台配置等后台功能。
 - 不需要在 AiClusterHub 内做任务归属或按用户筛选；归属由 AutoEval 自行实现（本模式只负责“身份识别”）。
 
-## 2. 三种模式对比
+## 2. 登录模式对比
 
 | 模式 | 值 | 行为 | 适用 |
 | --- | --- | --- | --- |
 | 本地免登录 | `local`（默认） | 所有请求视为“本地操作员 / 超级管理员” | 单机开发、调试 |
 | 常规登录 | `oauth` | Cookie 会话 + OAuth/用户名密码登录 | 独立部署、生产 |
+| 离线密码登录 | `password` | 仅接受平台密码账号会话 | 无法访问第三方提供方的内网 |
 | AiClusterHub | `aiclusterhub` | 会话优先，其次校验对接层透传 token 并自动建号 | 作为 AiClusterHub 子应用 |
 
 ## 3. 前置条件
@@ -22,7 +23,7 @@
 - Python 3.12、PostgreSQL、Temporal、S3 可用（与常规部署一致）。
 - 已完成数据库迁移到本功能所需版本（见第 5 节）。
 - 已有一个 AutoEval 管理员账号（`provider=password`，角色 `superadmin` 或 `admin`）。
-  - 生产环境注意：`ensure_superadmin_bootstrap` 不会用 `aiclusterhub` 用户引导超管。请先以 `local`（非生产）或 `oauth` 模式创建 password 超管，再切换到 `aiclusterhub`。
+  - 生产环境注意：`ensure_superadmin_bootstrap` 不会用 `aiclusterhub` 用户引导超管。未创建过超管时，可在 `aiclusterhub` 模式下通过[离线初始化命令](../../backend/README.md#隔离内网的首位超级管理员)创建首个密码超管。已有 OAuth 超管时，先在原系统创建、提升并验证密码账号，再切换认证模式。
 - 与 AiClusterHub 对接层约定同一个预共享 token。
 
 ## 4. 配置项

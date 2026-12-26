@@ -19,7 +19,7 @@ from autoeval.catalog.models import (
     TestConfigItem,
     TestConfigVersion,
 )
-from autoeval.catalog.profiles import applicable_profile
+from autoeval.catalog.profiles import allowed_manifest_ids
 from autoeval.catalog.standard_compilation import (
     BENCHMARKS,
     compile_config,
@@ -264,26 +264,19 @@ async def configure_selection(body: ConfigureSelection, request: Request):
                 item.blocking_reasons = ["此执行配置已归档，请在配置详情选择其他运行环境"]
                 continue
             item.compilation_id = saved.id
-            profiles = list(
-                await session.scalars(
-                    select(EvaluationProfile).where(
-                        applicable_profile(BENCHMARKS[row.benchmark][0], saved.id)
-                    )
-                )
-            )
             archived_manifests = {
                 str(manifest_id)
                 for manifest_id in request.app.state.settings.archived_manifest_ids
             }
-            allowed_manifests = {
-                str(manifest_id)
-                for profile in profiles
-                for manifest_id in (profile.full_manifest_id, profile.lite_manifest_id)
-                if manifest_id and str(manifest_id) not in archived_manifests
-            }
-            bound = (saved.payload.get("runtime_config") or {}).get("manifest_ids")
             item.manifest_ids = sorted(
-                allowed_manifests & set(bound) if isinstance(bound, list) else allowed_manifests
+                await allowed_manifest_ids(
+                    session,
+                    dataset_name=BENCHMARKS[row.benchmark][0],
+                    compilation_id=saved.id,
+                    config=saved.payload.get("config") or {},
+                    runtime_config=saved.payload.get("runtime_config") or {},
+                    archived_manifest_ids=archived_manifests,
+                )
             )
             custom = await session.get(CompilationDisplayName, saved.id)
             item.display_name = (

@@ -55,12 +55,20 @@ class Parameters(BaseModel):
         return result
 
 
+class PierParameters(BaseModel):
+    """Pier supports concurrency and a frozen manifest, without sampling overrides."""
+
+    model_config = ConfigDict(extra="forbid")
+    concurrency: int = Field(ge=1, le=256)
+    scope: str = Field(pattern="^(全量|Lite)$")
+
+
 class CreateConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     config_key: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9_-]+$")
     display_name: str = Field(min_length=1, max_length=256)
     version_label: str = Field(min_length=1, max_length=128)
-    items: dict[str, Parameters] = Field(min_length=1, max_length=100)
+    items: dict[str, Parameters | PierParameters] = Field(min_length=1, max_length=100)
     expected_version: int = Field(ge=0)
     model_asset_id: uuid.UUID | None = None
     standard_inputs: dict[str, uuid.UUID] = Field(default_factory=dict, max_length=4)
@@ -349,6 +357,7 @@ async def list_configs(
 
 
 class StandardOption(BaseModel):
+    subcommand: str | None = None
     agent_defaults: dict[str, int | float] = Field(default_factory=dict)
     id: uuid.UUID
     source_model: str
@@ -406,6 +415,7 @@ async def standard_options(
             directory_model_expression().label("source_model"),
             StandardInputVersion.benchmark,
             StandardInputVersion.revision,
+            StandardInputVersion.payload["subcommand"].astext.label("subcommand"),
         )
         if model_asset_id:
             query = query.add_columns(
@@ -439,6 +449,7 @@ async def standard_options(
 
 async def validate_runnable_item(session, request, body, dataset, params, profile, manifest):
     from autoeval.catalog.custom_parameters import parameter_overlay
+    from autoeval.catalog.profiles import PROFILE_FAMILY_BY_SUBCOMMAND, profile_matches_family
     from autoeval.catalog.standard_compilation import BENCHMARKS, read_repository_config
     from autoeval.catalog.standard_inputs import StandardInputCompilation, StandardInputVersion
     from autoeval.evaluation.inputs import manifest_dataset_matches
@@ -482,6 +493,9 @@ async def validate_runnable_item(session, request, body, dataset, params, profil
         raise HTTPException(422, "缺少标准参数原文")
     try:
         standard = read_repository_config(standard_file)
+        family = PROFILE_FAMILY_BY_SUBCOMMAND[standard["subcommand"]]
+        if not profile_matches_family(profile, family):
+            raise ValueError(f"执行规则与所选工具 {family} 不匹配")
         parameter_overlay(standard, params)
         startup = source.payload["files"].get("benchmark_config.json")
         if startup and standard["subcommand"] == "harbor_agent":
@@ -498,6 +512,9 @@ async def create_version(body: CreateConfig, request: Request, principal: Princi
     # The first configuration API writes custom revisions only. Standard source
     # import will be a separate privileged command; never trust client kind.
     values = {k: v.model_dump() for k, v in body.items.items()}
+    for dataset, item in body.items.items():
+        if isinstance(item, PierParameters) and (dataset != "DeepSWE" or not body.model_asset_id):
+            raise HTTPException(422, "仅绑定 Pier 标准输入的 DeepSWE 可省略生成参数")
     if any(
         k not in {"GPQA", "GPQA_Diamond", "MMMU-Pro", "DeepSWE", "AutomationBench"} for k in values
     ):

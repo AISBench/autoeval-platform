@@ -5,7 +5,11 @@ import hashlib
 import json
 from urllib.parse import urlsplit
 
-from autoeval.catalog.adaptor_versions import DEEPSWE_ADAPTOR, separate_runtime
+from autoeval.catalog.adaptor_versions import (
+    DEEPSWE_ADAPTOR,
+    PIER_ADAPTOR,
+    separate_runtime,
+)
 
 ADAPTOR_REVISION = "1fb877ace4a087cb805e9a3d5878dcce6349bc35"
 BENCHMARKS = {
@@ -14,6 +18,19 @@ BENCHMARKS = {
     "DeepSWE": ("DeepSWE", "v1.1", "harbor_agent"),
     "AutomationBench": ("AutomationBench", "v1.0.6", "harbor_agent"),
 }
+# 同一基准允许的标准子命令；BENCHMARKS 给出缺省值，标准输入可声明其它已登记子命令
+BENCHMARK_SUBCOMMANDS = {
+    "GPQA_Diamond": ("llm_accuracy",),
+    "MMMU-Pro": ("llm_accuracy",),
+    "DeepSWE": ("harbor_agent", "pier_agent"),
+    "AutomationBench": ("harbor_agent",),
+}
+TOOL_BY_SUBCOMMAND = {
+    "llm_accuracy": "ais_bench",
+    "harbor_agent": "ais_bench",
+    "pier_agent": "pier",
+}
+AGENT_SUBCOMMANDS = ("harbor_agent", "pier_agent")
 FILES = {"standard_config.json", "benchmark_config.json", "baseline.json"}
 COMMON = {
     "abbr",
@@ -142,6 +159,39 @@ ENVIRONMENT = {
     "model_names",
     "abbr",
 }
+# Pier 的工具参数与平台注入字段必须和 Adaptor ParamReader/PierAdapter.FIELDS 一致；
+# Harbor 的 max_num_workers / deps_path 等字段不会被 Pier 接受，编译期即拒绝。
+PIER_TOOL_FIELDS = {
+    "path",
+    "task_names",
+    "n_concurrent",
+    "n_attempts",
+    "max_retries",
+    "model_names",
+    "api_base",
+    "api_key",
+    "agent_env",
+    "environment_env",
+    "extra_allowed_hosts",
+    "timeout",
+    "override_timeout_sec",
+    "no_delete",
+    "debug",
+    "dataset_abbr",
+}
+PIER_PLATFORM_FIELDS = {
+    "abbr",
+    "work_dir",
+    "python_executable",
+    "execution",
+    "container_name",
+}
+PIER = PIER_TOOL_FIELDS | PIER_PLATFORM_FIELDS
+SUBCOMMAND_ALLOWED = {
+    "llm_accuracy": COMMON | ACCURACY,
+    "harbor_agent": COMMON | AGENT,
+    "pier_agent": PIER,
+}
 SERVER_ENVIRONMENT_FIELDS = {"ais_bench_root", "datasets_dir", "path", "execution"}
 
 
@@ -151,6 +201,12 @@ def digest(value):
             value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
         ).encode()
     ).hexdigest()
+
+
+def aisbench_url(base_url):
+    """AISBench 会自行拼接 ``v1/chat/completions``；登记地址自带的 ``/v1`` 需要去掉。"""
+    text = str(base_url or "").rstrip("/")
+    return text.removesuffix("/v1")
 
 
 def safe_json(raw):
@@ -186,14 +242,15 @@ def reject_secrets(value):
 
 
 def validate_config(value):
+    subcommand = value.get("subcommand")
     if (
         set(value) - {"tool", "subcommand", "params"}
-        or value.get("tool") != "ais_bench"
-        or value.get("subcommand") not in {"llm_accuracy", "harbor_agent"}
+        or subcommand not in TOOL_BY_SUBCOMMAND
+        or value.get("tool") != TOOL_BY_SUBCOMMAND.get(subcommand)
         or not isinstance(value.get("params"), dict)
     ):
-        raise ValueError("Expected ais_bench tool/subcommand/params")
-    allowed = COMMON | (ACCURACY if value["subcommand"] == "llm_accuracy" else AGENT)
+        raise ValueError("Expected tool/subcommand/params from the registered tools")
+    allowed = SUBCOMMAND_ALLOWED[subcommand]
     unknown = set(value["params"]) - allowed
     if unknown:
         raise ValueError("Unknown adaptor parameters: " + ", ".join(sorted(unknown)))
@@ -254,6 +311,7 @@ def validate_config(value):
         "use_timestamp",
         "trust_remote_code",
         "debug",
+        "no_delete",
         "purge_exception_cases",
         "keep_container",
         "dump_eval_details",
@@ -407,7 +465,7 @@ def discover(bundle):
         if "standard_config.json" not in files:
             raise ValueError(f"Missing standard_config.json: {model}/{benchmark}")
         standard = read_repository_config(files["standard_config.json"])
-        if standard["subcommand"] != BENCHMARKS[benchmark][2]:
+        if standard["subcommand"] not in BENCHMARK_SUBCOMMANDS.get(benchmark, ()):
             raise ValueError("Benchmark/subcommand mismatch")
         if "benchmark_config.json" in files:
             startup = read_repository_config(files["benchmark_config.json"])
@@ -419,6 +477,7 @@ def discover(bundle):
                 "benchmark": benchmark,
                 "files": files,
                 "mapping": dict(zip(("dataset", "variant", "subcommand"), BENCHMARKS[benchmark])),
+                "subcommand": standard["subcommand"],
                 "locked_fields": leaves(standard),
                 "startup_missing": "benchmark_config.json" not in files,
             }
@@ -434,14 +493,25 @@ def autocomplete_template(entry):
             key: value for key, value in template["params"].items() if key not in ENVIRONMENT
         }
         return template
-    subcommand = BENCHMARKS[entry["benchmark"]][2]
-    parallelism = "batch_size" if subcommand == "llm_accuracy" else "n_concurrent_trials"
-    return {"tool": "ais_bench", "subcommand": subcommand,
-            "params": {"max_num_workers": 1, parallelism: 1}}
+    subcommand = entry.get("subcommand") or BENCHMARKS[entry["benchmark"]][2]
+    parallelism = {
+        "llm_accuracy": "batch_size",
+        "harbor_agent": "n_concurrent_trials",
+        "pier_agent": "n_concurrent",
+    }[subcommand]
+    params = {parallelism: 1}
+    if subcommand != "pier_agent":
+        # Pier 不消费 AISBench 的工作进程参数，适配器会拒绝未知字段
+        params["max_num_workers"] = 1
+    return {"tool": TOOL_BY_SUBCOMMAND[subcommand], "subcommand": subcommand, "params": params}
 
 
 def with_dataset_adaptor(entry, body):
-    if entry["benchmark"] == "DeepSWE" and "adaptor_revision" not in body.model_fields_set:
+    if "adaptor_revision" in body.model_fields_set:
+        return body
+    if entry.get("subcommand") == "pier_agent":
+        return body.model_copy(update={"adaptor_revision": PIER_ADAPTOR})
+    if entry["benchmark"] == "DeepSWE":
         return body.model_copy(update={"adaptor_revision": DEEPSWE_ADAPTOR})
     return body
 
@@ -463,7 +533,11 @@ def compile_config(entry, body, target=None):
     else:
         body = with_dataset_adaptor(entry, body)
     standard = read_repository_config(entry["files"]["standard_config.json"])
-    base = {"tool": "ais_bench", "subcommand": standard["subcommand"], "params": {}}
+    base = {
+        "tool": TOOL_BY_SUBCOMMAND[standard["subcommand"]],
+        "subcommand": standard["subcommand"],
+        "params": {},
+    }
     origins = {}
     changes = []
 
@@ -518,7 +592,7 @@ def compile_config(entry, body, target=None):
     if target:
         environment["abbr"] = str(body.model_id)
         if standard["subcommand"] == "llm_accuracy":
-            environment.update(model=target.remote_model, url=target.base_url)
+            environment.update(model=target.remote_model, url=aisbench_url(target.base_url))
         else:
             environment.update(model_names=[target.remote_model], api_base=target.base_url)
             hostname = urlsplit(target.base_url).hostname
@@ -531,9 +605,12 @@ def compile_config(entry, body, target=None):
         and base["params"].get("agent_name") == "mini-swe-agent"
     ):
         environment["deps_path"] = "/opt/autoeval/mini-swe-agent.tar.gz"
-    if body.datasets_dir:
+    if body.datasets_dir and standard["subcommand"] != "pier_agent":
         environment["datasets_dir"] = body.datasets_dir
-    if body.tool_root:
+    if standard["subcommand"] == "pier_agent":
+        # Pier 场景镜像不依赖 AISBench 源码根，任务目录由数据集资产挂载给出
+        pass
+    elif body.tool_root:
         environment["ais_bench_root"] = body.tool_root
     else:
         blockers.append("tool_root_missing")
@@ -555,11 +632,14 @@ def compile_config(entry, body, target=None):
     for key in required:
         if not params.get(key):
             blockers.append("required_parameter_missing:" + key)
-    if standard["subcommand"] == "harbor_agent" and not (
+    if standard["subcommand"] in AGENT_SUBCOMMANDS and not (
         params.get("path") or params.get("dataset_name_version")
     ):
         blockers.append("task_path_missing")
-    if standard["subcommand"] == "harbor_agent" and not (
+    if standard["subcommand"] == "pier_agent":
+        if not params.get("model_names"):
+            blockers.append("agent_missing")
+    elif standard["subcommand"] == "harbor_agent" and not (
         params.get("agent_name") or params.get("agent_import_path")
     ):
         blockers.append("agent_missing")

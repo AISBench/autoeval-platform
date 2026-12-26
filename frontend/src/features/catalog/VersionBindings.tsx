@@ -5,12 +5,12 @@ import type { VersionBinding } from "../evaluation/types";
 
 type Model = { id: string; name: string; model_id: string };
 type Input = components["schemas"]["StandardOption"];
-type Rule = { id: string; profile_key: string; version: string; dataset_name: string;
+type Rule = { tool?: { family?: string }; id: string; profile_key: string; version: string; dataset_name: string;
   full_manifest_id: string; lite_manifest_id?: string };
 type Manifest = { id: string; manifest_key: string; dataset_version_id: string; sample_count: number; scope: string };
 
 export function VersionBindings({ binding, onChange, dataset, scope, onDefaults }: {
-  onDefaults: (defaults: Record<string, number>, explicit: boolean) => void;
+  onDefaults: (defaults: Record<string, number>, explicit: boolean, pier?: boolean) => void;
   binding: VersionBinding; onChange: (binding: VersionBinding) => void; dataset: string; scope?: string;
 }) {
   const [catalog, setCatalog] = useState<{modelId: string; inputId?: string; models: Model[]; inputs: Input[]; rules: Rule[]; manifests: Manifest[]}>();
@@ -31,10 +31,14 @@ export function VersionBindings({ binding, onChange, dataset, scope, onDefaults 
   }, [binding.modelId, inputId]);
   const canonical = dataset === "GPQA_Diamond" ? "GPQA" : dataset;
   const inputs = catalog?.modelId === binding.modelId ? catalog.inputs : [];
+  const input = inputs.find(s => s.id === inputId);
+  const family = input?.subcommand === "pier_agent" ? "pier"
+    : input?.subcommand === "harbor_agent" ? "harbor"
+    : input?.subcommand === "llm_accuracy" ? "aisbench" : undefined;
   const rules = catalog && catalog.modelId === binding.modelId && catalog.inputId === inputId
-    ? catalog.rules.filter(r => r.dataset_name === canonical) : [];
+    ? catalog.rules.filter(r => r.dataset_name === canonical && (!family || !r.tool?.family || r.tool.family === family)) : [];
   const manifestFor = (r: Rule) => catalog?.manifests.find(m => m.id === (scope === "Lite" ? r.lite_manifest_id : r.full_manifest_id));
-  const defaults = inputs.find(s => s.id === inputId)?.agent_defaults;
+  const defaults = input?.agent_defaults;
   const selected = rules.find(r => r.id === binding.profiles[dataset]);
   const manifest = selected && manifestFor(selected);
   return <section className="card stack"><h4>控制台执行绑定</h4>
@@ -47,13 +51,14 @@ export function VersionBindings({ binding, onChange, dataset, scope, onDefaults 
       <label>{dataset} 标准输入<select disabled={!inputs.length} aria-label={dataset + " 标准输入"} value={binding.standards[dataset] || ""} onChange={e => {
         const id = e.target.value;
         onChange({...binding, standards: {...binding.standards, [dataset]: id}, profiles: {...binding.profiles, [dataset]: ""}});
-        const values = inputs.find(s => s.id === id)?.agent_defaults;
-        if (values && Object.keys(values).length) onDefaults(values, false);
+        const source = inputs.find(s => s.id === id);
+        onDefaults(source?.agent_defaults || {}, false, source?.subcommand === "pier_agent");
       }}>
         <option value="">请选择模型对应的标准版本</option>
         {inputs.filter(s => s.benchmark === (canonical === "GPQA" ? "GPQA_Diamond" : canonical)).map(s =>
-          <option key={s.id} value={s.id}>{s.source_model} / {s.benchmark} · {s.revision.slice(0, 12)}</option>)}
+          <option key={s.id} value={s.id}>{s.source_model} / {s.benchmark}{s.subcommand === "pier_agent" ? " · Pier" : s.subcommand === "harbor_agent" ? " · Harbor" : ""} · {s.revision.slice(0, 12)}</option>)}
       </select></label>
+      {family === "pier" && <small>Pier 使用标准输入的模型设置。此处可调整并发数量和数据范围。</small>}
       {defaults && Object.keys(defaults).length > 0 && <div className="inline">
         <small>Agent 固定参数 · {Object.entries(defaults).map(([k, v]) => k + " = " + v).join(" · ")}</small>
         <button className="link" type="button" onClick={() => onDefaults(defaults, true)}>应用固定参数</button>

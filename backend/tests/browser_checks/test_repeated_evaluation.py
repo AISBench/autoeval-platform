@@ -211,3 +211,197 @@ def test_independent_scores_and_report_drilldown(browser_page):
     page.get_by_role("button", name="返回数据集结果").click()
     page.get_by_role("tab", name="Badcase 分析").click()
     page.wait_for_function("window.comparisonUrl?.includes('report_id=chart-fixture')")
+
+
+def test_multi_repeat_weighted_total_matches_catalog_and_detail(browser_page):
+    page, url, artifacts = browser_page
+    page.add_init_script(
+        Path(__file__).with_name("charts.js").read_text(encoding="utf-8")
+        + """
+        const report = window.chartReport;
+        const base = report.baseline_comparison;
+        const summary = report.summary;
+        report.task_type = "accuracy";
+        report.dataset_key = "AutomationBench";
+        report.validity = "partial";
+        report.review_status = "pending";
+        report.created_by_name = "Fixture";
+        report.updated_at = report.created_at;
+        report.dataset_results = [
+          { dataset_key: "AutomationBench", repeat_index: 1, repeat_count: 2,
+            actual_duration_sec: 10, validity: "complete", evidence_status: "verified",
+            baseline_comparison: base,
+            summary: { ...summary, accuracy: 100, expected_samples: 2,
+              successful_samples: 2, failed_samples: 0, missing_samples: 0,
+              metric_conversion: "verified_case_accuracy", scoring_status: "succeeded" } },
+          { dataset_key: "AutomationBench", repeat_index: 2, repeat_count: 2,
+            actual_duration_sec: 20, validity: "partial", evidence_status: "verified",
+            baseline_comparison: base,
+            summary: { ...summary, accuracy: 50, expected_samples: 4,
+              successful_samples: 2, failed_samples: 2, missing_samples: 0,
+              failed_samples_scored_zero: true,
+              metric_conversion: "failed_as_zero_case_accuracy", scoring_status: "succeeded" } }
+        ];
+        report.summary = { ...summary, accuracy: (100 * 2 + 50 * 4) / 6,
+          expected_samples: 6, successful_samples: 4, failed_samples: 2, missing_samples: 0,
+          metric_scope: "selected_manifest", failed_samples_scored_zero: true };
+        const chartFetch = window.fetch;
+        window.fetch = async (requestUrl, ...args) => {
+          if (String(requestUrl).includes("/reports?")) {
+            return new Response(JSON.stringify({
+              data: [report], total: 1, next_offset: null,
+              filters: { models: [], analysis_statuses: [] }
+            }), { headers: { "Content-Type": "application/json" } });
+          }
+          return chartFetch(requestUrl, ...args);
+        };
+        """
+    )
+    page.goto(url + "/#reports")
+    row = page.locator(".reports-table tbody tr").filter(has_text="测试模型")
+    expect(row).to_contain_text("66.67%")
+    expect(row).to_contain_text("失败样本按 0 分计入")
+    page.screenshot(path=artifacts / "report-catalog-weighted-total.png", full_page=True)
+    page.get_by_role("button", name="查看报告").click()
+    expect(page).to_have_url(url + "/#report/chart-fixture")
+    total = page.get_by_test_id("report-weighted-total")
+    expect(total).to_contain_text("任务加权总分")
+    expect(total).to_contain_text("66.67%")
+    expect(total).to_contain_text("失败样本按 0 分计入")
+    table = page.locator(".report-score-table")
+    expect(table).to_contain_text("100.00%")
+    expect(table).to_contain_text("50.00%")
+    page.screenshot(path=artifacts / "weighted-total.png", full_page=True)
+    page.get_by_role("tab", name="数据集结果").click()
+    rows = page.locator(".report-datasets-tab tbody tr")
+    expect(rows.first).to_contain_text("100.00%")
+    expect(rows.nth(1)).to_contain_text("50.00%")
+    expect(rows.nth(1)).to_contain_text("失败样本按 0 分计入")
+    page.screenshot(path=artifacts / "report-dataset-accuracy-note.png", full_page=True)
+
+
+def test_task_detail_shows_weighted_accuracy_explanation(browser_page):
+    page, url, artifacts = browser_page
+    base_summary = {
+        "expected_samples": 4,
+        "executed_attempts": 4,
+        "successful_samples": 4,
+        "failed_samples": 0,
+        "missing_samples": 0,
+        "subset_scope": "lite",
+        "dataset_samples": 113,
+        "metric_scope": "selected_manifest",
+        "scoring_status": "succeeded",
+    }
+    baseline = {
+        "status": "missing",
+        "baseline_key": None,
+        "baseline_version": None,
+        "baseline_value": None,
+        "baseline_unit": None,
+        "baseline_direction": None,
+        "measured_value": None,
+        "difference": None,
+    }
+    report_summary = {
+        **base_summary,
+        "accuracy": (100 * 2 + 50 * 4) / 6,
+        "expected_samples": 6,
+        "executed_attempts": 6,
+        "successful_samples": 4,
+        "failed_samples": 2,
+        "failed_samples_scored_zero": True,
+    }
+    report = {
+        "id": "report-weighted",
+        "run_id": "task-weighted",
+        "remote_model": "测试模型",
+        "task_type": "accuracy",
+        "dataset_key": "AutomationBench",
+        "created_at": "2026-12-24T00:00:00Z",
+        "validity": "partial",
+        "evidence_status": "verified",
+        "summary": report_summary,
+        "dataset_results": [
+            {
+                "dataset_key": "AutomationBench",
+                "repeat_index": 1,
+                "repeat_count": 2,
+                "validity": "complete",
+                "evidence_status": "verified",
+                "baseline_comparison": baseline,
+                "summary": {**base_summary, "accuracy": 100, "expected_samples": 2,
+                            "successful_samples": 2},
+            },
+            {
+                "dataset_key": "AutomationBench",
+                "repeat_index": 2,
+                "repeat_count": 2,
+                "validity": "partial",
+                "evidence_status": "verified",
+                "baseline_comparison": baseline,
+                "summary": {**base_summary, "accuracy": 50, "expected_samples": 4,
+                            "successful_samples": 2, "failed_samples": 2,
+                            "failed_samples_scored_zero": True,
+                            "metric_conversion": "failed_as_zero_case_accuracy"},
+            },
+        ],
+        "sha256": "a" * 64,
+        "snapshot_sha256": "b" * 64,
+        "execution_origin": "real",
+        "run_mode": "exploration",
+        "analysis_status": "not_enabled",
+        "review_status": "pending",
+    }
+    detail = {
+        "id": "task-weighted",
+        "state": "completed",
+        "run_mode": "exploration",
+        "created_at": report["created_at"],
+        "datasets": [
+            {"id": "job-1", "dataset": "AutomationBench", "state": "succeeded",
+             "selected_cases": 2},
+            {"id": "job-2", "dataset": "AutomationBench", "state": "succeeded",
+             "selected_cases": 4, "repeat_index": 2, "repeat_count": 2},
+        ],
+        "snapshot": {"parameters": {}, "sample_count": 6},
+        "outcome": {"state": "completed", "expected_cases": 6, "case_error_count": 2},
+        "cleanup": {"state": "cleaned", "attempt_count": 0},
+        "report": report,
+    }
+    task = {
+        "id": "task-weighted",
+        "remote_model": "测试模型",
+        "datasets": ["AutomationBench"],
+        "state": "completed",
+        "created_at": report["created_at"],
+    }
+    reads = {
+        "/auth/me": {"id": "user", "provider": "local", "login": "fixture",
+                     "display_name": "Fixture", "role": "admin"},
+        "/system/capabilities": {"evaluation_enabled": True},
+        "/evaluation-tasks": [task],
+        "/evaluation-tasks/task-weighted": detail,
+        "/reports/report-weighted": report,
+        "/target-bindings": [],
+        "/ssh-resources": [],
+        "/planning/options": {"compilations": [], "curves": [], "manifests": []},
+        "/planning/active-probe": None,
+    }
+
+    def respond(route):
+        request = route.request
+        path = urlsplit(request.url).path.removeprefix("/api/autoeval/v1")
+        if request.method == "GET":
+            data = reads.get(path, [])
+        else:
+            raise AssertionError(f"Unexpected write: {request.method} {path}")
+        route.fulfill(json={"data": data, "next_offset": None, "total": 0})
+
+    page.route("**/api/autoeval/v1/**", respond)
+    page.goto(url + "/#run/task-weighted")
+    expect(page.get_by_text(
+        "判分准确率（按各次测评预期样本数加权；失败样本按 0 分计入）", exact=True
+    )).to_be_visible()
+    expect(page.locator(".run-metric-cards")).to_contain_text("66.67%")
+    page.screenshot(path=artifacts / "task-weighted-accuracy-note.png", full_page=True)

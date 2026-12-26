@@ -2,9 +2,9 @@
 
 export type Param = {
   adapter_input?: Record<string, unknown>;
-  output: number;
+  output?: number;
   concurrency: number;
-  temperature: number;
-  top_p: number;
+  temperature?: number;
+  top_p?: number;
   scope: string;
 };

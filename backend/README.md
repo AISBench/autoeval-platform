@@ -17,6 +17,7 @@ FastAPI 提供接口，Temporal 执行工作流与活动，PostgreSQL 保存业�
 | `AE_S3_ENDPOINT` / `AE_S3_BUCKET` | 持久化证据端点与桶 |
 | `AE_S3_ACCESS_KEY` / `AE_S3_SECRET_KEY` | 对象存储凭据 |
 | `AE_PLANNING_CONTAINER_CONFIG` | 客户 SSH 执行资源到固定容器、镜像及可选共享 runtime_root 的保护映射 |
+| `AE_PLANNING_DNS_SERVERS` / `AE_PLANNING_ADD_HOSTS` | 可选，显式覆盖作业容器 DNS 与静态 hosts（逗号分隔；默认沿用节点 Docker DNS） |
 | `AE_LANGFUSE_*` | 内部导入地址、浏览器地址、项目与后端项目密钥 |
 
 配置示例中的 S3 9000 端口不代表持久化保证。真实证据使用[恢复指南](../docs/operations/development-recovery.md)中的持久化配置；Moto 仅用于协议测试，不保存正式历史产物。
@@ -39,6 +40,19 @@ FastAPI 提供接口，Temporal 执行工作流与活动，PostgreSQL 保存业�
 管理员建号使用 `POST /api/autoeval/v1/admin/users`，用户名登录使用 `POST /api/autoeval/v1/auth/password`，
 两者均接收 JSON 字段 `username`、`password`。登录后使用与 OAuth 相同的会话和退出入口。
 第三方入口按 `AE_OAUTH_ENABLED_PROVIDERS` 和对应应用凭据启用，缺少配置时按钮显示「未配置」。
+
+### 隔离内网的首位超级管理员
+
+无法访问第三方提供方时，可显式设置 `AE_ENVIRONMENT=production` 和 `AE_AUTH_MODE=password`。将 `AE_FRONTEND_ORIGIN` 与 `AE_OAUTH_REDIRECT_BASE` 都设为实际 HTTPS 入口。该模式不需要 OAuth 应用凭据，只接受平台密码账号会话。生产启动时必须已有可用的密码超级管理员。
+
+在 `backend/` 核对目标数据库，完成迁移后、启动 API 前，从受保护的交互终端执行一次以下命令。容器部署在同一 Compose 项目使用 `docker compose run --rm --no-deps api python -m autoeval.identity.bootstrap site-admin`，沿用现场环境文件和 Compose 参数。
+
+```bash
+uv run python -m autoeval.identity.bootstrap site-admin
+uv run python -m autoeval.identity.bootstrap --check
+```
+
+将示例用户名替换为 3–64 位账号名，首字符为英文字母或数字，其余还可用点、下划线或连字符。密码由终端隐藏输入两次，长度 12–128 个字符。命令复用平台密码哈希并记录审计，只在没有任何超级管理员时创建，不能覆盖已有账号或重置密码。`--check` 只检查是否存在未停用且已设置密码的超级管理员。若已有 OAuth 超管，须先在原模式下通过用户管理创建并提升密码账号，确认登录成功再切换。旧第三方会话在密码模式下不可用。
 
 ### AiClusterHub 对接模式
 
@@ -97,7 +111,7 @@ SSH 隔离预检使用 `GET /api/autoeval/v1/planning/probes/{job_id}` 查询进
 
 ## 远程执行与结果
 
-统一测评使用冻结的配置、工具版本、清单及资源身份。SSH 校验固定主机指纹；受控 runtime 独立下发到执行环境，不回退到任意宿主命令。工具依赖与工具镜像需要单独安装，修改本机源代码不等于远端已发布。
+统一测评使用冻结的配置、工具版本、清单及资源身份。SSH 校验固定主机指纹；受控 runtime 独立下发到执行环境，不回退到任意宿主命令。工具依赖与工具镜像需要单独安装，修改本机源代码不等于远端已发布。平台部署数据集资产成功后，会按资产 case 清单自动登记对应的全量/Lite 样本范围与默认 Profile，任务规划可直接选择。
 
 Harbor 通过宿主 Docker socket 执行时，日志与任务目录需要宿主机和 runner 的同绝对路径共享挂载。`planning-container.json` 的可选 `runtime_root` 只存在于后端受保护配置中。详情见 [Langfuse / AutomationBench 环境说明](../docs/integrations/langfuse/langfuse-integration.md)。
 
@@ -122,7 +136,7 @@ API、Worker、Dispatcher 和 Reconciler 命令位于 `autoeval.entrypoints`，�
 
 接口输入输出、ORM 注册与实体外键见[数据契约与实体关系](../docs/platform/architecture/backend-data-model.md)。
 
-Harbor 运行中的任务详情通过 `summary.progress` 返回样本进度。`total_count` 来自本次子作业冻结的样本集合，`finish_count` 按已写出终态结果的样本去重，同一样本的多个 trial 只计一次。
+Harbor 运行中的任务详情通过 `summary.progress` 返回样本进度。`total_count` 来自本次子作业冻结的样本集合，`finish_count` 按已写出终态结果的样本去重，同一样本的多个 trial 只计一次；同时返回逐 completed trial 的 `cases[].score` 与实时 `score_count`、`score_sum`、`average_score`。
 
 测评接口、执行活动和监控实现在 `evaluation/`，规划观测和探测投递在
 `planning/`，Docker 与 SSH 执行器在 `resources/`。计费模型、额度、账本和

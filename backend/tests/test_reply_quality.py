@@ -567,6 +567,7 @@ def test_quality_attempts_handles_unavailable_report(monkeypatch):
         yield SimpleNamespace(
             scalars=AsyncMock(side_effect=[[record], SimpleNamespace(all=list)]),
             scalar=AsyncMock(return_value=SimpleNamespace()),
+            get=AsyncMock(return_value=None),
         )
 
     settings = Settings(environment="test", auth_mode="local")
@@ -592,7 +593,8 @@ def test_quality_attempts_handles_unavailable_report(monkeypatch):
     assert "证据不可用" in response.text
 
 
-async def test_harbor_scan_to_published_sample_ids(tmp_path, monkeypatch):
+@pytest.mark.parametrize("subcommand", ["harbor_agent", "pier_agent"])
+async def test_harbor_scan_to_published_sample_ids(tmp_path, monkeypatch, subcommand):
     import subprocess
     import sys
     from contextlib import asynccontextmanager
@@ -619,7 +621,7 @@ async def test_harbor_scan_to_published_sample_ids(tmp_path, monkeypatch):
     (root / "spec.json").write_text(
         json.dumps(
             {
-                "compilation": {"config": {"subcommand": "harbor_agent"}},
+                "compilation": {"config": {"subcommand": subcommand}},
                 "harbor_dispatch_contract": obs.harbor_dispatch_contract(child.payload),
             }
         )

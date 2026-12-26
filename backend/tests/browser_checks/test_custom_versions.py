@@ -56,7 +56,8 @@ def test_custom_version_survives_standard_batch_and_service_switch(browser_page)
             data = {
                 "compilations": [
                     {
-                        "id": "standard", "display_name": "标准配置",
+                        "id": "standard",
+                        "display_name": "标准配置",
                         "dataset": "MMMU-Pro",
                         "target_id": "A",
                         "config": {"subcommand": "llm_accuracy", "params": {}},
@@ -146,9 +147,7 @@ def test_custom_version_survives_standard_batch_and_service_switch(browser_page)
     expect(summary).to_contain_text("2 个数据集 · 4 个作业 · 25 个样本")
     service("B")
     expect(page.get_by_text("无适用执行资源")).to_be_visible()
-    expect(summary.get_by_text("模型服务", exact=True).locator("..")).to_contain_text(
-        "B"
-    )
+    expect(summary.get_by_text("模型服务", exact=True).locator("..")).to_contain_text("B")
     expect(custom).to_contain_text("执行配置待补全")
     assert resolved[-1]["target_id"] == "B" and resolved[-1]["config_version_id"] == "v1"
     expect(page.get_by_role("button", name="提交测评", exact=True)).to_be_disabled()
@@ -173,7 +172,9 @@ def test_unbound_history_remains_accessible_after_a_bound_successor(browser_page
     saved = []
     page, url, _ = browser_page
     config = {
-        "config_key": "custom-history", "display_name": "存量配置", "kind": "custom",
+        "config_key": "custom-history",
+        "display_name": "存量配置",
+        "kind": "custom",
         "latest_version": 2,
         "items": {"GPQA": {"scope": "Lite", "output": 256, "concurrency": 2}},
     }
@@ -182,31 +183,68 @@ def test_unbound_history_remains_accessible_after_a_bound_successor(browser_page
         path = urlparse(route.request.url).path.split("/v1")[-1]
         data = []
         if path == "/auth/me":
-            data = {"id": "test", "login": "test", "display_name": "Test", "role": "regular", "provider": "local"}
+            data = {
+                "id": "test",
+                "login": "test",
+                "display_name": "Test",
+                "role": "regular",
+                "provider": "local",
+            }
         elif path == "/system/capabilities":
             data = {"workspace_mode": "single", "foundation": True}
         elif path == "/target-bindings":
-            data = [{"id": "a", "service_name": "服务 A", "model_key": "m", "model_id": "m", "remote_model": "m",
-                     "base_url": "https://fixture.invalid"}]
+            data = [
+                {
+                    "id": "a",
+                    "service_name": "服务 A",
+                    "model_key": "m",
+                    "model_id": "m",
+                    "remote_model": "m",
+                    "base_url": "https://fixture.invalid",
+                }
+            ]
         elif path == "/ssh-resources":
             data = [{"id": "node", "binding_key": "fixture", "host": "fixture.invalid", "port": 22}]
         elif path == "/models":
             data = [{"id": "m", "model_id": "model", "name": "测试模型"}]
         elif path == "/test-configs/standard-options":
-            data = [{"id": "std", "source_model": "m", "benchmark": "GPQA_Diamond", "revision": "a" * 40}]
+            data = [
+                {
+                    "id": "std",
+                    "source_model": "m",
+                    "benchmark": "GPQA_Diamond",
+                    "revision": "a" * 40,
+                }
+            ]
         elif path == "/profiles":
-            data = [{"id": "rule", "profile_key": "test", "version": "1", "dataset_name": "GPQA",
-                     "lite_manifest_id": "lite"}]
+            data = [
+                {
+                    "id": "rule",
+                    "profile_key": "test",
+                    "version": "1",
+                    "dataset_name": "GPQA",
+                    "lite_manifest_id": "lite",
+                }
+            ]
         elif path == "/dataset-manifests":
-            data = [{"id": "lite", "manifest_key": "test", "sample_count": 5, "scope": "Lite",
-                     "dataset_version_id": "fixture"}]
+            data = [
+                {
+                    "id": "lite",
+                    "manifest_key": "test",
+                    "sample_count": 5,
+                    "scope": "Lite",
+                    "dataset_version_id": "fixture",
+                }
+            ]
         elif path == "/test-configs" and route.request.method == "POST":
             saved.append(route.request.post_data_json)
             data = {"id": "bound", "version": 3, "created_by_name": "Test"}
         elif path == "/test-configs":
             data = [{**config, "id": "new", "version_label": "新版", "model_asset_id": "m"}]
             if "model_asset_id" not in route.request.url:
-                data.append({**config, "id": "old", "version_label": "旧版", "model_asset_id": None})
+                data.append(
+                    {**config, "id": "old", "version_label": "旧版", "model_asset_id": None}
+                )
         elif path == "/planning/options":
             data = {"compilations": [], "manifests": [], "curves": []}
         elif path == "/planning/active-probe":
@@ -242,10 +280,14 @@ def test_unbound_history_remains_accessible_after_a_bound_successor(browser_page
 
 
 @pytest.mark.parametrize("theme", ["紫色", "金黄色"])
-def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeypatch, theme):
+@pytest.mark.parametrize("pier", [False, True], ids=["harbor", "pier"])
+def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeypatch, theme, pier):
     """Real in-process configuration API and disposable PostgreSQL. No executor."""
     import json
+    from functools import partial
     from pathlib import Path
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
 
     from fastapi.testclient import TestClient
 
@@ -262,16 +304,39 @@ def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeyp
     )
     saved = []
     resolved = []
+    node = uuid4()
+    if pier:
+        monkeypatch.setattr(
+            "autoeval.planning.standard_selection.registered_resources",
+            AsyncMock(return_value={node}),
+        )
+        monkeypatch.setattr(
+            "autoeval.resources.deployment_templates.deployment_environment",
+            AsyncMock(return_value={str(node): {"mounts": ["/data/pier/tasks"]}}),
+        )
+        monkeypatch.setattr(
+            "autoeval.planning.planning_transport.select_execution_template",
+            lambda settings, candidates, supported, task: (
+                str(node),
+                {"image_id": "pier-fixture", "readonly_mounts": ["/data/pier/tasks"]},
+            ),
+        )
     with TestClient(app) as client:
         model, source, targets, rules = client.portal.call(
-            seed, app.state.sessions, None, None, "DeepSWE", True
+            partial(
+                seed, app.state.sessions, dataset="DeepSWE", built_in=True, pier=pier, scoped=pier
+            )
         )
 
         def api(route):
+            if client.portal is None:
+                route.abort()
+                return
             request = route.request
             parsed = urlparse(request.url)
             path = parsed.path.split("/v1")[-1]
             if path in {
+                "/planning/resources/preview",
                 "/test-configs",
                 "/test-configs/standard-options",
                 "/profiles",
@@ -287,7 +352,7 @@ def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeyp
                 if request.method == "POST":
                     if path == "/test-configs":
                         saved.append(response)
-                    else:
+                    elif path == "/planning/resolve-custom-config":
                         resolved.append(response)
                 route.fulfill(status=response.status_code, json=response.json())
                 return
@@ -302,6 +367,16 @@ def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeyp
                 }
             elif path == "/system/capabilities":
                 data = {"workspace_mode": "single", "foundation": True}
+            elif path == "/ssh-resources" and pier:
+                data = [
+                    {
+                        "id": str(node),
+                        "binding_key": "测试节点",
+                        "host": "fixture.invalid",
+                        "port": 22,
+                        "shared_image": True,
+                    }
+                ]
             elif path == "/models":
                 data = [{"id": model, "name": "测试模型", "model_id": "deepseek-flash"}]
             elif path == "/target-bindings":
@@ -343,27 +418,36 @@ def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeyp
         temperature = (
             panel.locator(".adapter-fields label").filter(has_text="temperature").locator("input")
         )
-        expect(temperature).to_have_value("1")
-        expect(
-            panel.locator(".adapter-fields label").filter(has_text="top_p").locator("input")
-        ).to_have_value("1")
-        temperature.fill("0.6")
-        page.get_by_placeholder("例如：多模态验证-第三版").fill("DeepSWE 回归 " + theme)
+        name = ("Pier 回归 " if pier else "DeepSWE 回归 ") + theme
+        page.get_by_placeholder("例如：多模态验证-第三版").fill(name)
         save = page.get_by_role("button", name="保存配置", exact=True)
-        with page.expect_response("**/test-configs"):
-            save.click()
-        assert saved[-1].status_code == 422 and "model_kwargs.temperature" in saved[-1].text
-        expect(
-            page.get_by_role("alert").filter(has_text="model_kwargs.temperature")
-        ).to_be_in_viewport()
-        page.screenshot(path=artifacts / f"conflict-{theme}.png")
-        panel.get_by_role("button", name="应用固定参数").click()
-        expect(temperature).to_have_value("1")
-        panel.screenshot(path=artifacts / f"defaults-{theme}.png")
+        if pier:
+            expect(temperature).to_have_count(0)
+            expect(panel).to_contain_text("Pier 使用标准输入")
+            panel.locator(".adapter-fields label").filter(has_text="concurrency").locator(
+                "input"
+            ).fill("3")
+            panel.screenshot(path=artifacts / f"pier-config-{theme}.png")
+        else:
+            expect(temperature).to_have_value("1")
+            expect(
+                panel.locator(".adapter-fields label").filter(has_text="top_p").locator("input")
+            ).to_have_value("1")
+            temperature.fill("0.6")
+            with page.expect_response("**/test-configs"):
+                save.click()
+            assert saved[-1].status_code == 422 and "model_kwargs.temperature" in saved[-1].text
+            expect(
+                page.get_by_role("alert").filter(has_text="model_kwargs.temperature")
+            ).to_be_in_viewport()
+            page.screenshot(path=artifacts / f"conflict-{theme}.png")
+            panel.get_by_role("button", name="应用固定参数").click()
+            expect(temperature).to_have_value("1")
+            panel.screenshot(path=artifacts / f"defaults-{theme}.png")
         with page.expect_response("**/test-configs"):
             save.click()
         assert saved[-1].status_code == 201, saved[-1].text
-        row = page.get_by_role("row").filter(has_text="DeepSWE 回归 " + theme)
+        row = page.get_by_role("row").filter(has_text=name)
         with page.expect_response("**/planning/resolve-custom-config"):
             row.get_by_role("button", name="发起测评").click()
         assert resolved[-1].status_code == 200, resolved[-1].text
@@ -371,4 +455,16 @@ def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeyp
         assert result["compilation_id"] and not result["blocking_reasons"]
         assert result["version_id"] == saved[-1].json()["data"]["id"]
         expect(page.get_by_text("全量 · full · 7 个样本")).to_be_visible()
-        page.screenshot(path=artifacts / f"console-{theme}.png", full_page=True)
+        if pier:
+            expect(page.get_by_text("Pier · 使用标准输入的模型设置")).to_be_visible()
+            expect(page.get_by_text("/data/pier/tasks", exact=False).first).to_be_visible()
+            expect(page.get_by_text("DeepSWE 3", exact=True)).to_be_visible()
+            print(
+                "Pier preview",
+                theme,
+                result["version_id"],
+                resolved[-1].json()["data"][0]["compilation_id"],
+            )
+            page.screenshot(path=artifacts / f"pier-console-{theme}.png")
+        else:
+            page.screenshot(path=artifacts / f"console-{theme}.png", full_page=True)

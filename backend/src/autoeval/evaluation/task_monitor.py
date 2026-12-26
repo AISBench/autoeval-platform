@@ -39,7 +39,7 @@ TRIAL_FIELDS = [
     "n_cancelled_trials",
     "n_retries",
 ]
-CASE_FIELDS = {"case_id", "trial_name", "status", "state", "score"}
+CASE_FIELDS = {"sample_id", "case_id", "trial_name", "status", "state", "score"}
 EXTENSION_FIELDS = {"dataset", "model", "status", "created_at", "updated_at"}
 ONLINE_BADCASE_COUNTERS = ("hits", "aborted", "max_out_len_hits", "wasted_chars", "wasted_ms")
 ONLINE_BADCASE_DETAIL_FIELDS = (
@@ -158,7 +158,7 @@ class MonitorSnapshot(Record, Base):
 
 def observation_expired(source, stamp, now):
     # SSH status and Harbor file scans together can exceed ten seconds per cycle.
-    max_age = 45 if source == "harbor_result_files" else 10
+    max_age = 45 if source in {"harbor_result_files", "pier_result_files"} else 10
     return (now - stamp).total_seconds() > max_age
 
 
@@ -174,6 +174,7 @@ def normalize(task, identity, source, observed_at, *, snapshot_kind="live"):
         "executor_lifecycle",
         "aisbench_performance",
         "harbor_result_files",
+        "pier_result_files",
     } or snapshot_kind not in {
         "live",
         "final",
@@ -209,6 +210,12 @@ def normalize(task, identity, source, observed_at, *, snapshot_kind="live"):
             if isinstance(label, str):
                 statuses[label] = statuses.get(label, 0) + 1
         harbor["cases"] = {"total": len(harbor["cases"]), "statuses": statuses}
+    result_cases = (
+        harbor["cases"] if source in {"harbor_result_files", "pier_result_files"} else None
+    )
+    score_count = count("score_count")
+    score_sum = safe_number(task.get("score_sum"))
+    average_score = safe_number(task.get("average_score"))
     # No inference from status strings, container PID, or elapsed wall time.
     return {
         "source": source,
@@ -219,9 +226,13 @@ def normalize(task, identity, source, observed_at, *, snapshot_kind="live"):
         "tool_status": status,
         "finish_count": finished,
         "finished_sample_ids": task.get("finished_sample_ids")
-        if source == "harbor_result_files"
+        if source in {"harbor_result_files", "pier_result_files"}
         else None,
         "total_count": total,
+        "cases": result_cases,
+        "score_count": score_count,
+        "score_sum": score_sum,
+        "average_score": average_score,
         "progress_description": detail.get("description")
         if source == "local_monitor"
         else task.get("progress_description"),
@@ -256,6 +267,9 @@ def safe_task(task):
             "progress_description",
             "time_cost",
             "start_time",
+            "score_count",
+            "score_sum",
+            "average_score",
         ]
         if key in task
     }
@@ -316,7 +330,7 @@ def accept_observation(latest, observation):
     def counted_scan(row):
         done, total = row.get("finish_count"), row.get("total_count")
         return (
-            row["source"] == "harbor_result_files"
+            row["source"] in {"harbor_result_files", "pier_result_files"}
             and done is not None
             and total is not None
             and 0 <= done <= total
@@ -350,6 +364,10 @@ async def save_observation(sessions, settings, binding_id, task, source, observe
                 "finish_count",
                 "finished_sample_ids",
                 "total_count",
+                "cases",
+                "score_count",
+                "score_sum",
+                "average_score",
                 "snapshot_kind",
                 "harbor",
                 "online_badcase",

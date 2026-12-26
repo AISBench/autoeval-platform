@@ -65,6 +65,7 @@ async def publish(sessions, settings, run_id, child, progress):
     if not progress or progress.get("source") not in {
         "aisbench_native_predictions",
         "harbor_result_files",
+        "pier_result_files",
         "aisbench_performance",
     }:
         return progress
@@ -95,11 +96,12 @@ async def publish(sessions, settings, run_id, child, progress):
             "native_summary": "AISBench 已写出原生性能摘要",
             "replay_plan_ready": "AgentX 已写出轨迹回放计划",
         }.get(progress.get("stage"), "原生性能工具运行中")
-    elif source == "harbor_result_files":
+    elif source in {"harbor_result_files", "pier_result_files"}:
         # Older remote specs may lack the Harbor dispatch contract.
         if progress.get("total_count") is None:
             progress = {**progress, "total_count": len(child.payload["samples"])}
-        description = "Harbor 已写出终态 trial；评分结果独立归档"
+        label = "Pier" if source == "pier_result_files" else "Harbor"
+        description = f"{label} 已写出终态 trial；评分结果独立归档"
     else:
         description = "已完成原生预测记录；评分结果独立归档"
     task = {
@@ -115,8 +117,14 @@ async def publish(sessions, settings, run_id, child, progress):
         else (binding.latest or {}).get("total_count"),
         "progress_description": description,
         "online_badcase": progress.get("online_badcase"),
+        "cases": progress.get("cases"),
+        "score_count": progress.get("score_count"),
+        "score_sum": progress.get("score_sum"),
+        "average_score": progress.get("average_score"),
     }
-    if source == "harbor_result_files" and isinstance(progress.get("finished_case_ids"), list):
+    if source in {"harbor_result_files", "pier_result_files"} and isinstance(
+        progress.get("finished_case_ids"), list
+    ):
         contract = harbor_dispatch_contract(child.payload)
         aliases = contract["aliases"] if contract else {}
         finished = {
@@ -143,7 +151,7 @@ async def publish(sessions, settings, run_id, child, progress):
         progress["observed_at"],
         kind="final" if final else "live",
     )
-    if source == "harbor_result_files":
+    if source in {"harbor_result_files", "pier_result_files"}:
         # The binding may have retained a newer scan or a terminal snapshot.
         return {"job_id": str(child_id), **accepted}
     return progress
@@ -392,7 +400,12 @@ async def publish_lifecycle(sessions, settings, run_id, child, state, *, final=F
     if not final and binding.latest and binding.latest.get("source") != "executor_lifecycle":
         return  # Keep a more precise native observation instead of replacing it.
     latest = binding.latest or {}
-    native = latest.get("source") in {"aisbench_native_predictions", "harbor_result_files", "aisbench_performance"}
+    native = latest.get("source") in {
+        "aisbench_native_predictions",
+        "harbor_result_files",
+        "pier_result_files",
+        "aisbench_performance",
+    }
     task = {
         "task_name": str(child.id),
         "status": state,
@@ -420,5 +433,15 @@ async def publish_lifecycle(sessions, settings, run_id, child, state, *, final=F
     if final and native and type(done) is int and 0 <= done <= len(child.payload["samples"]):
         return {
             key: latest.get(key)
-            for key in ("source", "observed_at", "snapshot_kind", "finish_count", "total_count")
+            for key in (
+                "source",
+                "observed_at",
+                "snapshot_kind",
+                "finish_count",
+                "total_count",
+                "score_count",
+                "score_sum",
+                "average_score",
+                "cases",
+            )
         }
