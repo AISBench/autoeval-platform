@@ -139,3 +139,25 @@ def test_native_final_can_replace_a_newer_platform_placeholder_only_once():
     }
     assert accept_observation(placeholder, final)
     assert not accept_observation(final, placeholder)
+
+
+def test_live_aisbench_counters_take_priority_over_lifecycle_heartbeats():
+    placeholder = {
+        "source": "executor_lifecycle",
+        "snapshot_kind": "live",
+        "observed_at": "2026-12-26T09:08:12Z",
+    }
+    first = {
+        "source": "aisbench_native_predictions",
+        "snapshot_kind": "live",
+        "observed_at": "2026-12-26T09:08:10Z",
+        "total_count": 3,
+        "finish_count": 0,
+    }
+    second = {**first, "finish_count": 1, "observed_at": "2026-12-26T09:08:11Z"}
+    assert accept_observation(placeholder, first)
+    assert not accept_observation(first, placeholder)
+    assert accept_observation(first, second)
+    assert not accept_observation(second, first)
+    assert not accept_observation(placeholder, {**first, "finish_count": 4})
+    assert not accept_observation({**second, "snapshot_kind": "final"}, first)

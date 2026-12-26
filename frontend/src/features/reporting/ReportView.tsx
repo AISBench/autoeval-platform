@@ -4,7 +4,7 @@ import { ReportHint } from "./ReportHint";
 import { validityLabels } from "../../shared/status";
 import { ArrowRight } from "lucide-react";
 import { PerformanceReport, type NativePerformance } from "./PerformanceReport";
-import { ProcessPanel, ProcessSummary } from "./ProcessMetrics";
+import { type Drill, ProcessPanel, ProcessSummary } from "./ProcessMetrics";
 import { type DatasetChartResult, ReportCharts } from "./ReportCharts";
 import { CopyIdentifier } from "../../shared/ui/CopyIdentifier";
 import { CaseHistory } from "./CaseHistory";
@@ -107,6 +107,15 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
   const [report, setReport] = useState<Report | null>(null);
   const [datasetKey, setDatasetKey] = useState<string | null>(null);
   const [view, setView] = useState("总览");
+  const [entry, setEntry] = useState(() => new URLSearchParams());
+  function openMetrics(label: string): Drill {
+    return (outcome, dimension) => {
+      setEntry(new URLSearchParams({ outcome, dimension: dimension ?? "total" }));
+      setView("数据集结果");
+      setDatasetKey(label);
+      setTab("过程指标");
+    };
+  }
   const [tab, setTab] = useState("结果分析");
   const [message, setMessage] = useState("");
   const [evidence, setEvidence] = useState<unknown>(null);
@@ -119,6 +128,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
   useEffect(() => {
     const controller = new AbortController();
     setDatasetKey(null);
+    setEntry(new URLSearchParams());
     setView("总览");
     setReport(null);
     setMessage("");
@@ -132,6 +142,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
         const label = new URLSearchParams(location.hash.split("?")[1]).get("process");
         if (label && value.dataset_results?.some(d => d.process_metrics && measurementLabel(d) === label)) {
           setView("数据集结果");
+          setEntry(new URLSearchParams(location.hash.split("?")[1]));
           setDatasetKey(label);
           setTab("过程指标");
         }
@@ -293,9 +304,9 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
           {verified && datasets.filter(d => d.process_metrics && d.evidence_status === "verified").map(d =>
             <section className="process-block" key={measurementLabel(d)}>
               <div className="process-tools"><h3>{measurementLabel(d)} · 本版选中用量</h3>
-                <button className="link" onClick={() => { setView("数据集结果"); setTab("过程指标"); setDatasetKey(measurementLabel(d)); }}>查看过程指标</button>
+                <button className="link" onClick={() => openMetrics(measurementLabel(d))("all")}>查看过程指标</button>
               </div>
-              <ProcessSummary dataset={d} />
+              <ProcessSummary dataset={d} drill={openMetrics(measurementLabel(d))} />
             </section>)}
 
         </>}
@@ -327,6 +338,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
                   <td>{baselineValue(comparison.baseline_value, comparison.baseline_unit)}</td>
                   <td>{hasEvidence && comparison.difference != null ? comparison.difference.toFixed(2) : "不可直接比较"}</td>
                   <td><button className="link" onClick={() => {
+                    setEntry(new URLSearchParams());
                     setTab("结果分析");
                     setDatasetKey(measurementLabel(dataset));
                   }}>查看详情 <ArrowRight size={14} aria-hidden="true" /></button></td>
@@ -371,7 +383,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
 
         {tab === "结果分析" ? (
           <>
-            <ProcessSummary dataset={selected} />
+            <ProcessSummary dataset={selected} drill={openMetrics(measurementLabel(selected))} />
             <div className="report-quality-metrics">
               <div>
                 <span>准确率{accuracyLabel}</span>
@@ -413,7 +425,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
               <button className="link" onClick={() => { setDatasetKey(null); setView("智能分析"); }}>前往智能分析</button>
             </p>
           </>
-        ) : (tab === "过程指标" || tab === "样本明细") && selected.process_metrics ? <ProcessPanel
+        ) : (tab === "过程指标" || tab === "样本明细") && selected.process_metrics ? <ProcessPanel entry={entry}
           samples={tab === "样本明细"} showSamples={() => setTab(tab === "样本明细" ? "过程指标" : "样本明细")} report={report} selected={selected} select={setDatasetKey} />
           : tab === "样本明细" ? <CaseHistory initialRun={report.run_id}
           fixedDataset={report.dataset_results || indexedDatasets ? measurementLabel(selected) : undefined} datasets={datasets} /> : (

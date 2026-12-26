@@ -108,7 +108,11 @@ def test_process_drilldown(browser_page, theme):
     expect(total).to_have_text("180")
     overview.get_by_label("报告版本").select_option("chart-fixture")
     expect(total).to_have_text("360")
-    overview.get_by_text("查看过程指标").click()
+    overview.get_by_role("button", name="查看输出分布").click()
+    page.wait_for_function("window.caseUrl?.includes('dimension=output')")
+    expect(page.get_by_role("button", name="输出", exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
     expect(page.get_by_label("Token 范围")).to_have_value("cumulative")
     bar = page.locator(".process-bins button").first
     page.get_by_role("button", name="查看已评分样本").click()
@@ -410,3 +414,61 @@ def test_verified_subtotals_are_independent_of_pagination(browser_page):
     expect(chart).to_contain_text("6/12 轮 · 50%")
     expect(chart).to_contain_text("思考 12 · 正文 18 · 其他 6")
     expect(page.locator(".process-bins")).to_contain_text("6")
+
+
+def test_native_selection_drilldown(browser_page):
+    """Use the two real CPU beam-search records, with browser transport mocked."""
+    from autoeval.reporting.reports import case_page
+    from autoeval.reporting.unified_outputs import parse_output
+
+    page, url, artifacts = browser_page
+    fixture = Path(__file__).parents[1] / "fixtures/process_metrics/qwen_cpu.json"
+    run = json.loads(fixture.read_bytes())
+    body = run["llm"]["output"]
+    ids = run["plan"]["arithmetic"]
+    _, summary = parse_output(json.dumps(body).encode(), {"arithmetic": ids}, "arithmetic")
+    task = {
+        "dataset": "arithmetic",
+        "samples": [{"sample_id": key} for key in ids],
+        "compilation": {"config": {"params": {"best_of_n": run["policy"]}}},
+    }
+    result = project(task, summary, body)
+    pages = {
+        key: case_page(result["process_cases"], "selected", "total", "desc", None, None, outcome=key)
+        for key in ("all", "selection_verified", "selection_correct", "selection_wrong")
+    }
+    page.add_init_script(
+        Path(__file__).with_name("charts.js").read_text(encoding="utf8")
+        + "const native = "
+        + json.dumps({"pages": pages, "metrics": result["process_metrics"], "summary": summary})
+        + """
+        ;const report = window.chartReport;
+        report.dataset_results = [{dataset_key:"arithmetic", evidence_status:"verified",
+          validity:"complete", baseline_comparison:report.baseline_comparison,
+          summary:native.summary, process_metrics:native.metrics}];
+        const original=window.fetch;
+        window.fetch=async url=>{
+          if(!String(url).includes("process-metrics/cases"))return original(url);
+          const params = new URL(url,location.href).searchParams;
+          const items = native.pages[params.get("outcome") || "all"];
+          return new Response(JSON.stringify({data:{items,total:items.length}}));
+        };
+        """
+    )
+    page.goto(url + "/#report/chart-fixture?process=arithmetic")
+    card = page.locator(".process-stat").filter(has_text="选优准确率")
+    expect(card.locator("strong")).to_have_text("50%")
+    card.get_by_role("button").click()
+    result_filter = page.get_by_label("样本结果")
+    expect(result_filter).to_have_value("selection_verified")
+    rows = page.locator(".process-table tbody tr")
+    expect(rows).to_have_count(2)
+    result_filter.select_option("selection_wrong")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("错误")
+    rows.get_by_role("button", name="查看详情").click()
+    dialog = page.get_by_role("dialog", name="样本详情")
+    expect(dialog).to_contain_text("选中 ID 0 · 错误")
+    expect(dialog).to_contain_text(run["policy"]["selector_version"])
+    expect(dialog).to_contain_text("排名分")
+    dialog.screenshot(path=artifacts / "native-selection.png")

@@ -376,7 +376,7 @@ def accept_observation(latest, observation):
     if latest["snapshot_kind"] == "final":
         return False
 
-    # A local lifecycle heartbeat and a remote Harbor scan use different clocks.
+    # A local lifecycle heartbeat and a remote tool scan use different clocks.
     # Under the binding lock, prefer sample evidence over a live placeholder.
     def placeholder(row):
         return (
@@ -388,7 +388,7 @@ def accept_observation(latest, observation):
     def counted_scan(row):
         done, total = row.get("finish_count"), row.get("total_count")
         return (
-            row["source"] in {"harbor_result_files", "pier_result_files"}
+            row["source"] in {"aisbench_native_predictions", "harbor_result_files", "pier_result_files"}
             and done is not None
             and total is not None
             and 0 <= done <= total

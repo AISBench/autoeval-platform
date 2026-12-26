@@ -53,24 +53,36 @@ const seconds = (n: number) => n > 0 && n < 0.001 ? fmt(n * 1e6, 2) + " μs" :
   n > 0 && n < 1 ? fmt(n * 1000, 2) + " ms" : fmt(n, 3) + " s";
 const range = (b: Bin) => b.upper == null ? "≥ " + fmt(b.lower) : "[" + fmt(b.lower) + ", " + fmt(b.upper) + ")";
 
-const outcomes = { all: "全部样本", scored: "已评分", correct: "得分为 1", zero: "得分为 0", failed: "执行失败", timeout: "超时", truncated: "截断" };
+const outcomes = { all: "全部样本", scored: "已评分", correct: "得分为 1", zero: "得分为 0", failed: "执行失败", timeout: "超时", truncated: "截断",
+  selection_verified: "选优已核验", selection_correct: "选优正确", selection_wrong: "选优错误" };
 type Outcome = keyof typeof outcomes;
-type Drill = (value: Outcome) => void;
-function initialOutcome(): Outcome {
-  const key = new URLSearchParams(location.hash.split("?")[1]).get("outcome");
+export type Drill = (value: Outcome, dimension?: string) => void;
+const outcomeTargets: Partial<Record<string, Outcome>> = {
+  accuracy: "scored", case_failure_rate: "failed", case_timeout_rate: "timeout",
+  best_of_n_accuracy: "selection_verified", truncated_case_rate: "truncated",
+};
+const tokenTargets: Record<string, string> = {
+  mean_input_tokens_per_case: "input", mean_output_tokens_per_case: "output", mean_total_tokens_per_case: "total",
+};
+function initialOutcome(params: URLSearchParams): Outcome {
+  const key = params.get("outcome");
   return key && Object.hasOwn(outcomes, key) ? key as Outcome : "all";
 }
 
 function Cards({ keys, metrics, pending, drill }: {drill?: Drill; keys: string[]; metrics?: Metrics; pending?: string}) {
   return <div className="process-cards" data-count={keys.length}>{keys.map(key => {
     const m = metrics?.[key];
-    const target = key === "accuracy" ? "scored" : key === "case_failure_rate" ? "failed" : key === "case_timeout_rate" ? "timeout" : undefined;
+    const target = outcomeTargets[key];
+    const dimension = tokenTargets[key];
     const unit = !m || m.unit === "Token" ? "" : m.unit === "%" ? "%" : " " + m.unit;
     return <div key={key} className="process-stat"><span>{labels[key]}</span>
-      <strong className={target && target !== "scored" && m?.value ? "case-status error" : undefined}>{m?.value == null ? pending || (m?.missing_reason === "unverified" ? "未核验" : m?.missing_reason === "incomplete_selection" ? "选优证据不全" : "未采集")
+      <strong className={(target === "failed" || target === "timeout") && m?.value ? "case-status error" : undefined}>{m?.value == null ? pending || (m?.missing_reason === "unverified" ? "未核验" : m?.missing_reason === "incomplete_selection" ? "选优证据不全" : "未采集")
         : m.unit === "s" ? seconds(m.value) : fmt(m.value, key === "mean_score" ? 4 : 2) + unit}</strong>
-      {drill && target && m?.value != null && <button className="link" onClick={() => drill(target)}>
+      {drill && target && (m?.value != null || (target === "selection_verified" && !!m?.observed)) && <button className="link" onClick={() => drill(target)}>
         查看{outcomes[target]}样本 →
+      </button>}
+      {drill && dimension && m?.value != null && <button className="link" onClick={() => drill("all", dimension)}>
+        查看{dims[dimension]}分布 →
       </button>}
       {m && <small>{m.unit === "%" && m.numerator != null && key !== "mean_case_truncation_rate" && <>{key === "accuracy" ? "正确" : "命中"} {m.numerator}/{m.denominator} · </>}
         覆盖 {m.observed}/{m.expected}{key.includes("per_iteration") && " 轮"}
@@ -116,9 +128,10 @@ export function TaskMetrics({ report, generated, fallback, jobs, showCases }: { 
   const query = new URLSearchParams({ process: selected ? measurementLabel(selected) : "", scope });
   const data = selected?.evidence_status === "verified" ? selected.process_metrics : undefined;
   return <section className="run-section" aria-label="指标概览">
-    <Overview data={data} scope={scope} drill={value => {
+    <Overview data={data} scope={scope} drill={(value, dimension) => {
       if (!active) return;
       query.set("outcome", value);
+      if (dimension) query.set("dimension", dimension);
       location.hash = "report/" + active.id + "?" + query;
     }} pending={data ? undefined : !generated ? "待生成" : error || active ? "证据不可用" : "核验中"}>
       {(report?.versions?.length ?? 0) > 1 && <select aria-label="报告版本" value={version || report?.id}
@@ -305,13 +318,15 @@ function boundary(n: number) {
   return n > 0 && n % 1000 === 0 ? fmt(n / 1000) + "k" : fmt(n);
 }
 
-function DistributionPanel({ endpoint, stats, report, selected, scope, agent, showSamples, outcome, change, samples }: { outcome: Outcome; change: Drill; samples: boolean;
+function DistributionPanel({ initialDimension, endpoint, stats, report, selected, scope, agent, showSamples, outcome, change, samples }: { initialDimension: string; outcome: Outcome; change: Drill; samples: boolean;
   showSamples: () => void; scope: Scope; agent: boolean; endpoint: string;
   report: Report; selected: DatasetChartResult; stats: ProcessData[Scope];
 }) {
   const values = stats.case_token_distribution;
+  const selection = selected.process_metrics?.metrics.best_of_n_accuracy;
+  const showSelection = !!selection || outcome.startsWith("selection_");
   const [sample, inspect] = useState<Row>();
-  const [dimension, choose] = useState("total");
+  const [dimension, choose] = useState(initialDimension);
   const [bin, filter] = useState<Bin>();
   const [page, move] = useState(0);
   const [pageSize, setPageSize] = useState(20);
@@ -340,7 +355,7 @@ function DistributionPanel({ endpoint, stats, report, selected, scope, agent, sh
     return () => controller.abort();
   }, [endpoint, dimension, bin, page, pageSize, order, outcome]);
   const quantiles = { 均值: dist.value, P50: dist.p50, P90: dist.p90, P95: dist.p95 };
-  return <section className="process-block">
+  return <section className="process-block" id="report-distribution" tabIndex={-1}>
     {!samples && <div className="process-charts">
       <section className="process-chart" aria-label="逐例 Token 分布">
         <div className="process-tools"><h3>逐例 Token 分布</h3>
@@ -360,7 +375,7 @@ function DistributionPanel({ endpoint, stats, report, selected, scope, agent, sh
     </div>}
     <div className="process-tools" id="report-case-results" tabIndex={-1}><h3>{samples ? "本版样本" : "Case 明细"} {data && " · 共 " + data.total + " 例"}</h3>
       <select aria-label="样本结果" value={outcome} onChange={e => { change(e.target.value as Outcome); move(0); }}>
-        {Object.entries(outcomes).map(([k,v]) => <option value={k} key={k}>{v}</option>)}
+        {Object.entries(outcomes).filter(([key]) => showSelection || !key.startsWith("selection_")).map(([k,v]) => <option value={k} key={k}>{v}</option>)}
       </select>
       {bin && <button onClick={() => {filter(undefined); move(0);}}>清除区间 {range(bin)}</button>}
       <button onClick={() => {sort(order === "desc" ? "asc" : "desc"); move(0);}}>{dims[dimension]} {order === "desc" ? "↓" : "↑"}</button>
@@ -369,12 +384,13 @@ function DistributionPanel({ endpoint, stats, report, selected, scope, agent, sh
       * 已核验部分用量，缺失值不补零。点击「查看详情」核对来源和缺失原因。
     </div>}
     {data ? <><div className="process-table"><table><thead><tr>
-      <th>样本 ID</th><th>执行状态</th><th>得分</th><th>输入</th><th>输出</th>
+      <th>样本 ID</th><th>执行状态</th><th>得分</th>{showSelection && <th>原生选优</th>}<th>输入</th><th>输出</th>
       {splits.map(k => <th key={k}>{dims[k]}</th>)}
       {values.reasoning?.observed > 0 && <th>推理</th>}
       <th>分项覆盖</th><th>总 Token</th>{agent && <th>迭代轮次</th>}<th>操作</th></tr></thead>
       <tbody>{rows?.map(({row, coverage}) => <tr key={row.sample_id}>
         <td>{row.sample_id}</td><td><span className={row.failed || row.timeout ? "case-status error" : row.failed === false ? "case-status success" : ""}>{status(row)}</span></td><td>{fmt(row.score, 4)}</td>
+        {showSelection && <td>{row.selection ? (row.selection.correct ? "正确" : "错误") : "证据不全"}</td>}
         <td>{fmt(row.usage.input)}</td><td>{fmt(row.usage.output)}</td>
         {splits.map(k => <td key={k}>{splitValue(row.usage, k, coverage)}</td>)}
         {values.reasoning?.observed > 0 && <td>{fmt(row.usage.reasoning)}</td>}
@@ -394,22 +410,27 @@ function DistributionPanel({ endpoint, stats, report, selected, scope, agent, sh
   </section>;
 }
 
-export function ProcessSummary({ dataset }: {dataset: DatasetChartResult}) {
+export function ProcessSummary({ dataset, drill }: {dataset: DatasetChartResult; drill: Drill}) {
   const data = dataset.process_metrics;
   if (!data || dataset.evidence_status !== "verified") return null;
   const metrics = { ...data.metrics, ...data.selected.metrics };
   const keys = ["accuracy", "mean_score", "best_of_n_accuracy", "case_failure_rate", "mean_total_tokens_per_case", "mean_inference_seconds"];
-  return <Cards keys={keys.filter(k => metrics[k])} metrics={metrics} />;
+  return <Cards drill={drill} keys={keys.filter(k => metrics[k])} metrics={metrics} />;
 }
 
-export function ProcessPanel({ report, selected, select, showSamples, samples }: { samples: boolean; showSamples: () => void; report: Report; selected: DatasetChartResult; select: (label:string) => void }) {
-  const [scope,setScope] = useState<Scope>(new URLSearchParams(location.hash.split("?")[1]).get("scope") === "cumulative" ? "cumulative" : "selected");
-  const [outcome, change] = useState<Outcome>(initialOutcome);
+export function ProcessPanel({ entry, report, selected, select, showSamples, samples }: { entry: URLSearchParams; samples: boolean; showSamples: () => void; report: Report; selected: DatasetChartResult; select: (label:string) => void }) {
+  const [scope,setScope] = useState<Scope>(entry.get("scope") === "cumulative" ? "cumulative" : "selected");
+  const [outcome, change] = useState<Outcome>(() => initialOutcome(entry));
+  const [initialDimension, setInitialDimension] = useState<string>(() => {
+    const key = entry.get("dimension");
+    return key === "input" || key === "output" ? key : "total";
+  });
   const [reset, restart] = useState(0);
-  function drill(value: Outcome) {
+  function drill(value: Outcome, dimension?: string) {
+    setInitialDimension(dimension ?? "total");
     change(value);
     restart(n => n + 1);
-    requestAnimationFrame(() => document.getElementById("report-case-results")?.focus());
+    requestAnimationFrame(() => document.getElementById(dimension ? "report-distribution" : "report-case-results")?.focus());
   }
   const data = selected.process_metrics;
   const version = report.versions?.find(v => v.id === report.id)?.version;
@@ -431,7 +452,7 @@ export function ProcessPanel({ report, selected, select, showSamples, samples }:
       })[data.tokenizer_status]}
       <small style={{display: "block", overflowWrap: "anywhere"}}>SHA-256 {report.process_tokenizer.sha256}</small>
     </div>}
-    <DistributionPanel samples={samples} outcome={outcome} change={change} showSamples={showSamples} key={endpoint + ":" + reset} scope={scope} agent={data.agent} report={report} selected={selected} endpoint={endpoint} stats={data[scope]} />
+    <DistributionPanel initialDimension={initialDimension} samples={samples} outcome={outcome} change={change} showSamples={showSamples} key={endpoint + ":" + reset} scope={scope} agent={data.agent} report={report} selected={selected} endpoint={endpoint} stats={data[scope]} />
     {samples ? <section>
       <h3>任务历次执行记录（含其他报告版本，不受上方筛选影响）</h3>
       <CaseHistory key={endpoint} initialRun={report.run_id} fixedDataset={measurementLabel(selected)} datasets={[selected]} />
@@ -439,7 +460,7 @@ export function ProcessPanel({ report, selected, select, showSamples, samples }:
     <div className="process-quality-heading"><h3>执行质量与评分</h3>
       {!data.agent && !data.metrics.best_of_n_accuracy && <span>未启用 Best-of-N · 不适用</span>}
       {data.observation_rule && <span>历史补充规则 {data.observation_rule}</span>}
-    </div><Cards keys={Object.keys(data.metrics).filter(k => !overview.includes(k) && !k.includes("seconds") && !k.includes("iterations"))} metrics={data.metrics} />
+    </div><Cards drill={drill} keys={Object.keys(data.metrics).filter(k => !overview.includes(k) && !k.includes("seconds") && !k.includes("iterations"))} metrics={data.metrics} />
     <div className="process-usage-heading"><h3>尝试与轮次用量</h3><span>单位为 Token</span></div>
     <Cards keys={Object.keys(labels).filter(k => k in data[scope].metrics && !overview.includes(k))} metrics={data[scope].metrics} />
     <h3>推理与判分时延</h3><Cards keys={["mean_inference_seconds","mean_judging_seconds"]} metrics={data.metrics} />

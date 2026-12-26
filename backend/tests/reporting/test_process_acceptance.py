@@ -305,3 +305,17 @@ def test_pier_progress_published_before_first_tool_result(tmp_path, monkeypatch,
                 "harbor_dispatch_contract": {"aliases": {"x": "x"}, "case_ids": ["x"]},
             },
         )
+
+
+def test_selection_outcome_does_not_use_formal_score_or_missing_values():
+    rows = [
+        {"sample_id": str(i), "score": 1, "selection": choice, "selected": {"total": i}}
+        for i, choice in enumerate([None, {"correct": False}, {"correct": True}, {"correct": 0}])
+    ]
+    for outcome, expected in [
+        ("selection_verified", ["2", "1"]),
+        ("selection_correct", ["2"]),
+        ("selection_wrong", ["1"]),
+    ]:
+        matches = case_page(rows, "selected", "total", "desc", None, None, outcome=outcome)
+        assert [r["sample_id"] for r in matches] == expected

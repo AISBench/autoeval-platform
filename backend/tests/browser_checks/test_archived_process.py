@@ -188,3 +188,21 @@ def test_report_drilldown_live(live_page):
     )
     page.get_by_role("button", name="返回过程指标").click()
     expect(page.locator(".process-bins button[aria-pressed=true]")).to_have_count(1)
+
+    page.goto(url + "/#report/" + str(report_id))
+    page.reload()
+    cards = page.locator(".process-block").filter(has_text="本版选中用量")
+    expect(cards.get_by_text("查看已评分样本")).to_be_visible()
+    cards.screenshot(path=artifacts / "report-overview.png")
+    cards.get_by_role("button", name="查看执行失败样本").click()
+    expect(page.get_by_label("样本结果")).to_have_value("failed")
+    expect(page.get_by_label("Token 范围")).to_have_value("selected")
+    page.get_by_text("结果分析", exact=True).click()
+    page.get_by_role("button", name="查看总量分布").click()
+    expect(page.get_by_label("样本结果")).to_have_value("all")
+    expect(page.locator(".process-table")).to_contain_text(row["sample_id"])
+    page.get_by_role("button", name="查看输入分布").click()
+    expect(page.get_by_role("button", name="输入", exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    expect(page.locator(".process-table")).to_contain_text(row["sample_id"])

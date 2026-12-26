@@ -7965,7 +7965,10 @@
                 "zero",
                 "failed",
                 "timeout",
-                "truncated"
+                "truncated",
+                "selection_verified",
+                "selection_correct",
+                "selection_wrong"
               ],
               "type": "string",
               "default": "all",

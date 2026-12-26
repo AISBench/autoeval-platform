@@ -650,7 +650,10 @@ async def process_cases(
     lower: int | None = Query(None, ge=0),
     upper: int | None = Query(None, ge=0),
     order: Literal["asc", "desc"] = "desc",
-    outcome: Literal["all", "scored", "correct", "zero", "failed", "timeout", "truncated"] = "all",
+    outcome: Literal[
+        "all", "scored", "correct", "zero", "failed", "timeout", "truncated",
+        "selection_verified", "selection_correct", "selection_wrong",
+    ] = "all",
     offset: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=100),
 ):
@@ -697,6 +700,8 @@ def case_page(records, scope, dimension, order, lower, upper, *, outcome="all", 
         if scores is not None:
             record = dict(record, score=scores.get(record["sample_id"]))
         score = record.get("score")
+        selection = record.get("selection")
+        verdict = selection.get("correct") if isinstance(selection, dict) else None
         if outcome != "all" and not {
             "scored": score is not None,
             "correct": score == 1,
@@ -704,6 +709,9 @@ def case_page(records, scope, dimension, order, lower, upper, *, outcome="all", 
             "failed": record.get("failed") is True,
             "timeout": record.get("timeout") is True,
             "truncated": record.get("truncated") is True,
+            "selection_verified": isinstance(verdict, bool),
+            "selection_correct": verdict is True,
+            "selection_wrong": verdict is False,
         }[outcome]:
             continue
         usage = record[scope]
