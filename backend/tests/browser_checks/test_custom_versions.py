@@ -1,0 +1,470 @@
+"""Exercise version selection, mixed one-click configuration, and service changes."""
+
+from urllib.parse import urlparse
+
+import pytest
+from playwright.sync_api import expect
+
+
+def test_custom_version_survives_standard_batch_and_service_switch(browser_page):
+    page, url, _ = browser_page
+    configured = []
+    resolved = []
+    submitted = []
+    name = "五题验证"
+
+    def api(route):
+        path = urlparse(route.request.url).path.split("/v1")[-1]
+        data = []
+        if path == "/auth/me":
+            data = {
+                "id": "fixture",
+                "login": "fixture",
+                "role": "regular",
+                "display_name": "Fixture",
+                "provider": "local",
+            }
+        elif path == "/system/capabilities":
+            data = {"workspace_mode": "single", "foundation": True}
+        elif path == "/target-bindings":
+            data = [
+                {
+                    "id": service,
+                    "service_name": service,
+                    "remote_model": "m",
+                    "model_key": "m",
+                    "model_id": "m" if service != "Other" else "other",
+                    "base_url": "https://fixture.invalid",
+                }
+                for service in ["A", "B", "Other"]
+            ]
+        elif path == "/ssh-resources":
+            data = [{"id": "node", "binding_key": "fixture", "host": "fixture.invalid", "port": 22}]
+        elif path == "/planning/active-probe":
+            data = None
+        elif path == "/test-configs" and "model_asset_id" in route.request.url:
+            data = [
+                {
+                    "id": "v1",
+                    "display_name": name,
+                    "version_label": "第一版",
+                    "model_asset_id": "m",
+                    "items": {"GPQA": {}},
+                }
+            ]
+        elif path == "/planning/options":
+            data = {
+                "compilations": [
+                    {
+                        "id": "standard",
+                        "display_name": "标准配置",
+                        "dataset": "MMMU-Pro",
+                        "target_id": "A",
+                        "config": {"subcommand": "llm_accuracy", "params": {}},
+                        "sha256": "a" * 64,
+                        "input_ready": True,
+                    }
+                ],
+                "manifests": [
+                    {"id": "full", "dataset": "MMMU-Pro", "scope": "full", "sample_count": 10}
+                ],
+                "curves": [],
+            }
+        elif path == "/planning/resolve-custom-config":
+            body = route.request.post_data_json
+            resolved.append(body)
+            blocked = body["target_id"] == "B"
+            data = [
+                {
+                    "version_id": "v1",
+                    "dataset": "GPQA",
+                    "display_name": name,
+                    "scope": "lite",
+                    "compilation_id": None if blocked else "custom",
+                    "manifest_id": "five",
+                    "manifest_name": "固定五题",
+                    "sample_count": 5,
+                    "parameters": {
+                        "output": 2048,
+                        "concurrency": 2,
+                        "temperature": 0.5,
+                        "top_p": 0.9,
+                    },
+                    "blocking_reasons": ["无适用执行资源"] if blocked else [],
+                }
+            ]
+        elif path == "/planning/batch-configure":
+            configured.append(route.request.post_data_json)
+            data = [
+                {"dataset": "MMMU-Pro", "compilation_id": "standard", "display_name": "标准配置"}
+            ]
+        elif path == "/planning/resources/preflight" or path.startswith("/planning/preflights/"):
+            data = {
+                "id": "check",
+                "state": "completed",
+                "result": {
+                    "execution_ready": True,
+                    "dataset_checks": [
+                        {"task_id": d.replace("-", "_"), "dataset": d, "blocking_reasons": []}
+                        for d in ["GPQA", "MMMU-Pro"]
+                    ],
+                },
+            }
+        elif path == "/evaluation-tasks" and route.request.method == "POST":
+            submitted.append(route.request.post_data_json)
+            data = {"run_id": "fixture-run", "state": "accepted"}
+        route.fulfill(json={"data": data, "next_offset": None})
+
+    page.route("**/api/autoeval/v1/**", api)
+    page.goto(url + "/#console")
+
+    def service(name):
+        page.get_by_label("规划模型服务", exact=True).click()
+        page.get_by_text(name, exact=True).last.click()
+
+    service("A")
+    page.get_by_role("button", name="载入自定义版本").click()
+    page.get_by_label("配置版本", exact=True).select_option("v1")
+    page.get_by_role("button", name="载入版本", exact=True).click()
+    expect(page.get_by_text("Lite · 固定五题 · 5 个样本")).to_be_visible()
+    page.get_by_label("GPQA 测评次数").fill("3")
+    page.get_by_label("启用 MMMU-Pro", exact=True).check()
+    page.get_by_role("button", name="重新生成全部").click()
+    expect(page.get_by_text("已配置 2 / 2")).to_be_visible()
+    assert configured[-1]["datasets"] == ["MMMU-Pro"]
+    summary = page.get_by_role("complementary", name="任务摘要")
+    custom = summary.locator("section").filter(
+        has=page.get_by_role("heading", name=name, exact=True)
+    )
+    standard = summary.locator("section").filter(
+        has=page.get_by_role("heading", name="标准配置", exact=True)
+    )
+    expect(custom.get_by_role("listitem")).to_contain_text("GPQA")
+    expect(custom).to_contain_text("版本 第一版")
+    expect(custom).to_contain_text("Lite · 5 个样本")
+    expect(standard.get_by_role("listitem")).to_contain_text("MMMU-Pro")
+    expect(standard).to_contain_text("全量 · 10 个样本")
+    expect(summary).to_contain_text("2 个数据集 · 4 个作业 · 25 个样本")
+    service("B")
+    expect(page.get_by_text("无适用执行资源")).to_be_visible()
+    expect(summary.get_by_text("模型服务", exact=True).locator("..")).to_contain_text("B")
+    expect(custom).to_contain_text("执行配置待补全")
+    assert resolved[-1]["target_id"] == "B" and resolved[-1]["config_version_id"] == "v1"
+    expect(page.get_by_role("button", name="提交测评", exact=True)).to_be_disabled()
+    service("A")
+    expect(page.get_by_text("Lite · 固定五题 · 5 个样本")).to_be_visible()
+    page.get_by_role("button", name="环境检查", exact=True).click()
+    submit = page.get_by_role("button", name="提交测评", exact=True)
+    expect(submit).to_be_enabled()
+    with page.expect_request(
+        lambda request: request.url.endswith("/evaluation-tasks") and request.method == "POST"
+    ):
+        submit.click()
+    page.wait_for_url("**/#run/fixture-run")
+    assert submitted[-1]["tasks"][0]["repeat_count"] == 3
+    assert [
+        (r["dataset"], r["compilation_id"], r["manifest_id"]) for r in submitted[-1]["tasks"]
+    ] == [("GPQA", "custom", "five"), ("MMMU-Pro", "standard", "full")]
+
+
+@pytest.mark.parametrize("theme", ["紫色", "金黄色"])
+def test_unbound_history_remains_accessible_after_a_bound_successor(browser_page, theme):
+    saved = []
+    page, url, _ = browser_page
+    config = {
+        "config_key": "custom-history",
+        "display_name": "存量配置",
+        "kind": "custom",
+        "latest_version": 2,
+        "items": {"GPQA": {"scope": "Lite", "output": 256, "concurrency": 2}},
+    }
+
+    def api(route):
+        path = urlparse(route.request.url).path.split("/v1")[-1]
+        data = []
+        if path == "/auth/me":
+            data = {
+                "id": "test",
+                "login": "test",
+                "display_name": "Test",
+                "role": "regular",
+                "provider": "local",
+            }
+        elif path == "/system/capabilities":
+            data = {"workspace_mode": "single", "foundation": True}
+        elif path == "/target-bindings":
+            data = [
+                {
+                    "id": "a",
+                    "service_name": "服务 A",
+                    "model_key": "m",
+                    "model_id": "m",
+                    "remote_model": "m",
+                    "base_url": "https://fixture.invalid",
+                }
+            ]
+        elif path == "/ssh-resources":
+            data = [{"id": "node", "binding_key": "fixture", "host": "fixture.invalid", "port": 22}]
+        elif path == "/models":
+            data = [{"id": "m", "model_id": "model", "name": "测试模型"}]
+        elif path == "/test-configs/standard-options":
+            data = [
+                {
+                    "id": "std",
+                    "source_model": "m",
+                    "benchmark": "GPQA_Diamond",
+                    "revision": "a" * 40,
+                }
+            ]
+        elif path == "/profiles":
+            data = [
+                {
+                    "id": "rule",
+                    "profile_key": "test",
+                    "version": "1",
+                    "dataset_name": "GPQA",
+                    "lite_manifest_id": "lite",
+                }
+            ]
+        elif path == "/dataset-manifests":
+            data = [
+                {
+                    "id": "lite",
+                    "manifest_key": "test",
+                    "sample_count": 5,
+                    "scope": "Lite",
+                    "dataset_version_id": "fixture",
+                }
+            ]
+        elif path == "/test-configs" and route.request.method == "POST":
+            saved.append(route.request.post_data_json)
+            data = {"id": "bound", "version": 3, "created_by_name": "Test"}
+        elif path == "/test-configs":
+            data = [{**config, "id": "new", "version_label": "新版", "model_asset_id": "m"}]
+            if "model_asset_id" not in route.request.url:
+                data.append(
+                    {**config, "id": "old", "version_label": "旧版", "model_asset_id": None}
+                )
+        elif path == "/planning/options":
+            data = {"compilations": [], "manifests": [], "curves": []}
+        elif path == "/planning/active-probe":
+            data = None
+        route.fulfill(json={"data": data, "next_offset": None})
+
+    page.route("**/api/autoeval/v1/**", api)
+    page.goto(url + "/#console")
+    page.get_by_role("button", name="外观设置", exact=True).click()
+    page.get_by_role("dialog", name="外观设置").get_by_role("button", name=theme).press("Enter")
+    page.keyboard.press("Escape")
+    page.get_by_label("规划模型服务", exact=True).click()
+    page.get_by_text("服务 A", exact=True).last.click()
+    page.get_by_role("button", name="载入自定义版本").click()
+    page.get_by_role("link", name="查看并补全未绑定模型的历史版本").click()
+    expect(page.get_by_label("仅看未绑定模型的历史版本")).to_be_checked()
+    expect(page.get_by_label("存量配置版本")).to_have_value("旧版")
+    expect(page.get_by_role("button", name="发起测评")).to_be_disabled()
+    page.get_by_role("button", name="补全执行绑定").click()
+    expect(page.get_by_label("配置所属模型", exact=True)).to_have_value("")
+    expect(page.get_by_text("当前版本：旧版")).to_be_visible()
+    page.get_by_label("配置所属模型", exact=True).select_option("m")
+    page.get_by_label("GPQA 标准输入", exact=True).select_option("std")
+    page.get_by_label("GPQA 执行规则与样本清单", exact=True).select_option("rule")
+    page.get_by_placeholder("例如：多模态验证-第三版").fill("已补全")
+    page.get_by_role("button", name="保存配置", exact=True).click()
+    expect(page.get_by_label("存量配置版本")).to_have_value("已补全")
+    expect(page.get_by_label("存量配置版本").locator("option")).to_have_count(3)
+    assert saved[0]["expected_version"] == 2
+    assert saved[0]["items"] == config["items"]
+    assert saved[0]["standard_inputs"] == {"GPQA": "std"}
+    assert saved[0]["profile_bindings"] == {"GPQA": "rule"}
+
+
+@pytest.mark.parametrize("theme", ["紫色", "金黄色"])
+@pytest.mark.parametrize("pier", [False, True], ids=["harbor", "pier"])
+def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeypatch, theme, pier):
+    """Real in-process configuration API and disposable PostgreSQL. No executor."""
+    import json
+    from functools import partial
+    from pathlib import Path
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    from fastapi.testclient import TestClient
+
+    from autoeval.entrypoints.api import create_app
+    from autoeval.infrastructure.config import Settings
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from test_custom_config_versions import seed
+
+    page, url, artifacts = browser_page
+    page.set_default_timeout(5000)
+    app = create_app(
+        Settings(environment="test", auth_mode="local", database_url=core_postgres_url)
+    )
+    saved = []
+    resolved = []
+    node = uuid4()
+    if pier:
+        monkeypatch.setattr(
+            "autoeval.planning.standard_selection.registered_resources",
+            AsyncMock(return_value={node}),
+        )
+        monkeypatch.setattr(
+            "autoeval.resources.deployment_templates.deployment_environment",
+            AsyncMock(return_value={str(node): {"mounts": ["/data/pier/tasks"]}}),
+        )
+        monkeypatch.setattr(
+            "autoeval.planning.planning_transport.select_execution_template",
+            lambda settings, candidates, supported, task: (
+                str(node),
+                {"image_id": "pier-fixture", "readonly_mounts": ["/data/pier/tasks"]},
+            ),
+        )
+    with TestClient(app) as client:
+        model, source, targets, rules = client.portal.call(
+            partial(
+                seed, app.state.sessions, dataset="DeepSWE", built_in=True, pier=pier, scoped=pier
+            )
+        )
+
+        def api(route):
+            if client.portal is None:
+                route.abort()
+                return
+            request = route.request
+            parsed = urlparse(request.url)
+            path = parsed.path.split("/v1")[-1]
+            if path in {
+                "/planning/resources/preview",
+                "/test-configs",
+                "/test-configs/standard-options",
+                "/profiles",
+                "/dataset-manifests",
+                "/planning/resolve-custom-config",
+            }:
+                response = client.request(
+                    request.method,
+                    parsed.path + "?" + parsed.query,
+                    content=request.post_data,
+                    headers={"Content-Type": "application/json"},
+                )
+                if request.method == "POST":
+                    if path == "/test-configs":
+                        saved.append(response)
+                    elif path == "/planning/resolve-custom-config":
+                        resolved.append(response)
+                route.fulfill(status=response.status_code, json=response.json())
+                return
+            data = []
+            if path == "/auth/me":
+                data = {
+                    "id": "test",
+                    "login": "test",
+                    "display_name": "Test",
+                    "role": "regular",
+                    "provider": "local",
+                }
+            elif path == "/system/capabilities":
+                data = {"workspace_mode": "single", "foundation": True}
+            elif path == "/ssh-resources" and pier:
+                data = [
+                    {
+                        "id": str(node),
+                        "binding_key": "测试节点",
+                        "host": "fixture.invalid",
+                        "port": 22,
+                        "shared_image": True,
+                    }
+                ]
+            elif path == "/models":
+                data = [{"id": model, "name": "测试模型", "model_id": "deepseek-flash"}]
+            elif path == "/target-bindings":
+                data = [
+                    {
+                        "id": targets[0],
+                        "service_name": "测试服务",
+                        "model_id": model,
+                        "model_key": "deepseek-flash",
+                        "remote_model": "deepseek-flash",
+                        "base_url": "https://fixture.invalid",
+                    }
+                ]
+            elif path == "/planning/options":
+                data = {"compilations": [], "manifests": [], "curves": []}
+            elif path == "/planning/active-probe":
+                data = None
+            route.fulfill(json={"data": data, "next_offset": None})
+
+        page.route("**/api/autoeval/v1/**", api)
+        page.goto(url + "/#config/legacy")
+        page.get_by_role("button", name="外观设置", exact=True).click()
+        page.get_by_role("dialog", name="外观设置").get_by_role("button", name=theme).press("Enter")
+        page.keyboard.press("Escape")
+        version = json.loads((Path(__file__).parents[3] / "frontend/package.json").read_text())[
+            "version"
+        ]
+        expect(page.get_by_text("v" + version, exact=True)).to_be_visible()
+        page.get_by_role("button", name="新建配置").click()
+        page.get_by_label("选择 GPQA", exact=True).click()
+        page.get_by_role("button", name="添加数据集").click()
+        page.get_by_label("选择 DeepSWE", exact=True).check()
+        page.get_by_role("button", name="确认添加").click()
+        page.get_by_role("button", name="DeepSWE", exact=True).click()
+        page.get_by_label("配置所属模型", exact=True).select_option(model)
+        page.get_by_label("DeepSWE 标准输入", exact=True).select_option(source)
+        page.get_by_label("DeepSWE 执行规则与样本清单", exact=True).select_option(rules[0][0])
+        panel = page.locator(".custom-parameter-panel")
+        temperature = (
+            panel.locator(".adapter-fields label").filter(has_text="temperature").locator("input")
+        )
+        name = ("Pier 回归 " if pier else "DeepSWE 回归 ") + theme
+        page.get_by_placeholder("例如：多模态验证-第三版").fill(name)
+        save = page.get_by_role("button", name="保存配置", exact=True)
+        if pier:
+            expect(temperature).to_have_count(0)
+            expect(panel).to_contain_text("Pier 使用标准输入")
+            panel.locator(".adapter-fields label").filter(has_text="concurrency").locator(
+                "input"
+            ).fill("3")
+            panel.screenshot(path=artifacts / f"pier-config-{theme}.png")
+        else:
+            expect(temperature).to_have_value("1")
+            expect(
+                panel.locator(".adapter-fields label").filter(has_text="top_p").locator("input")
+            ).to_have_value("1")
+            temperature.fill("0.6")
+            with page.expect_response("**/test-configs"):
+                save.click()
+            assert saved[-1].status_code == 422 and "model_kwargs.temperature" in saved[-1].text
+            expect(
+                page.get_by_role("alert").filter(has_text="model_kwargs.temperature")
+            ).to_be_in_viewport()
+            page.screenshot(path=artifacts / f"conflict-{theme}.png")
+            panel.get_by_role("button", name="应用固定参数").click()
+            expect(temperature).to_have_value("1")
+            panel.screenshot(path=artifacts / f"defaults-{theme}.png")
+        with page.expect_response("**/test-configs"):
+            save.click()
+        assert saved[-1].status_code == 201, saved[-1].text
+        row = page.get_by_role("row").filter(has_text=name)
+        with page.expect_response("**/planning/resolve-custom-config"):
+            row.get_by_role("button", name="发起测评").click()
+        assert resolved[-1].status_code == 200, resolved[-1].text
+        result = resolved[-1].json()["data"][0]
+        assert result["compilation_id"] and not result["blocking_reasons"]
+        assert result["version_id"] == saved[-1].json()["data"]["id"]
+        expect(page.get_by_text("全量 · full · 7 个样本")).to_be_visible()
+        if pier:
+            expect(page.get_by_text("Pier · 使用标准输入的模型设置")).to_be_visible()
+            expect(page.get_by_text("/data/pier/tasks", exact=False).first).to_be_visible()
+            expect(page.get_by_text("DeepSWE 3", exact=True)).to_be_visible()
+            print(
+                "Pier preview",
+                theme,
+                result["version_id"],
+                resolved[-1].json()["data"][0]["compilation_id"],
+            )
+            page.screenshot(path=artifacts / f"pier-console-{theme}.png")
+        else:
+            page.screenshot(path=artifacts / f"console-{theme}.png", full_page=True)

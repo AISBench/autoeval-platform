@@ -99,6 +99,7 @@ export function App() {
   useEffect(() => {
     const onHashChange = (event?: HashChangeEvent) => {
       const hash = location.hash.slice(1) || "console";
+      if (hash === "config/legacy") setConfigOwner("all");
       if (hash === "config/ssh-pool" || hash === "config/ssh-pool/add") {
         setPoolReturn(history.state?.consoleReturn ?? null);
       } else if (event?.oldURL.split("#")[1]?.startsWith("config/ssh-pool")
@@ -285,7 +286,7 @@ export function App() {
 
         {page === "home" && <Overview go={go} />}
         {(consolePage || (poolPage && poolReturn)) && <div hidden={!consolePage}>
-          <EvaluationConsoleTabs initialTarget={initialTarget} page={consolePage ? page : poolReturn!} go={go} poolRevision={poolRevision} onManagePool={(add) => {
+          <EvaluationConsoleTabs initialVersion={history.state?.customConfigLaunch} initialTarget={initialTarget} page={consolePage ? page : poolReturn!} go={go} poolRevision={poolRevision} onManagePool={(add) => {
             openPool(add ? "config/ssh-pool/add" : "config/ssh-pool", page);
           }} />
         </div>}
@@ -303,7 +304,10 @@ export function App() {
           {import.meta.env.DEV && <ManagementDrawer title="标准仓输入与版本"><StandardInputs /></ManagementDrawer>}
         </div>}
         {(page === "config" || (page.startsWith("config/") && !poolPage)) && (
-          <Configurations profiles={profiles} setProfiles={setProfiles} go={go} notify={setToast} owner={configOwner} onOwnerChange={setConfigOwner} />
+          <Configurations key={page} legacy={page === "config/legacy"} onLaunch={config => {
+            go("console");
+            history.replaceState({ ...history.state, customConfigLaunch: config }, "");
+          }} profiles={profiles} setProfiles={setProfiles} go={go} notify={setToast} owner={configOwner} onOwnerChange={setConfigOwner} />
         )}
         {evaluationPage && (
           <div className="stack evaluation-tasks">

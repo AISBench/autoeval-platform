@@ -95,6 +95,7 @@ async def allowed_manifest_ids(
     archived_manifest_ids=(),
     resource_ids=None,
     visible_profile=None,
+    pinned_profile=None,
     cache=None,
 ):
     """当前执行配置/执行镜像可选的样本清单集合。
@@ -222,11 +223,16 @@ async def allowed_manifest_ids(
             statement = statement.where(visible_profile)
         return list(await session.scalars(statement))
 
-    profile_rows = await _cached(
-        cache,
-        ("profiles", str(dataset_name), str(compilation_id), id(visible_profile)),
-        load_profiles,
-    )
+    if pinned_profile is not None:
+        # resolve_version_profile has verified the binding against the original input.
+        # A derived compilation has a different ID. Keep inventory and family checks below.
+        profile_rows = [pinned_profile] if pinned_profile.dataset_name == dataset_name else []
+    else:
+        profile_rows = await _cached(
+            cache,
+            ("profiles", str(dataset_name), str(compilation_id), id(visible_profile)),
+            load_profiles,
+        )
     if family:
         # 指定工具族后严格匹配；仅保留未声明工具族的旧 Profile 以兼容历史登记，
         # 不再回退接受其它工具族的评分契约。
@@ -299,6 +305,45 @@ async def resolve_profile(session, dataset, manifest_id, compilation_id, *, fami
         .order_by(EvaluationProfile.created_at.desc(), EvaluationProfile.id)
         .limit(1)
     )
+
+
+async def resolve_version_profile(session, compilation, dataset, manifest, settings):
+    """Validate the original version binding instead of searching interchangeable rules."""
+    from autoeval.catalog.models import ConfigDatasetBinding, TestConfigItem, TestConfigVersion
+
+    pin = compilation.payload["custom_version"]
+    row = (
+        await session.execute(
+            select(TestConfigVersion, ConfigDatasetBinding, EvaluationProfile)
+            .join(TestConfigItem, TestConfigItem.config_version_id == TestConfigVersion.id)
+            .join(ConfigDatasetBinding, ConfigDatasetBinding.config_item_id == TestConfigItem.id)
+            .join(EvaluationProfile, EvaluationProfile.id == ConfigDatasetBinding.profile_id)
+            .where(
+                TestConfigItem.id == uuid.UUID(pin["item_id"]),
+                TestConfigItem.dataset_key == dataset,
+                TestConfigItem.standard_input_id == compilation.input_id,
+            )
+        )
+    ).first()
+    if row:
+        version, binding, profile = row
+        family = PROFILE_FAMILY_BY_SUBCOMMAND.get(compilation.payload["config"]["subcommand"])
+        if (
+            profile.dataset_name == dataset
+            and profile_matches_family(profile, family)
+            and manifest.id in (profile.full_manifest_id, profile.lite_manifest_id)
+            and str(manifest.id) == pin["manifest_id"]
+            and str(version.id) == pin["id"]
+            and version.content_hash == pin["content_hash"]
+            and version.model_asset_id == compilation.model_id
+            and binding.manifest_id == manifest.id
+            and manifest.sha256 == pin["manifest_sha256"]
+            and str(profile.id) == pin["profile_id"]
+            and profile.sha256 == pin["profile_sha256"]
+            and profile.full_manifest_id not in settings.archived_manifest_ids
+        ):
+            return profile
+    raise HTTPException(409, "清单或执行规则与自定义版本不一致")
 
 
 def profile_data(row):
@@ -382,7 +427,12 @@ async def register_profile(body: ProfileInput, request: Request):
 
 @router.get("")
 async def list_profiles(
-    request: Request, offset: int = 0, limit: int = 50, include_test: bool = False
+    request: Request,
+    offset: int = 0,
+    limit: int = 50,
+    include_test: bool = False,
+    standard_input_id: uuid.UUID | None = None,
+    model_asset_id: uuid.UUID | None = None,
 ):
     if offset < 0 or not 1 <= limit <= 200:
         raise HTTPException(422, "Invalid pagination")
@@ -397,6 +447,19 @@ async def list_profiles(
                         else ~EvaluationProfile.profile_key.op("~")(
                             "^(fixture-|browser-|model-browser-|navigation-|pipeline-|TEST-)"
                         )
+                    )
+                    .where(
+                        (
+                            EvaluationProfile.compilation_id.is_(None)
+                            | EvaluationProfile.compilation_id.in_(
+                                select(StandardInputCompilation.id).where(
+                                    StandardInputCompilation.input_id == standard_input_id,
+                                    StandardInputCompilation.model_id == model_asset_id,
+                                )
+                            )
+                        )
+                        if standard_input_id and model_asset_id
+                        else True
                     )
                     .order_by(EvaluationProfile.created_at.desc(), EvaluationProfile.id.desc())
                     .offset(offset)

@@ -23,6 +23,7 @@ uv run pytest -q -rs tests/browser_checks
 
 | 可选检查 | 额外前置条件 |
 | --- | --- |
+| `test_custom_versions.py` 的 `test_deepswe_version_with_local_api` 和 `test_harbor_quality.py` | 另设 `AE_CORE_POSTGRES_TEST=1`，将 `AE_DATABASE_URL` 指向已迁移的临时 PostgreSQL。浏览器请求转给进程内 FastAPI，会向该库写入固定样本和测试报告。Pier 用例通过原编译专用的执行规则验证自定义版本保存、派生编译和资源预览。模型列表、节点、挂载、执行模板、外围页面或对象存储使用夹具，无需启动 Worker。 |
 | `test_live_views.py` | `AE_BROWSER_LIVE_TEST=1`、本地真实 API、已迁移 PostgreSQL、可访问的对象存储和已有报告。无报告时跳过。 |
 | `test_fixture_pipeline_live.py` | `AE_FIXTURE_PIPELINE_TEST=1`、已配置的固定产物、开发 API 和后台执行角色。该专项显式提交无模型诊断作业并等待报告。[固定产物验收步骤](../../../.skills/deploy-autoeval/references/acceptance-recovery.md) |
 

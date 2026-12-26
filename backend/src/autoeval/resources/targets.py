@@ -274,7 +274,7 @@ async def list_targets(
                     .outerjoin(ModelConfigBinding, ModelConfigBinding.model_asset_id == Asset.id)
                     .where(TargetBinding.id == target_id if target_id else True)
                     .where(
-                        True if include_archived or target_id else TargetBinding.archived.is_(False)
+                        True if include_archived or target_id else TargetBinding.archived.is_(False), TargetBinding.superseded.is_(False)
                     )
                     .where(
                         True
@@ -291,6 +291,7 @@ async def list_targets(
             data = [
                 {
                     "id": str(t.id),
+                    "service_version_id": str(t.id),
                     "model_id": str(model.id),
                     "model_key": model.asset_key,
                     "model_name": model.name,
@@ -346,7 +347,7 @@ async def deduplicate_services(request: Request):
             (
                 await session.scalars(
                     select(TargetBinding)
-                    .where(TargetBinding.archived.is_(False))
+                    .where(TargetBinding.archived.is_(False), TargetBinding.superseded.is_(False))
                     .order_by(TargetBinding.created_at, TargetBinding.id)
                     .with_for_update()
                 )

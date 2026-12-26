@@ -122,6 +122,26 @@ async def publish(sessions, settings, run_id, child, progress):
         "score_sum": progress.get("score_sum"),
         "average_score": progress.get("average_score"),
     }
+    if source in {"harbor_result_files", "pier_result_files"} and isinstance(
+        progress.get("finished_case_ids"), list
+    ):
+        contract = harbor_dispatch_contract(child.payload)
+        aliases = contract["aliases"] if contract else {}
+        finished = {
+            aliases.get(item, item)
+            for item in progress["finished_case_ids"]
+            if isinstance(item, str)
+        }
+        task["finished_sample_ids"] = [
+            sample["sample_id"]
+            for sample in child.payload["samples"]
+            if sample.get("tool_case_id") in finished
+        ]
+    if progress.get("answer_observations"):
+        allowed = {s["sample_id"] for s in child.payload["samples"]}
+        task["answer_observations"] = [
+            item for item in progress["answer_observations"] if item.get("sample") in allowed
+        ]
     accepted = await save_observation(
         sessions,
         settings,
@@ -391,6 +411,7 @@ async def publish_lifecycle(sessions, settings, run_id, child, state, *, final=F
         "status": state,
         "total_count": None if child.payload.get("dataset") in {"Synthetic", "AgentX"} else len(child.payload["samples"]),
         "finish_count": latest.get("finish_count") if native else None,
+        "finished_sample_ids": latest.get("finished_sample_ids") if native else None,
         "process_id": latest.get("process_id") if native else None,
         "start_time": latest.get("tool_start_time") if native else None,
         "progress_description": "远程作业状态；原生样本计数未返回"

@@ -5,7 +5,9 @@ from datetime import UTC, datetime, timedelta
 from fastapi import HTTPException
 from sqlalchemy import select, text
 
-from autoeval.catalog.standard_inputs import digest, leaves
+from autoeval.catalog.standard_compilation import compilation_fields
+from autoeval.catalog.standard_inputs import digest
+from autoeval.evaluation.configuration_review import capture_display_labels
 from autoeval.evaluation.inputs import resolve_inputs
 from autoeval.evaluation.models import DatasetExecution
 from autoeval.evaluation.repetitions import expand_tasks, repetition_fields
@@ -102,8 +104,9 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
                 409, "Selected dataset/concurrency exceeds execution resource capability"
             )
         compiled = item["compilation"]
+        fields = compilation_fields(compiled)
         if any(
-            leaves(compiled["config"]).get(k) != v
+            fields.get(k) != v
             for k, v in compiled.get("locked_fields", {}).items()
         ):
             raise HTTPException(409, "Selected sample range conflicts with standard locks")
@@ -134,6 +137,8 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
         "resource_id": inputs["resource_id"],
         "resource_kind": inputs["resource_kind"],
         "remote_model": target.remote_model,
+        "service_name": target.service_name,
+        "dataset_display_labels": await capture_display_labels(session, inputs["tasks"]),
         "execution_origin": settings.evaluation_origin,
     }
     if any(t.get("repeat_count", 1) > 1 for t in inputs["tasks"]):

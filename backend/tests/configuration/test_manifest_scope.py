@@ -453,3 +453,32 @@ async def test_gpqa_asset_key_aliases_consistent_across_scope_and_submit(asset_k
         runtime_config={"resource_ids": [node]},
     )
     assert allowed == {str(manifest_id)}
+
+
+@pytest.mark.asyncio
+async def test_pinned_profile_still_checks_deployed_assets_family_and_archival():
+    full, lite, version = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    profile = _profile("DeepSWE", "pier", full, lite)
+    session = FakeSession(
+        runtime=True,
+        profiles=[],
+        assets=[SimpleNamespace(dataset_key="deepswe", dataset_version="0b9fabb")],
+        manifest_rows=[
+            _manifest_row(i, version, "v1.1-0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea")
+            for i in (full, lite)
+        ],
+    )
+    args = {
+        "dataset_name": "DeepSWE",
+        "compilation_id": uuid.uuid4(),
+        "config": {"subcommand": "pier_agent"},
+        "runtime_config": {"resource_ids": [str(uuid.uuid4())], "manifest_ids": [str(lite)]},
+        "pinned_profile": profile,
+    }
+    assert await allowed_manifest_ids(session, **args) == {str(lite)}
+    assert not await allowed_manifest_ids(session, **args, archived_manifest_ids=[lite])
+    profile.contract["family"] = "harbor"
+    assert not await allowed_manifest_ids(session, **args)
+    profile.contract["family"] = "pier"
+    session.assets[0].dataset_version = "other"
+    assert not await allowed_manifest_ids(session, **args)

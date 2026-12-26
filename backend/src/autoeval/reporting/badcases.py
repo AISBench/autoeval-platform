@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from autoeval.catalog.custom_parameters import generation_parameters
 from autoeval.catalog.dataset_identity import report_dataset
 from autoeval.catalog.datasets import canonical_manifest, read_manifest
 from autoeval.evaluation.models import EvaluationReport
@@ -59,11 +60,10 @@ def config_view(context):
     task = task[0] if len(task) == 1 else None
     frozen = context.get("parameters") or {}
     if task:
-        params = ((task.get("compilation") or {}).get("config") or {}).get("params") or {}
-        generation = params.get("generation_kwargs", params.get("sampling_args", {})) or {}
-        output = params.get("max_out_len", generation.get("max_tokens"))
-        temperature = generation.get("temperature")
-        top_p = generation.get("top_p")
+        generation = generation_parameters((task.get("compilation") or {}).get("config") or {})
+        output = generation["output"]
+        temperature = generation["temperature"]
+        top_p = generation["top_p"]
         concurrency = task.get("concurrency")
         scope = task.get("subset_scope")
         manifest_sha256 = task.get("manifest_sha256")
