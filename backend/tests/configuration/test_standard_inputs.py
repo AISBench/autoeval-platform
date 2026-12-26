@@ -92,6 +92,8 @@ def test_opt_in_process_adaptor(benchmark):
         assert result["config"]["params"]["deps_path"] == "/opt/autoeval/mini-swe-agent.tar.gz"
     else:
         assert result["config"]["params"]["best_of_n"] == policy
+        automatic = CompileInput(**body.model_dump(exclude={"adaptor_revision"}))
+        assert compile_config(entry, automatic, target())["adaptor_revision"] == PROCESS_ADAPTOR
         old = body.model_copy(update={"adaptor_revision": CURRENT_ADAPTOR})
         with pytest.raises(ValueError, match="best_of_n"):
             compile_config(entry, old, target())

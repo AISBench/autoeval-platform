@@ -306,12 +306,19 @@ function Truncation({ item }: {item?: Quality}) {
   return <small>本版截断 {stat.hits} / {stat.observed} 例 · 覆盖 {stat.observed}/{stat.expected}</small>;
 }
 
+function stageClock(iso: string) {
+  return new Date(iso).toLocaleTimeString("zh-CN", { hour12: false });
+}
+
 function StageProgress({ value }: { value?: Pick<Monitor, "stages"> | null }) {
   return <>{Object.entries(value?.stages ?? {}).map(([key, stage]) => <p key={key}>
         {key === "inference" ? "推理" : "判分"} · {stage.status ? STATUS_LABEL[stage.status] || stage.status : "未采集状态"}
         {stage.source === "cli-native-v1" && "（原生归档）"}
         {stage.source === "workspace-native-v1" && "（作业归档）"}
         {stage.stale && "（最后观测）"}{" · 完成 "}{stage.finish_count ?? "—"}{stage.total_count != null && " / " + stage.total_count}
+        {stage.started_at && <span title={[stage.started_at, stage.finished_at].filter(Boolean).join(" – ")}>
+          {" · 开始 "}{stageClock(stage.started_at)}{stage.finished_at && " · 结束 " + stageClock(stage.finished_at)}
+        </span>}
         {stage.finish_count != null && <> · 失败 {stage.failed_count}（超时 {stage.timeout_count}）{stage.cancelled_count != null && <> · 取消 {stage.cancelled_count}</>}</>}
       </p>)}</>;
 }

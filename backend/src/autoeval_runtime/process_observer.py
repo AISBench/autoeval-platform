@@ -6,6 +6,7 @@ import json
 import time
 from contextlib import suppress
 from contextvars import ContextVar
+from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -198,15 +199,27 @@ def observe_evaluator(evaluator, folder, count):
             matched = n == 1 and len(original_dataset) == count == len(kwargs["predictions"])
         if not matched:
             return original(self, k, n, original_dataset, **kwargs)
-        _write(folder, "evaluation", {"status": "running"})
+        event = {"started_at": datetime.now(UTC).isoformat()}
+        _write(folder, "evaluation", dict(event, status="running"))
         start = time.perf_counter()
         try:
             result = original(self, k, n, original_dataset, **kwargs)
         except BaseException as exc:
-            _write(folder, "evaluation", {"status": _failure(exc)})
+            _write(
+                folder,
+                "evaluation",
+                dict(event, status=_failure(exc), finished_at=datetime.now(UTC).isoformat()),
+            )
             raise
         _write(
-            folder, "evaluation", {"status": "succeeded", "elapsed": time.perf_counter() - start}
+            folder,
+            "evaluation",
+            dict(
+                event,
+                status="succeeded",
+                elapsed=time.perf_counter() - start,
+                finished_at=datetime.now(UTC).isoformat(),
+            ),
         )
         return result
 
@@ -242,6 +255,7 @@ def observe_harbor(trial, folder, aliases, *, pier=False):
             key = hashlib.sha256(json.dumps([phase, case, name]).encode()).hexdigest()
             event = {
                 "phase": phase,
+                "started_at": datetime.now(UTC).isoformat(),
                 "sample_id": case,
                 "trial": hashlib.sha256(name.encode()).hexdigest(),
                 "judge": getattr(getattr(self.config, "verifier", None), "disable", None) is False,
@@ -250,9 +264,17 @@ def observe_harbor(trial, folder, aliases, *, pier=False):
             try:
                 result = await original(self, *args, **kwargs)
             except BaseException as exc:
-                _write(folder, key, dict(event, status=_failure(exc)))
+                _write(
+                    folder,
+                    key,
+                    dict(event, status=_failure(exc), finished_at=datetime.now(UTC).isoformat()),
+                )
                 raise
-            _write(folder, key, dict(event, status="succeeded"))
+            _write(
+                folder,
+                key,
+                dict(event, status="succeeded", finished_at=datetime.now(UTC).isoformat()),
+            )
             return result
 
         return observe
@@ -292,6 +314,7 @@ def llm_stages(folder, stages, found):
         phase = stages.setdefault("judging", {"events": []})
         status = evaluation["status"]
         phase.update(planned_ids=ids, status=status)
+        _phase_window(phase, [evaluation])
         # A failed batch cannot identify which individual cases failed.
         if len(ids) == 1 and status in ("failed", "timeout", "cancelled") and not phase["events"]:
             phase["events"].append({"sample_id": ids[0], "status": status})
@@ -313,6 +336,16 @@ def singleton_timing(folder, result, stages):
     elapsed = evaluation.get("elapsed")
     if type(elapsed) in (float, int) and 0 <= elapsed < 1e12:
         case.setdefault("process", {}).setdefault("judging_seconds", elapsed)
+
+
+def _phase_window(stage, entries):
+    """Preserve even short-lived phases after the running snapshot is overwritten."""
+    if entries and all(isinstance(e.get("started_at"), str) for e in entries):
+        stage["started_at"] = min(e["started_at"] for e in entries)
+        if stage["status"] != "running" and all(
+            isinstance(e.get("finished_at"), str) for e in entries
+        ):
+            stage["finished_at"] = max(e["finished_at"] for e in entries)
 
 
 def harbor_stages(folder, ids, attempts):
@@ -345,6 +378,7 @@ def harbor_stages(folder, ids, attempts):
         if planned:
             stage["planned_ids"] = ids
         stage["status"] = _status(events, len(ids)) if rows else "waiting"
+        _phase_window(stage, [e for trials in rows.values() for e in trials.values()])
         stages[phase] = stage
     return stages
 

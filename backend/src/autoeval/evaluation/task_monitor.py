@@ -209,6 +209,17 @@ def stage_counts(task, samples, aliases=None):
             "timeout_count": sum(v == "timeout" for v in done.values()),
             "cancelled_count": sum(v == "cancelled" for v in done.values()),
         }
+        try:
+            start = datetime.fromisoformat(stage.get("started_at"))
+            if start.utcoffset() is None or status not in allowed - {"waiting"}:
+                continue
+            result[name]["started_at"] = start.astimezone(UTC).isoformat()
+            if status in terminal:
+                end = datetime.fromisoformat(stage.get("finished_at"))
+                if end.utcoffset() is not None and end >= start:
+                    result[name]["finished_at"] = end.astimezone(UTC).isoformat()
+        except (TypeError, ValueError, OverflowError):
+            pass  # Optional clocks never invalidate the counters.
     return result or None
 
 
@@ -501,6 +512,8 @@ router = APIRouter(prefix="/api/autoeval/v1/runs", tags=["run monitoring"])
 
 
 class StageObservation(BaseModel, extra="allow"):
+    started_at: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    finished_at: str | None = Field(default=None, exclude_if=lambda v: v is None)
     source: str | None = Field(default=None, exclude_if=lambda v: v is None)
     stale: bool | None = Field(default=None, exclude_if=lambda v: v is None)
     status: str | None

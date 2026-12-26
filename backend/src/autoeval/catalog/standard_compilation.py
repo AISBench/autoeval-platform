@@ -9,6 +9,7 @@ from autoeval.catalog.adaptor_versions import (
     DEEPSWE_ADAPTOR,
     LOCAL_CLI_ADAPTORS,
     PIER_ADAPTOR,
+    PROCESS_ADAPTOR,
     PROCESS_ADAPTORS,
     separate_runtime,
 )
@@ -512,6 +513,8 @@ def autocomplete_template(entry):
 def with_dataset_adaptor(entry, body):
     if "adaptor_revision" in body.model_fields_set:
         return body
+    if "best_of_n" in body.adjustments.get("params", {}):
+        return body.model_copy(update={"adaptor_revision": PROCESS_ADAPTOR})
     if entry.get("subcommand") == "pier_agent":
         return body.model_copy(update={"adaptor_revision": PIER_ADAPTOR})
     if entry["benchmark"] == "DeepSWE":

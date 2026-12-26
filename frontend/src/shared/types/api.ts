@@ -4670,6 +4670,10 @@ export interface components {
         };
         /** StageObservation */
         StageObservation: {
+            /** Started At */
+            started_at?: string | null;
+            /** Finished At */
+            finished_at?: string | null;
             /** Source */
             source?: string | null;
             /** Stale */

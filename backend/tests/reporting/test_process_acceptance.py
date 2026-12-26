@@ -164,6 +164,12 @@ def test_pier_observes_the_single_task_agent_and_verifier_separately(tmp_path):
     asyncio.run(trial._execute_agent())
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(trial._run_verification())
+    from autoeval.evaluation.task_monitor import stage_counts
+
+    final = stage_counts({"stages": stages()}, {"x"})
+    for phase in ("inference", "judging"):
+        assert final[phase]["started_at"] <= final[phase]["finished_at"]
+    assert final["judging"]["cancelled_count"] == 1
     assert stages()["judging"]["events"] == [{"sample_id": "x", "status": "cancelled"}]
     assert stages()["inference"]["events"] == [{"sample_id": "x", "status": "succeeded"}]
 

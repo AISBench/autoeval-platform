@@ -78,6 +78,8 @@ def test_monitor_jobs(browser_page, theme, last_status, label):
                         "tool_status": status,
                         "stages": {
                             "inference": {
+                                "started_at": "2026-12-25T10:00:00Z",
+                                "finished_at": "2026-12-25T10:00:04Z",
                                 "finish_count": 5,
                                 "total_count": 5,
                                 "status": "succeeded",
@@ -114,6 +116,7 @@ def test_monitor_jobs(browser_page, theme, last_status, label):
     progress = page.get_by_label("数据集最新执行进度")
     expect(progress).to_contain_text("推理 · 执行成功 · 完成 5 / 5")
     expect(progress).to_contain_text("判分 · 执行失败 · 完成 4 / 5")
+    expect(progress.locator('span[title*="2026-12-25T10:00:04Z"]').first).to_contain_text("结束")
     expect(progress).to_contain_text("本版截断 1 / 4 例")
     page.get_by_role("button", name="监控快照", exact=True).click()
     quality = page.get_by_role("region", name="报告执行质量")
