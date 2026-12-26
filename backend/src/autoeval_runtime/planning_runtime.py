@@ -2151,8 +2151,8 @@ def execute(folder, spec):
                         "    from process_observer import observe_evaluator\n"
                         f"    observe_evaluator(BaseEvaluator, {str(folder)!r}, {len(contract['case_ids'])})\n"
                     )
+        params = config["params"]
         if config.get("subcommand") == "harbor_agent":
-            params = config["params"]
             prepare_automation_sampling(params)
             if (
                 params.get("agent_name") == "mini-swe-agent"
@@ -2351,7 +2351,8 @@ def execute(folder, spec):
                                 # An interrupted worker has no authoritative phase terminal event.
                                 if phase.get("status") in ("waiting", "running"):
                                     phase.pop("status")
-                    except (KeyError, TypeError, OSError, ValueError):
+                    except (LookupError, TypeError, OSError, ValueError, RuntimeError, AttributeError):
+                        # Optional telemetry must not interrupt a running tool.
                         value["collection_error"] = "phase_observation_failed"
                 temporary = folder / "progress.tmp"
                 temporary.write_text(json.dumps(value))

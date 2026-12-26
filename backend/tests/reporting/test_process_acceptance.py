@@ -243,3 +243,65 @@ def test_streamed_usage_and_conflicts(tmp_path):
     asyncio.run(model._parse_usage({"id": "b"}, output))
     row = Handler().get_prediction_result(output)
     assert "finish_reason" not in row and "reasoning_tokens" not in row
+
+
+@pytest.mark.parametrize("fault", [False, True])
+def test_pier_progress_published_before_first_tool_result(tmp_path, monkeypatch, fault):
+    from autoeval_runtime import planning_runtime as runtime
+
+    monkeypatch.syspath_prepend(str(Path(runtime.__file__).parent))
+    monkeypatch.setattr(runtime, "validate_spec", lambda spec: None)
+    monkeypatch.setattr(runtime, "package_available", lambda name: True)
+    monkeypatch.setattr(runtime, "tool_available", lambda spec: ("fixture", [], []))
+    monkeypatch.setattr(runtime, "tool_identity", lambda *args: {})
+    monkeypatch.setattr(runtime, "configured_adaptor", lambda path: ["fixture"])
+    monkeypatch.setattr(runtime, "uses_scenario_python", lambda spec: False)
+    monkeypatch.setattr(runtime, "scope_harbor_compose", lambda *args: None)
+    monkeypatch.setattr(runtime, "job_outputs", lambda *args: {})
+    monkeypatch.setattr(runtime.performance_adapter, "job_output_dir", lambda f: f / "output")
+    fake = SimpleNamespace(pid=123, poll=lambda: None)
+    monkeypatch.setattr(runtime.subprocess, "Popen", lambda *args, **kw: fake)
+
+    if fault:
+        import process_observer
+
+        def unavailable(*args):
+            raise RuntimeError("observer unavailable")
+
+        monkeypatch.setattr(process_observer, "harbor_stages", unavailable)
+
+    class Published(Exception):
+        pass
+
+    def stop_after_publish(seconds):
+        progress = json.loads((tmp_path / "progress.json").read_bytes())
+        if fault:
+            assert progress["collection_error"] == "phase_observation_failed"
+        else:
+            assert progress["snapshot_kind"] == "live"
+            assert progress["stages"]["inference"]["status"] == "running"
+        raise Published
+
+    monkeypatch.setattr("time.sleep", stop_after_publish)
+    (tmp_path / "credential.json").write_text('{"value":""}')
+    folder = tmp_path / "phase-progress"
+    folder.mkdir()
+    (folder / ("a" * 64)).write_text(
+        json.dumps(
+            {
+                "sample_id": "x",
+                "phase": "inference",
+                "trial": "1",
+                "status": "running",
+            }
+        )
+    )
+    with pytest.raises(Published):
+        runtime.execute(
+            tmp_path,
+            {
+                "kind": "evaluation",
+                "compilation": {"config": {"subcommand": "pier_agent", "params": {}}},
+                "harbor_dispatch_contract": {"aliases": {"x": "x"}, "case_ids": ["x"]},
+            },
+        )
