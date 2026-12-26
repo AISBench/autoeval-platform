@@ -67,7 +67,7 @@ AISBench LLM 预测行的 `data_abbr`、`uuid`、布尔 `success` 与 `predictio
 - AISBench 的单选 API 响应按请求合并流式结束原因与 reasoning_tokens，遇到多选、不同响应或冲突时不拼接。推理时间围绕 generate 采集。一次判分只有在单个样本、完整预测和匹配判分详情一致时才使用该次耗时。归档补评分单独记录实际判分耗时。
 - 判分器进入 evaluate 并确认单副本、完整批次且预测全部匹配后，才采用该次应判清单。多样本判分失败只有阶段状态，不能据此将每例标为失败。Harbor 记录单步任务 Agent 和 verifier 的独立阶段状态。全部计划试次终止才累计一个完成 Case，无法确认应判清单时保留空分母。
 - AutomationBench 对同一试次内 completion.json 和 events.jsonl 验证身份、冻结点、摘要与请求配对。单次模型调用采用 duration_ms 或成对的请求响应时间差。正文估算优先使用[模型版本绑定的分词器](../catalog/tokenizers.md)。未托管的旧部署也可在采集进程配置 AE_PROCESS_TOKENIZER_MODEL、AE_PROCESS_TOKENIZER_JSON 和 AE_PROCESS_TOKENIZER_VERSION。版本值为 `sha256-` 加本地只读文件的完整小写摘要，模型版本需与执行记录一致。原生 reasoning 与对应通道分词数量对齐后，正文及剩余输出按 estimated_fields 标明估算来源。仅传递计数和来源。
-- 选择器 `transformers-4.57.6-beam-search-lp1` 要求零起始候选编号、sequence_scores 和排名首位的 selected。只接受首位分数最高的结果。其他原生选择器沿用已声明的候选契约。平台不会自动生成候选。
+- 选择器 `transformers-4.57.6-beam-search-lp1` 要求零起始候选编号、sequence_scores 和排名首位的 selected。只接受首位分数最高的结果。其他原生选择器沿用已声明的候选契约。平台不会自动生成候选。使用本地权重时可参考 [Transformers 4.57.6 独立执行器及断网回放](../../deploy/executors/aisbench/beam/README.md)。
 
 ### 全数据集原生过程采集
 

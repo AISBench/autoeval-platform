@@ -52,6 +52,17 @@
 - **原生选优**　标准输入可冻结 N 和选择器版本。[配置截图](issue-14/v150-selection.png)来自模拟接口。独立的 GPQA 远端探测指定 `n=2`，HTTP 200 只返回一个候选，没有可核验的选择器和选中记录。选优准确率留空。未将重复请求或平台重试拼成候选。[本地 CPU 原生选优回放](../../backend/tests/reporting/test_process_cpu_replay.py)正确 1/2。通过[选优错误样本下钻](issue-14/v151-native-selection.png)核验选择器、选中 ID 和排名分，使用真实 CPU 归档和模拟浏览器接口。移除一例选优记录后的[部分覆盖回放](issue-14/v152-partial-selection.png)显示覆盖 1/2，仍可查看已核验样本，整组选优准确率留空。
 - **环境**　已恢复本地原执行模板，未变更共享站点。依赖登记见[集成说明](../integrations/unified-output-integration.md#mini-swe-agent-请求计时)。
 
+## 原生选优执行器离线验收
+
+[独立候选镜像](../../deploy/executors/aisbench/beam/README.md) `sha256:1da4677e0dbe7044c9006d4414d9edd4c29dedcd7dfc5e458fa238d5213478d5` 在登记节点通过断网、只读验证。默认镜像、执行模板和历史报告均保留。
+
+| 检查项 | 结果 |
+|---|---|
+| 依赖与配置 | Transformers 4.57.6、tokenizers 0.22.2、huggingface-hub 0.36.0、PyTorch 2.12.0+cpu。生成模式为 `beam_search`，N=2。 |
+| 执行器检查 | AISBench `525ed177`、适配器 `5d78e6b5`、CLI、GPQA 判分器摘要和 Qwen3 类均通过核验。 |
+| 既有归档 | [本地 CPU 产物](../../backend/tests/fixtures/process_metrics/qwen_cpu.json)在远端复算 2 例，正确 1 例，篡改选中 ID 后拒绝该组。 |
+| 未覆盖 | 未加载权重、未请求模型、未派发新任务。聊天路由无原生选优证据，RFC 第 6 项仍未通过远端真实生成验收。 |
+
 ## 普通问答多样本验收
 
 各取原清单第 2～4 例，独立报告，不与首例合并计分。两份报告均已核验推理、判分时间窗口与各阶段 3/3 终态。工具提供批次判分时间，未提供独立逐例判分计时，第 24 项在这两份报告中留空。
