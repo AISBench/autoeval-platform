@@ -1,0 +1,42 @@
+{
+  "tool": "ais_bench",
+  "scenario": "llm_accuracy",
+  "dataset_key": "gpqa",
+  "dataset_version": "41d1213cd7a49986-7dc0ce231c63",
+  "manifest_sha256": "e3f3a0a96bfaa2d9b9834bcc0a21467fda791fc089411071f585aee36db0e764",
+  "asset_scope": "full",
+  "architectures": ["x86_64", "aarch64"],
+  "bindings": [
+    {
+      "name": "root",
+      "default_path": "{workdir}/assets/llm_accuracy/gpqa/41d1213cd7a49986-7dc0ce231c63"
+    }
+  ],
+  "archives": [
+    {
+      "binding": "root",
+      "object": "data.tar.zst",
+      "files": [
+        {"source": "gpqa_diamond.csv", "path": "gpqa_diamond.csv"}
+      ]
+    }
+  ],
+  "case_id_format": "gpqa_diamond:{index}",
+  "case_count": 198,
+  "loader": "llm_accuracy: ais_bench/datasets/gpqa/gpqa_diamond.csv",
+  "source": "AISBench GPQA Diamond 全量（198 样本）",
+  "platform": {
+    "catalog_asset_key": "gpqa-diamond",
+    "catalog_name": "GPQA Diamond",
+    "profile_dataset_name": "GPQA",
+    "family": "aisbench",
+    "contract": {
+      "family": "aisbench",
+      "source_url": "https://github.com/AISBench/benchmark",
+      "revision": "525ed1779f50a8ac068b8638771f633a151e769f",
+      "scorer_reference": "ais_bench/benchmark/datasets/gpqa.py",
+      "scorer_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "parallelism_owner": "tool"
+    }
+  }
+}

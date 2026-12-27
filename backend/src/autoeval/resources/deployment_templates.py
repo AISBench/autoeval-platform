@@ -58,11 +58,14 @@ def _version_key(value) -> tuple:
     return tuple(parts)
 
 
-def _dataset_rank(version, sha256) -> tuple:
-    from autoeval.resources.runtime_selection import is_smoke_dataset_version
+def _dataset_rank(version, sha256, entry=None) -> tuple:
+    from autoeval.resources.release_asset_meta import is_smoke_asset
 
+    data = {"dataset_version": version}
+    if isinstance(entry, dict):
+        data = {**data, **entry}
     return (
-        0 if is_smoke_dataset_version(version) else 1,
+        0 if is_smoke_asset(data) else 1,
         _version_key(version),
         str(sha256 or ""),
     )
@@ -100,7 +103,7 @@ def template_from_selection(
         max(
             candidates,
             key=lambda item: _dataset_rank(
-                item.get("dataset_version"), item.get("manifest_sha256")
+                item.get("dataset_version"), item.get("manifest_sha256"), item
             ),
         )
         if candidates
@@ -160,11 +163,17 @@ def template_from_selection(
     dataset_bindings = (
         asset.get("bindings") if isinstance(asset.get("bindings"), dict) else {}
     )
+    container_targets = (
+        asset.get("container_targets")
+        if isinstance(asset.get("container_targets"), dict)
+        else {}
+    )
     for binding_name, binding_path in sorted(dataset_bindings.items()):
         if binding_name == "root" or not binding_path:
             continue
-        container_target = DATASET_BINDING_TARGETS.get(
-            (dataset_key, str(binding_name))
+        container_target = (
+            container_targets.get(binding_name)
+            or DATASET_BINDING_TARGETS.get((dataset_key, str(binding_name)))
         )
         if not container_target or container_target in seen_targets:
             continue
@@ -315,7 +324,14 @@ async def deployment_environment(
             continue
         asset = max(
             assets,
-            key=lambda row: _dataset_rank(row.dataset_version, row.manifest_sha256),
+            key=lambda row: _dataset_rank(
+                row.dataset_version,
+                row.manifest_sha256,
+                {
+                    "dataset_version": row.dataset_version,
+                    "asset_scope": getattr(row, "asset_scope", None),
+                },
+            ),
         )
         if not asset.node_path:
             continue
@@ -340,6 +356,8 @@ async def deployment_environment(
                 "manifest_sha256": asset.manifest_sha256,
                 "node_path": source,
                 "bindings": asset.bindings,
+                "container_targets": getattr(asset, "container_targets", None),
+                "asset_scope": getattr(asset, "asset_scope", None),
             },
             "mounts": [
                 str(mount_target or default_mount_target(scenario) or source)

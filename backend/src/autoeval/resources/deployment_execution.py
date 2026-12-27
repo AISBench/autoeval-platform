@@ -27,6 +27,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from autoeval.resources.models import SSHResourceBinding
+from autoeval.resources.release_asset_meta import asset_scope, binding_container_targets
 from autoeval.resources.runtime_deployments import (
     DATASET_COMPONENT,
     HOST_ASSET_COMPONENT,
@@ -1753,7 +1754,9 @@ async def _upsert_host_asset(session, deployment, component: DeploymentComponent
             setattr(row, key, value)
 
 
-async def _upsert_asset(session, deployment, component: DeploymentComponent) -> None:
+async def _upsert_asset(
+    session, deployment, component: DeploymentComponent, dataset_entry: dict | None = None
+) -> None:
     row = await session.scalar(
         select(AssetInventory).where(
             AssetInventory.ssh_resource_id == deployment.ssh_resource_id,
@@ -1763,11 +1766,16 @@ async def _upsert_asset(session, deployment, component: DeploymentComponent) -> 
             AssetInventory.dataset_version == str(component.dataset_version),
         )
     )
+    targets = binding_container_targets(dataset_entry)
     values = {
         "manifest_sha256": component.manifest_sha256,
         "node_path": component.target_dir,
         # 记录本次成功使用的绑定，供页面下次回填
         "bindings": component.bindings,
+        "asset_scope": asset_scope(
+            dataset_entry or {"dataset_version": str(component.dataset_version)}
+        ),
+        "container_targets": targets or None,
         "state": "ready",
         "prepared_at": datetime.now(UTC),
     }
@@ -1850,10 +1858,10 @@ async def _finalize_once(
             # 入队跳过要求库存路径与本次绑定一致，执行端跳过则已核验该路径标记；
             # 两种情况都以行内路径登记，避免库存路径与实际目录漂移
             if row.state in completed:
-                await _upsert_asset(session, deployment, row)
                 dataset_entry = (dataset_assets or {}).get(
                     (row.component_key, str(row.dataset_version))
                 )
+                await _upsert_asset(session, deployment, row, dataset_entry)
                 if settings is not None and dataset_entry is not None:
                     # 样本范围属于部署后的便捷登记，失败不阻断已成功的数据集库存
                     try:

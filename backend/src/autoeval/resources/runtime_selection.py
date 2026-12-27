@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from autoeval.catalog.datasets import dataset_asset_key
+from autoeval.resources.release_asset_meta import asset_scope, is_smoke_asset
 
 COMPONENT_READY = "installed"
 ASSET_READY = "ready"
@@ -73,15 +74,14 @@ def _version_key(value) -> tuple:
 
 
 def is_smoke_dataset_version(value) -> bool:
-    """识别仅用于链路验证的 smoke 资产版本，默认部署必须优先全量版本。"""
-    text = str(value or "").strip().lower()
-    return text == "smoke" or text.startswith(("smoke-", "smoke_"))
+    """兼容旧调用的版本名判断；新条目应声明 ``asset_scope``。"""
+    return asset_scope({"dataset_version": value}) == "smoke"
 
 
 def _asset_version_rank(row: dict) -> tuple:
     """全量版本优先于 smoke，同层级再按版本号与摘要稳定排序。"""
     return (
-        0 if is_smoke_dataset_version(row.get("dataset_version")) else 1,
+        0 if is_smoke_asset(row) else 1,
         _version_key(row.get("dataset_version")),
         str(row.get("manifest_sha256") or ""),
     )
@@ -95,7 +95,7 @@ def full_asset_publication_blockers(
     dataset_keys: list[str],
     full_versions_by_key: dict[str, list[str]],
 ) -> list[SelectionBlocker]:
-    """全量 manifest 已登记但 OBS 发布索引只有 smoke 时给出明确阻塞。"""
+    """已登记全量版本未在 OBS 发布索引中发布时给出明确阻塞。"""
     assets = [
         item
         for item in release_index.get("assets") or []
@@ -115,17 +115,30 @@ def full_asset_publication_blockers(
             for item in assets
             if str(item.get("dataset_key")) == str(key)
         ]
-        if any(not is_smoke_dataset_version(version) for version in published):
+        published_full = [
+            str(item.get("dataset_version"))
+            for item in assets
+            if str(item.get("dataset_key")) == str(key) and not is_smoke_asset(item)
+        ]
+        missing = [
+            version
+            for version in expected
+            if not any(
+                dataset_version_matches(version, None, candidate)
+                for candidate in published_full
+            )
+        ]
+        if not missing:
             continue
         blockers.append(
             _blocker(
                 "full_dataset_asset_not_published",
-                f"数据集 {key} 存在全量 manifest，但 OBS 发布索引未发布对应全量资产",
+                f"数据集 {key} 已登记全量版本 {', '.join(missing)} 尚未在 OBS 发布",
                 dataset_key=str(key),
-                dataset_version=expected[0],
+                dataset_version=missing[0],
                 missing=[
                     {"dataset_key": str(key), "dataset_version": version}
-                    for version in expected
+                    for version in missing
                 ],
                 published_versions=sorted(published),
             )
@@ -155,8 +168,10 @@ def _asset_view(row: dict) -> dict:
         "manifest_sha256": str(row.get("manifest_sha256")),
         "node_path": row.get("node_path"),
         "bindings": row.get("bindings"),
+        "container_targets": row.get("container_targets"),
         "state": str(row.get("state")),
-        "is_smoke": is_smoke_dataset_version(row.get("dataset_version")),
+        "asset_scope": asset_scope(row),
+        "is_smoke": is_smoke_asset(row),
     }
 
 
@@ -379,6 +394,8 @@ async def load_runtime_selection(
                 "manifest_sha256": row.manifest_sha256,
                 "node_path": row.node_path,
                 "bindings": row.bindings,
+                "container_targets": getattr(row, "container_targets", None),
+                "asset_scope": getattr(row, "asset_scope", None),
                 "state": row.state,
             }
             for row in asset_rows
@@ -450,11 +467,13 @@ async def preflight_selection(
                 load_release_index,
             )
 
-            full_versions = await full_dataset_manifest_versions(session, [dataset_key])
             try:
                 release_index = load_release_index(settings)
             except DeploymentError:
                 release_index = None
+            full_versions = await full_dataset_manifest_versions(
+                session, [dataset_key], release_index=release_index
+            )
         return await load_runtime_selection(
             session,
             parsed,

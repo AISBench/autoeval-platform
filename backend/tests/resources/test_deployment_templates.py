@@ -210,6 +210,36 @@ def test_template_mounts_deployed_host_assets():
     assert host["target"] == "/opt/autoeval/agent-deps"
 
 
+def test_template_uses_binding_container_target_from_release_metadata():
+    selection = {
+        "runtime": SELECTION["runtime"],
+        "datasets": [
+            {
+                "dataset_key": "mmmu_pro",
+                "dataset_version": "custom-version",
+                "manifest_sha256": "b" * 64,
+                "node_path": "/home/yanhe/assets/llm_accuracy/mmmu_pro/custom-version",
+                "bindings": {
+                    "root": "/home/yanhe/assets/llm_accuracy/mmmu_pro/custom-version",
+                    "images": "/home/yanhe/assets/llm_accuracy/mmmu_pro/custom-version/img",
+                },
+                "container_targets": {"images": "/custom/img"},
+            }
+        ],
+    }
+    template = template_from_selection(
+        selection,
+        family="aisbench",
+        revision="c" * 40,
+        dataset="MMMU-Pro",
+        mount_target="/benchmark/ais_bench/datasets",
+    )
+    assert template["readonly_mounts"][1] == {
+        "source": "/home/yanhe/assets/llm_accuracy/mmmu_pro/custom-version/img",
+        "target": "/custom/img",
+    }
+
+
 def test_template_prefers_full_asset_over_smoke_when_both_present():
     assets = [
         {

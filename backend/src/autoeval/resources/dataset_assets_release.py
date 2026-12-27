@@ -1,8 +1,9 @@
-"""构建并发布 GPQA/MMMU-Pro 全量数据集资产。
+"""按发布规格构建并上传数据集资产归档。
 
-把原始数据集文件打包成 ``*.tar.zst`` 归档，生成与 release index 一致的资产条目
-（文件大小与 SHA-256、case 样本范围、绑定目录），并支持上传 OBS、合并刷新
-``index.json``。发布脚本见 ``backend/scripts/publish_dataset_assets.py``。
+规格文件（JSON）描述工具/场景、数据集版本、绑定、归档文件与 case 范围；构建器
+通用地打包 ``*.tar.zst``、生成文件大小与 SHA-256、归档摘要以及 release index
+条目，并支持上传 OBS、回读校验和合并刷新 ``index.json``。示例规格见
+``backend/scripts/asset_specs/``，CLI 见 ``backend/scripts/publish_dataset_assets.py``。
 """
 
 from __future__ import annotations
@@ -15,32 +16,12 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 
 RELEASE_ROOT = "images/autoeval_benchmark_runtimes"
 RELEASE_ASSET_PREFIX = f"{RELEASE_ROOT}/assets"
 RELEASE_INDEX_KEY = f"{RELEASE_ROOT}/index.json"
-
-DATASET_DEFAULTS = {
-    "gpqa": {
-        "tool": "ais_bench",
-        "scenario": "llm_accuracy",
-        "dataset_version": "41d1213cd7a49986-7dc0ce231c63",
-        "manifest_sha256": "e3f3a0a96bfaa2d9b9834bcc0a21467fda791fc089411071f585aee36db0e764",
-        "case_count": 198,
-        "loader": "llm_accuracy: ais_bench/datasets/gpqa/gpqa_diamond.csv",
-        "source": "AISBench GPQA Diamond 全量（198 样本）",
-    },
-    "mmmu_pro": {
-        "tool": "ais_bench",
-        "scenario": "llm_accuracy",
-        "dataset_version": "options10-1730-vlmeval-2025-02-03",
-        "manifest_sha256": "dd68df09e83cb19d4d1a9c93c1d17fb655be9a837d9d3cddc99aef02fb1b39e2",
-        "case_count": 1730,
-        "loader": "llm_accuracy: ais_bench/datasets/mmmu_pro/MMMU_Pro_10c.tsv，image_path 指向挂载后的 img 目录",
-        "source": "OpenCompass VLMEval MMMU_Pro_10c.tsv（1730 样本）",
-    },
-}
 
 
 def sha256_file(path: Path) -> str:
@@ -109,159 +90,208 @@ def _file_entry(binding: str, relative: str, path: Path, sha256: str | None = No
     }
 
 
-def build_gpqa_asset(
-    csv_path: Path,
-    output_dir: Path,
-    *,
-    dataset_version: str | None = None,
-    manifest_sha256: str | None = None,
-    case_count: int | None = None,
-    source: str | None = None,
-) -> dict:
-    """打包 GPQA Diamond 全量 CSV，返回可直接合并进 release index 的条目。"""
-    csv_path = Path(csv_path)
-    if not csv_path.is_file():
-        raise FileNotFoundError(f"GPQA 数据文件不存在: {csv_path}")
-    defaults = DATASET_DEFAULTS["gpqa"]
-    version = str(dataset_version or defaults["dataset_version"])
-    manifest = str(manifest_sha256 or defaults["manifest_sha256"])
-    cases = int(case_count or defaults["case_count"])
-    archive_path = Path(output_dir) / "gpqa" / version / "data.tar.zst"
-    build_tar_zst([("gpqa_diamond.csv", csv_path)], archive_path)
-    files = [_file_entry("root", "gpqa_diamond.csv", csv_path)]
-    return {
-        "tool": defaults["tool"],
-        "scenario": defaults["scenario"],
-        "dataset_key": "gpqa",
-        "dataset_version": version,
-        "manifest_sha256": manifest,
-        "architectures": ["x86_64", "aarch64"],
-        "bindings": [
-            {
-                "name": "root",
-                "default_path": f"{{workdir}}/assets/llm_accuracy/gpqa/{version}",
-            }
-        ],
-        "files": files,
-        "directories": [],
-        "cases": [{"case_id": f"gpqa_diamond:{index}"} for index in range(cases)],
-        "case_count": cases,
-        "file_count": len(files),
-        "archives": [_archive_entry("root", "data.tar.zst", archive_path)],
-        "loader": defaults["loader"],
-        "source": source or defaults["source"],
-        "available": True,
-        "unavailable_reason": None,
-    }
+def _prepare_tsv_image_dataset(
+    prepare: Mapping, source_root: Path, prepared_dir: Path
+) -> None:
+    """通用 TSV 图片数据集预处理：去掉内嵌 base64 列并改写 image_path。
 
-
-def _prepare_mmmu_tsv(
-    raw_tsv: Path, images_dir: Path, target_tsv: Path
-) -> list[tuple[str, Path]]:
-    """去掉 TSV 的 base64 图片列并把 ``image_path`` 改写到容器挂载点。"""
+    适用于 MMMU-Pro 等“TSV + 图片目录”数据集；新数据集只需在规格中配置列名、
+    源路径与容器挂载前缀，无需新增平台或脚本代码。
+    """
     csv.field_size_limit(100 * 1024 * 1024)
-    referenced: set[str] = set()
-    rows: list[list[str]] = []
-    with Path(raw_tsv).open("r", encoding="utf-8", newline="") as handle:
+    source = source_root / str(prepare.get("source") or "")
+    images_dir = source_root / str(prepare.get("images_dir") or "")
+    if not source.is_file():
+        raise FileNotFoundError(f"TSV 数据文件不存在: {source}")
+    if not images_dir.is_dir():
+        raise FileNotFoundError(f"图片目录不存在: {images_dir}")
+    output_tsv = prepared_dir / str(prepare.get("output_tsv") or source.name)
+    output_images = str(prepare.get("output_images_dir") or "img").strip("/")
+    drop_columns = [str(item) for item in prepare.get("drop_columns") or []]
+    image_path_column = str(prepare.get("image_path_column") or "image_path")
+    prefix = str(prepare.get("container_image_prefix") or "/autoeval/images/")
+    if not prefix.endswith("/"):
+        prefix += "/"
+    with source.open("r", encoding="utf-8", newline="") as handle:
         reader = csv.reader(handle, delimiter="\t")
         header = next(reader)
         rows = [row for row in reader]
-    if "image" not in header or "image_path" not in header:
-        raise ValueError("MMMU-Pro TSV 缺少 image/image_path 列")
-    image_index = header.index("image")
-    path_index = header.index("image_path")
-    keep = [index for index in range(len(header)) if index != image_index]
+    missing_columns = [
+        name
+        for name in [*drop_columns, image_path_column]
+        if name not in header
+    ]
+    if missing_columns:
+        raise ValueError(f"TSV 缺少列: {', '.join(missing_columns)}")
+    path_index = header.index(image_path_column)
+    keep = [
+        index
+        for index in range(len(header))
+        if header[index] not in set(drop_columns)
+    ]
     new_header = [header[index] for index in keep]
     output_rows: list[list[str]] = []
+    referenced: set[str] = set()
     for row in rows:
-        names = ast.literal_eval(row[path_index])
-        if not isinstance(names, list):
-            names = [names]
+        raw = row[path_index].strip()
+        try:
+            parsed = ast.literal_eval(raw)
+        except (SyntaxError, ValueError):
+            parsed = raw
+        names = parsed if isinstance(parsed, list) else [parsed]
         fixed: list[str] = []
         for name in names:
             filename = Path(str(name)).name
             if not filename or filename in {".", ".."}:
                 raise ValueError(f"非法图片文件名: {name!r}")
-            if not (Path(images_dir) / filename).is_file():
-                raise FileNotFoundError(f"MMMU-Pro 图片不存在: {filename}")
+            if not (images_dir / filename).is_file():
+                raise FileNotFoundError(f"图片不存在: {filename}")
             referenced.add(filename)
-            fixed.append(f"/smoke/img/{filename}")
+            fixed.append(f"{prefix}{filename}")
         image_path = fixed[0] if len(fixed) == 1 else repr(fixed)
-        new_row: list[str] = []
-        for index in keep:
-            new_row.append(image_path if index == path_index else row[index])
-        output_rows.append(new_row)
-    target_tsv.parent.mkdir(parents=True, exist_ok=True)
-    with target_tsv.open("w", encoding="utf-8", newline="") as handle:
+        output_rows.append(
+            [
+                image_path if index == path_index else row[index]
+                for index in keep
+            ]
+        )
+    output_tsv.parent.mkdir(parents=True, exist_ok=True)
+    with output_tsv.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(new_header)
         writer.writerows(output_rows)
-    return [(name, Path(images_dir) / name) for name in sorted(referenced)]
+    target_images = prepared_dir / output_images
+    target_images.mkdir(parents=True, exist_ok=True)
+    for name in sorted(referenced):
+        shutil.copy2(images_dir / name, target_images / name)
 
 
-def build_mmmu_pro_asset(
-    raw_tsv: Path,
-    images_dir: Path,
+def _prepare_workspace(spec: Mapping, source_root: Path, prepared_dir: Path) -> None:
+    prepare = spec.get("prepare")
+    if not isinstance(prepare, Mapping):
+        return
+    kind = str(prepare.get("kind") or "none").strip().lower()
+    if kind in {"", "none"}:
+        return
+    if kind == "tsv_image_dataset":
+        _prepare_tsv_image_dataset(prepare, source_root, prepared_dir)
+        return
+    raise ValueError(f"未知的预处理类型: {kind}")
+
+
+def _archive_files(
+    archive: Mapping, *, source_root: Path, prepared_dir: Path
+) -> list[tuple[str, Path]]:
+    base = prepared_dir if archive.get("root") == "prepared" else source_root
+    pairs: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+    for item in archive.get("files") or []:
+        source = base / str(item.get("source") or "")
+        if not source.is_file():
+            raise FileNotFoundError(f"归档源文件不存在: {source}")
+        arcname = str(item.get("path") or source.name)
+        if arcname in seen:
+            raise ValueError(f"归档内路径重复: {arcname}")
+        seen.add(arcname)
+        pairs.append((arcname, source))
+    include_dir = archive.get("include_dir")
+    if isinstance(include_dir, Mapping):
+        directory = base / str(include_dir.get("source") or "")
+        if not directory.is_dir():
+            raise FileNotFoundError(f"归档源目录不存在: {directory}")
+        prefix = str(include_dir.get("prefix") or "")
+        for path in sorted(directory.rglob("*")):
+            if not path.is_file():
+                continue
+            arcname = prefix + path.relative_to(directory).as_posix()
+            if arcname in seen:
+                raise ValueError(f"归档内路径重复: {arcname}")
+            seen.add(arcname)
+            pairs.append((arcname, path))
+    if not pairs:
+        raise ValueError("归档规格至少需要一个文件或 include_dir")
+    return pairs
+
+
+def build_asset_from_spec(
+    spec: Mapping,
     output_dir: Path,
     *,
-    dataset_version: str | None = None,
-    manifest_sha256: str | None = None,
-    case_count: int | None = None,
-    source: str | None = None,
+    source_root: Path | None = None,
 ) -> dict:
-    """处理 MMMU-Pro 全量 TSV 与图片，生成 root/images 两个归档与资产条目。"""
-    raw_tsv = Path(raw_tsv)
-    images_dir = Path(images_dir)
-    if not raw_tsv.is_file():
-        raise FileNotFoundError(f"MMMU-Pro TSV 不存在: {raw_tsv}")
-    if not images_dir.is_dir():
-        raise FileNotFoundError(f"MMMU-Pro 图片目录不存在: {images_dir}")
-    defaults = DATASET_DEFAULTS["mmmu_pro"]
-    version = str(dataset_version or defaults["dataset_version"])
-    manifest = str(manifest_sha256 or defaults["manifest_sha256"])
-    cases = int(case_count or defaults["case_count"])
-    target_dir = Path(output_dir) / "mmmu_pro" / version
-    with tempfile.TemporaryDirectory(prefix="mmmu-pro-build-") as temp_dir:
-        processed_tsv = Path(temp_dir) / "MMMU_Pro_10c.tsv"
-        image_files = _prepare_mmmu_tsv(raw_tsv, images_dir, processed_tsv)
-        root_archive = target_dir / "root.tar.zst"
-        images_archive = target_dir / "images.tar.zst"
-        build_tar_zst([("MMMU_Pro_10c.tsv", processed_tsv)], root_archive)
-        build_tar_zst(image_files, images_archive)
-        files = [_file_entry("root", "MMMU_Pro_10c.tsv", processed_tsv)]
-        for name, path in image_files:
-            files.append(_file_entry("images", name, path))
-    return {
-        "tool": defaults["tool"],
-        "scenario": defaults["scenario"],
-        "dataset_key": "mmmu_pro",
-        "dataset_version": version,
-        "manifest_sha256": manifest,
-        "architectures": ["x86_64", "aarch64"],
-        "bindings": [
-            {
-                "name": "root",
-                "default_path": f"{{workdir}}/assets/llm_accuracy/mmmu_pro/{version}",
-            },
-            {
-                "name": "images",
-                "default_path": f"{{workdir}}/assets/llm_accuracy/mmmu_pro/{version}/img",
-            },
-        ],
+    """按通用规格构建归档与 release index 条目。"""
+    required = ("tool", "scenario", "dataset_key", "dataset_version", "manifest_sha256")
+    missing = [key for key in required if not str(spec.get(key) or "").strip()]
+    if missing:
+        raise ValueError(f"资产规格缺少字段: {', '.join(missing)}")
+    output_dir = Path(output_dir)
+    source_root = Path(source_root or Path.cwd())
+    bindings = [dict(item) for item in spec.get("bindings") or []]
+    if not bindings:
+        raise ValueError("资产规格至少需要一个绑定")
+    binding_names = [str(item.get("name") or "") for item in bindings]
+    if any(not name for name in binding_names) or len(set(binding_names)) != len(binding_names):
+        raise ValueError("绑定名不能为空或重复")
+    archives_spec = list(spec.get("archives") or [])
+    if not archives_spec:
+        raise ValueError("资产规格至少需要一个归档")
+    dataset_key = str(spec["dataset_key"])
+    dataset_version = str(spec["dataset_version"])
+    with tempfile.TemporaryDirectory(prefix="asset-build-") as temp_dir:
+        prepared_dir = Path(temp_dir) / "prepared"
+        prepared_dir.mkdir(parents=True, exist_ok=True)
+        _prepare_workspace(spec, source_root, prepared_dir)
+        files: list[dict] = []
+        archives: list[dict] = []
+        for archive in archives_spec:
+            binding = str(archive.get("binding") or "")
+            if binding not in binding_names:
+                raise ValueError(f"归档引用了未声明的绑定: {binding}")
+            object_name = str(archive.get("object") or "")
+            if not object_name:
+                raise ValueError("归档缺少 object 名称")
+            pairs = _archive_files(
+                archive, source_root=source_root, prepared_dir=prepared_dir
+            )
+            output = output_dir / dataset_key / dataset_version / object_name
+            build_tar_zst(pairs, output)
+            archives.append(_archive_entry(binding, object_name, output))
+            for arcname, path in pairs:
+                files.append(_file_entry(binding, arcname, path))
+    if isinstance(spec.get("cases"), list):
+        cases = [dict(item) for item in spec["cases"]]
+    else:
+        count = int(spec.get("case_count") or 0)
+        case_format = str(spec.get("case_id_format") or "")
+        if count and not case_format:
+            raise ValueError("声明 case_count 时必须提供 case_id_format 或 cases")
+        cases = [
+            {"case_id": case_format.format(index=index)}
+            for index in range(count)
+        ]
+    entry = {
+        "tool": str(spec["tool"]),
+        "scenario": str(spec["scenario"]),
+        "dataset_key": dataset_key,
+        "dataset_version": dataset_version,
+        "manifest_sha256": str(spec["manifest_sha256"]),
+        "asset_scope": str(spec.get("asset_scope") or "full"),
+        "architectures": list(spec.get("architectures") or ["x86_64", "aarch64"]),
+        "bindings": bindings,
         "files": files,
-        "directories": [],
-        "cases": [{"case_id": f"mmmu-pro-{index:04d}"} for index in range(cases)],
-        "case_count": cases,
+        "directories": [dict(item) for item in spec.get("directories") or []],
+        "cases": cases,
+        "case_count": len(cases),
         "file_count": len(files),
-        "archives": [
-            _archive_entry("root", "root.tar.zst", root_archive),
-            _archive_entry("images", "images.tar.zst", images_archive),
-        ],
-        "loader": defaults["loader"],
-        "source": source or defaults["source"],
-        "available": True,
-        "unavailable_reason": None,
+        "archives": archives,
+        "loader": str(spec.get("loader") or ""),
+        "source": str(spec.get("source") or ""),
+        "available": bool(spec.get("available", True)),
+        "unavailable_reason": spec.get("unavailable_reason"),
     }
+    if isinstance(spec.get("platform"), Mapping):
+        entry["platform"] = dict(spec["platform"])
+    return entry
 
 
 def asset_key(item: dict) -> tuple[str, str, str, str]:
@@ -343,7 +373,8 @@ def publish_assets(
                 raise ValueError(f"OBS 对象大小不一致: {key}")
             body = client.get_object(Bucket=bucket, Key=key)["Body"]
             digest = hashlib.sha256()
-            for chunk in iter(lambda body=body: body.read(8 * 1024 * 1024), b""):                digest.update(chunk)
+            for chunk in iter(lambda body=body: body.read(8 * 1024 * 1024), b""):
+                digest.update(chunk)
             if digest.hexdigest() != archive["sha256"]:
                 raise ValueError(f"OBS 对象摘要不一致: {key}")
     index = json.loads(

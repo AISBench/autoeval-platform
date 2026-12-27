@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from autoeval.catalog.datasets import canonical_manifest, write_manifest
 from autoeval.catalog.models import Asset, AssetVersion, DatasetManifest, EvaluationProfile
+from autoeval.resources.release_asset_meta import asset_scope, catalog_metadata
 
 # 发布索引 dataset_key → 平台业务目录（asset_key, 展示名称）
 DATASET_CATALOG = {
@@ -40,25 +41,42 @@ SCENARIO_FAMILIES = {
 
 
 async def full_dataset_manifest_versions(
-    session, dataset_keys: list[str] | None = None
+    session,
+    dataset_keys: list[str] | None = None,
+    release_index: dict | None = None,
 ) -> dict[str, list[str]]:
-    """查询平台已登记全量 manifest 对应的部署数据集版本，供发布前校验。
+    """查询每个数据集当前全量 manifest 对应的部署版本，供发布前校验。
 
-    仅统计非 smoke 的全量清单；有 ``deployment_dataset_versions`` 映射时以映射为准，
-    否则使用资产目录版本本身。
+    资产身份优先读取 release index 的 ``platform`` 元数据，旧条目回退到内置目录表；
+    每个数据集取最近登记的全量 manifest（忽略 smoke 层级与历史旧版本）。
     """
-    from autoeval.resources.runtime_selection import is_smoke_dataset_version
-
-    key_to_asset = {
-        dataset_key: mapping[0] for dataset_key, mapping in DATASET_CATALOG.items()
-    }
     requested = {str(item) for item in (dataset_keys or []) if str(item).strip()}
-    asset_keys = (
-        {key_to_asset[key] for key in requested if key in key_to_asset}
-        if requested
-        else set(key_to_asset.values())
-    )
-    if not asset_keys:
+    keys: set[str] = set(requested)
+    if not requested:
+        keys.update(DATASET_CATALOG)
+        for item in (release_index or {}).get("assets") or []:
+            key = str(item.get("dataset_key") or "").strip()
+            if key:
+                keys.add(key)
+    key_to_asset: dict[str, str] = {}
+    asset_to_key: dict[str, str] = {}
+    for key in sorted(keys):
+        metadata: dict = {}
+        if release_index:
+            for item in release_index.get("assets") or []:
+                if str(item.get("dataset_key") or "") == key:
+                    metadata = catalog_metadata(item) or metadata
+                    if metadata.get("catalog_asset_key") or metadata.get("asset_key"):
+                        break
+        mapping = DATASET_CATALOG.get(key)
+        asset_key = (
+            metadata.get("catalog_asset_key")
+            or metadata.get("asset_key")
+            or (mapping[0] if mapping else key)
+        )
+        key_to_asset[key] = str(asset_key)
+        asset_to_key.setdefault(str(asset_key), key)
+    if not key_to_asset:
         return {}
     rows = (
         await session.execute(
@@ -66,6 +84,7 @@ async def full_dataset_manifest_versions(
                 Asset.asset_key,
                 AssetVersion.version,
                 AssetVersion.metadata_json,
+                AssetVersion.created_at,
             )
             .join(AssetVersion, AssetVersion.asset_id == Asset.id)
             .join(
@@ -74,31 +93,35 @@ async def full_dataset_manifest_versions(
             )
             .where(
                 Asset.kind == "dataset",
-                Asset.asset_key.in_(sorted(asset_keys)),
+                Asset.asset_key.in_(sorted(set(key_to_asset.values()))),
                 DatasetManifest.scope == "full",
             )
         )
     ).all()
+    latest: dict[str, tuple] = {}
+    for asset_key, version, metadata, created_at in rows:
+        if asset_scope(
+            {
+                "asset_scope": (metadata or {}).get("asset_scope"),
+                "dataset_version": version,
+            }
+        ) == "smoke":
+            continue
+        dataset_key = asset_to_key.get(str(asset_key), str(asset_key))
+        if requested and dataset_key not in requested:
+            continue
+        rank = (created_at, str(version))
+        current = latest.get(dataset_key)
+        if current is None or rank > current[0]:
+            latest[dataset_key] = (rank, str(version), dict(metadata or {}))
     result: dict[str, list[str]] = {}
-    for asset_key, version, metadata in rows:
-        if is_smoke_dataset_version(version):
-            continue
-        dataset_key = next(
-            (key for key, mapped in key_to_asset.items() if mapped == asset_key), None
-        )
-        if dataset_key is None or (requested and dataset_key not in requested):
-            continue
+    for dataset_key, (_rank, version, metadata) in latest.items():
         mapped = [
             str(item)
-            for item in ((metadata or {}).get("deployment_dataset_versions") or [])
+            for item in (metadata.get("deployment_dataset_versions") or [])
             if item
         ]
-        bucket = result.setdefault(dataset_key, [])
-        for item in mapped or [str(version)]:
-            if item not in bucket:
-                bucket.append(item)
-    for versions in result.values():
-        versions.sort()
+        result[dataset_key] = sorted(set(mapped or [version]))
     return result
 
 DEFAULT_CONTRACTS = {
@@ -171,11 +194,21 @@ def manifest_samples(entry: dict) -> list[dict]:
     return samples
 
 
-async def _catalog_asset(session, dataset_key: str) -> Asset | None:
+async def _catalog_asset(session, dataset_key: str, entry: dict | None = None) -> Asset | None:
+    metadata = catalog_metadata(entry)
     mapping = DATASET_CATALOG.get(dataset_key)
-    if mapping is None:
-        return None
-    asset_key, name = mapping
+    asset_key = str(
+        metadata.get("catalog_asset_key")
+        or metadata.get("asset_key")
+        or (mapping[0] if mapping else dataset_key)
+        or dataset_key
+    )
+    name = str(
+        metadata.get("catalog_name")
+        or metadata.get("name")
+        or (mapping[1] if mapping else asset_key)
+        or asset_key
+    )
     asset = await session.scalar(
         select(Asset).where(Asset.asset_key == asset_key, Asset.kind == "dataset")
     )
@@ -299,10 +332,22 @@ async def _ensure_profile(
     asset: Asset,
     full: DatasetManifest,
     lite: DatasetManifest | None,
+    entry: dict | None = None,
 ) -> EvaluationProfile | None:
-    dataset_name = PROFILE_DATASET_NAMES.get(asset.asset_key)
-    family = SCENARIO_FAMILIES.get(str(deployment.scenario))
-    if dataset_name is None or family is None:
+    metadata = catalog_metadata(entry)
+    dataset_name = str(
+        metadata.get("profile_dataset_name")
+        or metadata.get("dataset_name")
+        or PROFILE_DATASET_NAMES.get(asset.asset_key)
+        or asset.name
+    )
+    family = str(
+        metadata.get("family")
+        or SCENARIO_FAMILIES.get(str(deployment.scenario))
+        or deployment.scenario
+        or ""
+    )
+    if not dataset_name or not family:
         return None
     existing = await session.scalar(
         select(EvaluationProfile)
@@ -326,11 +371,18 @@ async def _ensure_profile(
         .order_by(EvaluationProfile.created_at.desc(), EvaluationProfile.id)
         .limit(1)
     )
-    contract = dict(prior.contract) if prior else DEFAULT_CONTRACTS.get((dataset_name, family))
+    declared_contract = metadata.get("contract")
+    contract = (
+        dict(declared_contract)
+        if isinstance(declared_contract, dict)
+        else dict(prior.contract)
+        if prior
+        else DEFAULT_CONTRACTS.get((dataset_name, family))
+    )
     if contract is None:
         return None
     slug = dataset_name.lower().replace(" ", "-")
-    profile_key = f"deploy-{family}-{slug}"
+    profile_key = str(metadata.get("profile_key") or f"deploy-{family}-{slug}")
     version = f"manifest-{full.sha256[:16]}"
     existing_key = await session.scalar(
         select(EvaluationProfile).where(
@@ -379,7 +431,7 @@ async def ensure_deployed_dataset_catalog(
     samples = manifest_samples(entry)
     if not samples:
         return {}
-    asset = await _catalog_asset(session, str(entry.get("dataset_key") or ""))
+    asset = await _catalog_asset(session, str(entry.get("dataset_key") or ""), entry)
     if asset is None:
         return {}
     version = await _catalog_version(session, asset, entry)
@@ -424,7 +476,7 @@ async def ensure_deployed_dataset_catalog(
             .limit(1)
         )
     profile = await _ensure_profile(
-        session, deployment, asset=asset, full=full, lite=lite
+        session, deployment, asset=asset, full=full, lite=lite, entry=entry
     )
     return {
         "dataset_key": asset.asset_key,

@@ -184,7 +184,10 @@ def test_full_asset_preferred_over_smoke_when_both_prepared():
     }
     parsed = select_runtime(
         [HARBOR],
-        [smoke, full],
+        [
+            {**smoke, "asset_scope": "smoke"},
+            {**full, "asset_scope": "full"},
+        ],
         tool="ais_bench",
         scenario="llm_accuracy",
         dataset_keys=["gpqa"],
@@ -192,6 +195,7 @@ def test_full_asset_preferred_over_smoke_when_both_prepared():
     assert parsed["ready"] is True
     assert parsed["datasets"][0]["dataset_version"] == full["dataset_version"]
     assert parsed["datasets"][0]["node_path"] == full["node_path"]
+    assert parsed["datasets"][0]["asset_scope"] == "full"
     assert parsed["datasets"][0]["is_smoke"] is False
 
 
@@ -241,6 +245,28 @@ def test_full_asset_publication_blocker_lists_missing_versions():
         full_versions_by_key={"gpqa": ["41d1213cd7a49986-7dc0ce231c63"]},
     )
     assert published == []
+
+    other_full = full_asset_publication_blockers(
+        {
+            "assets": [
+                {
+                    "tool": "ais_bench",
+                    "scenario": "llm_accuracy",
+                    "dataset_key": "gpqa",
+                    "dataset_version": "v1",
+                    "asset_scope": "full",
+                }
+            ]
+        },
+        tool="ais_bench",
+        scenario="llm_accuracy",
+        dataset_keys=["gpqa"],
+        full_versions_by_key={"gpqa": ["v2"]},
+    )
+    assert len(other_full) == 1
+    assert other_full[0].details["missing"] == [
+        {"dataset_key": "gpqa", "dataset_version": "v2"}
+    ]
 
 
 def test_exact_frozen_versions_ignore_default_switch_and_newer_asset():
