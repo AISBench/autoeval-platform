@@ -52,6 +52,23 @@ async def finish_round(sessions, settings, run_id, round_id, frozen, children, c
                     previous_outcome = await rebuild_through(
                         session, settings, snapshot, previous, records
                     )
+                # Samples already successful in the prior report are untouched by a
+                # partial case_retry; keep them reusable so their previously blocked
+                # state is cleared before the current shard overlay is applied.
+                for (key, sample_id), refs in selected.items():
+                    if refs and all(record.state == "succeeded" for record in refs):
+                        name, separator, suffix = key.rpartition("#")
+                        if separator:
+                            dataset_key, repeat_index = name, int(suffix)
+                        else:
+                            dataset_key, repeat_index = key, 1
+                        reusable.append(
+                            {
+                                "dataset_key": dataset_key,
+                                "repeat_index": repeat_index,
+                                "sample_id": sample_id,
+                            }
+                        )
         else:
             for row in current.selection["samples"]:
                 if row["category"] == "reusable":

@@ -1787,6 +1787,28 @@ def capture_tool_log(proc, log, credential, publish):
             time.sleep(2)
 
 
+def _plain_http_allowed(endpoint, hostname, spec):
+    try:
+        private_address = ipaddress.ip_address(hostname).is_private
+    except ValueError:
+        private_address = False
+    approved_endpoint = str(spec.get("http_endpoint") or "").rstrip("/").removesuffix("/v1")
+    return bool(hostname) and (
+        private_address or endpoint.rstrip("/").removesuffix("/v1") == approved_endpoint
+    )
+
+
+def _collect_native_files(collect, output, contract):
+    if not contract:
+        return []
+    try:
+        return collect(output, contract)
+    except ValueError as exc:
+        if str(exc) != "Native prediction evidence exceeds budget":
+            raise
+        return []
+
+
 def execute(folder, spec):
     validate_spec(spec)
     private = folder
@@ -2025,15 +2047,8 @@ def execute(folder, spec):
 
         endpoint = config["params"].get("url") or config["params"].get("api_base") or ""
         hostname = urlsplit(endpoint).hostname if endpoint else None
-        if endpoint.startswith("http://"):
-            import ipaddress
-
-            try:
-                private_address = ipaddress.ip_address(hostname).is_private
-            except ValueError:
-                private_address = False
-            if not hostname or not (private_address or endpoint.rstrip("/") == spec.get("http_endpoint")):
-                raise ValueError("Plain HTTP requires the approved local model endpoint or a private proxy")
+        if endpoint.startswith("http://") and not _plain_http_allowed(endpoint, hostname, spec):
+            raise ValueError("Plain HTTP requires the approved local model endpoint or a private proxy")
         if hostname:
             # 评测容器会继承节点 Docker 客户端的代理配置；模型端点已在目标登记中核准，
             # 这里为其设置直连，避免节点侧代理故障或未覆盖该域名导致整批请求失败。
@@ -2135,7 +2150,7 @@ def execute(folder, spec):
         restore_accuracy_indices(result, contract)
         if config.get("subcommand") in {"harbor_agent", "pier_agent"}:
             attach_harbor_evidence(output, result, max(0, 12 * 1024 * 1024 - size), key)
-        native_files = collect(output, contract) if contract else []
+        native_files = _collect_native_files(collect, output, contract)
         if completed.returncode:
             result_diagnostic = diagnostic
         elif contract and contract["case_ids"] and not result.get("cases") and not native_files:
