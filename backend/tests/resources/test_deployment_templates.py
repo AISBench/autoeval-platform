@@ -210,6 +210,33 @@ def test_template_mounts_deployed_host_assets():
     assert host["target"] == "/opt/autoeval/agent-deps"
 
 
+def test_template_prefers_full_asset_over_smoke_when_both_present():
+    assets = [
+        {
+            "dataset_key": "gpqa",
+            "dataset_version": "smoke-v1",
+            "manifest_sha256": "1" * 64,
+            "node_path": "/data/gpqa-smoke",
+            "bindings": {"root": "/data/gpqa-smoke"},
+        },
+        {
+            "dataset_key": "gpqa",
+            "dataset_version": "41d1213cd7a49986-7dc0ce231c63",
+            "manifest_sha256": "2" * 64,
+            "node_path": "/data/gpqa-full",
+            "bindings": {"root": "/data/gpqa-full"},
+        },
+    ]
+    template = template_from_selection(
+        {"runtime": SELECTION["runtime"], "datasets": assets},
+        family="aisbench",
+        revision="c" * 40,
+        dataset="GPQA",
+    )
+    assert template["deployed_runtime"]["dataset_version"] == "41d1213cd7a49986-7dc0ce231c63"
+    assert template["readonly_mounts"][0]["source"] == "/data/gpqa-full"
+
+
 def test_template_selects_dataset_version_and_host_assets_deterministically():
     assets = [
         {

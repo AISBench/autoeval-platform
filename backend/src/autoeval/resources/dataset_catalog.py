@@ -38,6 +38,69 @@ SCENARIO_FAMILIES = {
     "llm_accuracy": "aisbench",
 }
 
+
+async def full_dataset_manifest_versions(
+    session, dataset_keys: list[str] | None = None
+) -> dict[str, list[str]]:
+    """查询平台已登记全量 manifest 对应的部署数据集版本，供发布前校验。
+
+    仅统计非 smoke 的全量清单；有 ``deployment_dataset_versions`` 映射时以映射为准，
+    否则使用资产目录版本本身。
+    """
+    from autoeval.resources.runtime_selection import is_smoke_dataset_version
+
+    key_to_asset = {
+        dataset_key: mapping[0] for dataset_key, mapping in DATASET_CATALOG.items()
+    }
+    requested = {str(item) for item in (dataset_keys or []) if str(item).strip()}
+    asset_keys = (
+        {key_to_asset[key] for key in requested if key in key_to_asset}
+        if requested
+        else set(key_to_asset.values())
+    )
+    if not asset_keys:
+        return {}
+    rows = (
+        await session.execute(
+            select(
+                Asset.asset_key,
+                AssetVersion.version,
+                AssetVersion.metadata_json,
+            )
+            .join(AssetVersion, AssetVersion.asset_id == Asset.id)
+            .join(
+                DatasetManifest,
+                DatasetManifest.dataset_version_id == AssetVersion.id,
+            )
+            .where(
+                Asset.kind == "dataset",
+                Asset.asset_key.in_(sorted(asset_keys)),
+                DatasetManifest.scope == "full",
+            )
+        )
+    ).all()
+    result: dict[str, list[str]] = {}
+    for asset_key, version, metadata in rows:
+        if is_smoke_dataset_version(version):
+            continue
+        dataset_key = next(
+            (key for key, mapped in key_to_asset.items() if mapped == asset_key), None
+        )
+        if dataset_key is None or (requested and dataset_key not in requested):
+            continue
+        mapped = [
+            str(item)
+            for item in ((metadata or {}).get("deployment_dataset_versions") or [])
+            if item
+        ]
+        bucket = result.setdefault(dataset_key, [])
+        for item in mapped or [str(version)]:
+            if item not in bucket:
+                bucket.append(item)
+    for versions in result.values():
+        versions.sort()
+    return result
+
 DEFAULT_CONTRACTS = {
     ("DeepSWE", "pier"): {
         "family": "pier",

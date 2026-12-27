@@ -998,8 +998,15 @@ def _verify_dataset_content(
         log("verifying", f"资产目录不符: {target}")
 
     missing_cases: list[dict] = []
-    if spec.cases:
-        references = [str(case["reference"]) for case in spec.cases]
+    # 精度数据集（GPQA/MMMU-Pro）的 cases 只声明样本范围，不含 case 镜像引用；
+    # 只有登记了镜像引用的条目才需要核对 Docker 镜像身份。
+    image_cases = [
+        case
+        for case in spec.cases
+        if isinstance(case, dict) and str(case.get("reference") or "").strip()
+    ]
+    if image_cases:
+        references = [str(case["reference"]) for case in image_cases]
         if hasattr(node, "image_identities"):
             identities = node.image_identities(references)
         elif hasattr(node, "image_identity"):
@@ -1017,24 +1024,25 @@ def _verify_dataset_content(
             for reference in references:
                 digest = node.image_digest(reference)
                 identities[reference] = {"Id": digest} if digest else None
-        for case in spec.cases:
+        for case in image_cases:
             reference = str(case["reference"])
+            expected_image_id = str(case.get("image_id") or "")
             identity = identities.get(reference)
-            if _image_identity_matches(identity, str(case["image_id"])):
+            if expected_image_id and _image_identity_matches(identity, expected_image_id):
                 continue
             actual = _image_identity_actual(identity)
             missing_cases.append(
                 {
-                    "case_id": case["case_id"],
+                    "case_id": case.get("case_id"),
                     "reference": case["reference"],
-                    "expected": case["image_id"],
+                    "expected": expected_image_id,
                     "actual": actual,
                 }
             )
     if missing_cases:
         log(
             "verifying",
-            f"{len(missing_cases)}/{len(spec.cases)} 个 case 镜像未就绪，首个："
+            f"{len(missing_cases)}/{len(image_cases)} 个 case 镜像未就绪，首个："
             f"{missing_cases[0]['case_id']}",
         )
     return problems, missing_cases

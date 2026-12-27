@@ -163,6 +163,86 @@ def test_multiple_asset_versions_select_deterministically():
     assert one["datasets"][0]["dataset_version"] == "v2"
 
 
+def test_full_asset_preferred_over_smoke_when_both_prepared():
+    base = {
+        "dataset_key": "gpqa",
+        "state": "ready",
+        "node_path": "/data/gpqa",
+        "bindings": {"root": "/data/gpqa"},
+    }
+    smoke = {
+        **base,
+        "dataset_version": "smoke-v1",
+        "manifest_sha256": "a" * 64,
+        "node_path": "/data/gpqa-smoke",
+    }
+    full = {
+        **base,
+        "dataset_version": "41d1213cd7a49986-7dc0ce231c63",
+        "manifest_sha256": "b" * 64,
+        "node_path": "/data/gpqa-full",
+    }
+    parsed = select_runtime(
+        [HARBOR],
+        [smoke, full],
+        tool="ais_bench",
+        scenario="llm_accuracy",
+        dataset_keys=["gpqa"],
+    )
+    assert parsed["ready"] is True
+    assert parsed["datasets"][0]["dataset_version"] == full["dataset_version"]
+    assert parsed["datasets"][0]["node_path"] == full["node_path"]
+    assert parsed["datasets"][0]["is_smoke"] is False
+
+
+def test_full_asset_publication_blocker_lists_missing_versions():
+    from autoeval.resources.runtime_selection import full_asset_publication_blockers
+
+    blockers = full_asset_publication_blockers(
+        {
+            "assets": [
+                {
+                    "tool": "ais_bench",
+                    "scenario": "llm_accuracy",
+                    "dataset_key": "gpqa",
+                    "dataset_version": "smoke-v1",
+                }
+            ]
+        },
+        tool="ais_bench",
+        scenario="llm_accuracy",
+        dataset_keys=["gpqa"],
+        full_versions_by_key={"gpqa": ["41d1213cd7a49986-7dc0ce231c63"]},
+    )
+    assert len(blockers) == 1
+    assert blockers[0].code == "full_dataset_asset_not_published"
+    assert blockers[0].details["missing"] == [
+        {
+            "dataset_key": "gpqa",
+            "dataset_version": "41d1213cd7a49986-7dc0ce231c63",
+        }
+    ]
+    assert blockers[0].details["published_versions"] == ["smoke-v1"]
+
+    published = full_asset_publication_blockers(
+        {
+            "assets": [
+                {
+                    "tool": "ais_bench",
+                    "scenario": "llm_accuracy",
+                    "dataset_key": "gpqa",
+                    "dataset_version": "41d1213cd7a49986-7dc0ce231c63",
+                }
+            ]
+        },
+        tool="ais_bench",
+        scenario="llm_accuracy",
+        dataset_keys=["gpqa"],
+        full_versions_by_key={"gpqa": ["41d1213cd7a49986-7dc0ce231c63"]},
+    )
+    assert published == []
+
+
 def test_exact_frozen_versions_ignore_default_switch_and_newer_asset():
     from autoeval.resources.runtime_selection import dataset_version_matches
 
