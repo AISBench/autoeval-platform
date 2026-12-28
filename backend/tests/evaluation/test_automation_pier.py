@@ -131,7 +131,9 @@ def _official_params(tmp_path):
         {"api_base": "http://example.org"},
         {"api_base": "https://user@example.org"},
         {"environment_env": {"PYTHONPATH": "/other"}},
-        {"agent_env": {"AE_AUTOMATION_MAX_OUTPUT_TOKENS": "8193"}},
+        {"agent_env": {"AE_AUTOMATION_MAX_OUTPUT_TOKENS": "65537"}},
+        {"agent_env": {"AE_AUTOMATION_MAX_OUTPUT_TOKENS": "0"}},
+        {"agent_env": {"AE_AUTOMATION_MAX_REQUESTS": "33"}},
         {"agent_env": {"AE_AUTOMATION_MAX_REQUESTS": "0"}},
         {"agent_env": {"OPENAI_API_BASE": "https://other.example.org"}},
     ],
@@ -199,7 +201,10 @@ def test_official_runtime_freezes_selection_and_reuses_image(tmp_path, monkeypat
         rt.automation_pier_tasks(_official_params(tmp_path), ["sample"])
 
 
-async def test_official_web_worker_private_input(bridge, tmp_path, monkeypatch):
+@pytest.mark.parametrize("output_limit", [None, "8192", "32768", "65536"])
+async def test_official_web_worker_private_input(bridge, tmp_path, monkeypatch, output_limit):
+    from autoeval_runtime.planning_runtime import automation_pier_settings
+
     agent = bridge["AutomationBenchOfficialAgent"]()
     agent.logs_dir = tmp_path
     agent.trial_id = str(uuid4())
@@ -211,7 +216,16 @@ async def test_official_web_worker_private_input(bridge, tmp_path, monkeypatch):
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("AE_PIER_CREDENTIAL_FILE", str(secret))
     monkeypatch.setenv("AE_ACCEPTANCE_API_BASE", "https://api.example.org/v1")
-    monkeypatch.setenv("AE_ACCEPTANCE_MAX_REQUESTS", "28")
+    params = _official_params(tmp_path)
+    params["model_names"] = ["deepseek-flash"]
+    if output_limit is None:
+        params["agent_env"].pop("AE_AUTOMATION_MAX_OUTPUT_TOKENS")
+    else:
+        params["agent_env"]["AE_AUTOMATION_MAX_OUTPUT_TOKENS"] = output_limit
+    for key in ("AE_ACCEPTANCE_MAX_REQUESTS", "AE_ACCEPTANCE_MAX_OUTPUT_TOKENS"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in automation_pier_settings(params).items():
+        monkeypatch.setenv(key, value)
     temp = bridge["tempfile"]
     create = temp.NamedTemporaryFile
     monkeypatch.setattr(temp, "NamedTemporaryFile", lambda **kw: create(dir=tmp_path))
@@ -231,4 +245,10 @@ async def test_official_web_worker_private_input(bridge, tmp_path, monkeypatch):
     assert "offline-placeholder" not in str(env.exec.await_args_list)
     assert start.kwargs["env"]["AE_ACCEPTANCE_MAX_REQUESTS"] == "28"
     assert "https://api.example.org/v1" in start.args[0]
+    expected = int(output_limit or "8192")
+    assert start.kwargs["env"]["AE_ACCEPTANCE_MAX_OUTPUT_TOKENS"] == str(expected)
+    sampling = json.loads(shlex.split(start.args[0])[-1])["sampling_args"]
+    assert sampling["max_tokens"] == sampling["extra_body"]["max_tokens"] == expected
+    assert sampling["extra_body"]["reasoning_effort"] == "high"
+    assert sampling["extra_body"]["thinking"] == {"type": "enabled"}
     assert not env.upload_file.await_args.args[0].exists()

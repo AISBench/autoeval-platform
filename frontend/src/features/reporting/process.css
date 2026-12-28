@@ -84,7 +84,7 @@
 .process-round-scroll { overflow: auto; max-height: 52vh; border: 1px solid var(--border); border-radius: 8px; }
 .process-round-scroll table { width: 100%; font-size: 13px; white-space: nowrap; }
 .process-round-scroll :is(th,td) { padding: 10px 8px; text-align: right; }
-.process-round-scroll :is(th,td):last-child { text-align: left; }
+.process-round-scroll :is(th,td):last-child { min-width: 9em; text-align: left; white-space: normal; }
 .process-round-scroll th { position: sticky; top: 0; background: var(--accent-soft); }
 
 .verified-subtotal, .split-caption { color: var(--primary); font-weight: 600; }

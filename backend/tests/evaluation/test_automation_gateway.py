@@ -55,13 +55,13 @@ def test_isolated_harbor_maps_only_frozen_and_phase_allowed_gateway(monkeypatch)
         assert approved_harbor_origin({**params, "extra_allowed_hosts": hosts}) is None
 
 
-def configured(monkeypatch, base=BASE):
+def configured(monkeypatch, base=BASE, *, tokens=128, effort="max"):
     for name, value in {
         "API_BASE": base,
         "MAX_REQUESTS": "2",
         "MODEL": MODEL,
-        "MAX_OUTPUT_TOKENS": "128",
-        "EFFORT": "max",
+        "MAX_OUTPUT_TOKENS": str(tokens),
+        "EFFORT": effort,
     }.items():
         monkeypatch.setenv("AE_ACCEPTANCE_" + name, value)
     return {
@@ -71,8 +71,8 @@ def configured(monkeypatch, base=BASE):
         "agent_kwargs": {
             "sampling_args": {
                 "thinking": {"type": "enabled"},
-                "reasoning_effort": "max",
-                "max_tokens": 128,
+                "reasoning_effort": effort,
+                "max_tokens": tokens,
             }
         },
     }
@@ -87,10 +87,13 @@ def test_guarded_endpoint_rejects_invalid_pins(monkeypatch, base):
 
 
 @pytest.mark.asyncio
-async def test_gateway_rejects_misrouting_retries_and_budget_overrun(monkeypatch, tmp_path):
+@pytest.mark.parametrize("tokens,effort", [(128, "max"), (65536, "high")])
+async def test_gateway_rejects_misrouting_retries_and_budget_overrun(
+    monkeypatch, tmp_path, tokens, effort
+):
     monkeypatch.delenv("AE_ACCEPTANCE_MAX_REQUESTS", raising=False)
     guard = runpy.run_path(str(GUARD))["guarded_send"]
-    params = configured(monkeypatch)
+    params = configured(monkeypatch, tokens=tokens, effort=effort)
     prepare_automation_sampling(params)
     options = params["agent_kwargs"]
     assert options["base_url"] == BASE
@@ -106,7 +109,13 @@ async def test_gateway_rejects_misrouting_retries_and_budget_overrun(monkeypatch
 
     log = tmp_path / "budget.jsonl"
     send = guard(
-        original, limit=2, max_tokens=128, model=MODEL, effort="max", audit_path=log, api_base=BASE
+        original,
+        limit=2,
+        max_tokens=tokens,
+        model=MODEL,
+        effort=effort,
+        audit_path=log,
+        api_base=BASE,
     )
 
     async def post(base=BASE, n=1, **overrides):
@@ -117,7 +126,7 @@ async def test_gateway_rejects_misrouting_retries_and_budget_overrun(monkeypatch
     assert await post("https://api.deepseek.com/v1") == 400
     assert await post(BASE + "/other") == 400
     assert await post(model="flash") == 400
-    assert await post(max_tokens=129) == 400
+    assert await post(max_tokens=tokens + 1) == 400
     assert await post() == 200
     assert await post() == 400
     assert await post(n=2) == 200

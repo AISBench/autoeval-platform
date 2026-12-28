@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from botocore.exceptions import BotoCoreError, ClientError
 
 from autoeval.catalog import datasets as catalog_datasets
+from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR, PIER_ADAPTOR
 from autoeval.catalog.datasets import read_manifest
 from autoeval.evaluation.repetitions import repetition_fields, section_key
 
@@ -177,6 +178,26 @@ async def verified_report_body(
     )
 
 
+def _summary_matches(task, raw, rebuilt, archived):
+    if rebuilt == archived:
+        return True
+    # Early DeepSWE/Pier reports stored the unified parser's revision even
+    # though their task pinned Pier. Replay only that historical metadata
+    # difference. Never substitute a score, a tool identity or a new revision.
+    compilation = task.get("compilation", {})
+    config = compilation.get("config", {})
+    return (
+        task.get("dataset") == "DeepSWE"
+        and compilation.get("adaptor_revision") == PIER_ADAPTOR
+        and rebuilt.get("adaptor_revision") == PIER_ADAPTOR
+        and config.get("tool") == raw.get("tool") == "pier"
+        and config.get("subcommand") == raw.get("subcommand") == "pier_agent"
+        and rebuilt.get("score_source") == raw.get("score_source") == "pier_job_result"
+        and rebuilt.get("metric_conversion") == "verified_case_accuracy"
+        and archived == {**rebuilt, "adaptor_revision": CURRENT_ADAPTOR}
+    )
+
+
 def verify_report_body_sync(
     settings, report, run, snapshot, *, verify_performance_bytes=False, client=None,
     verify_case_evidence=True, use_cache=True, include_scores=False
@@ -277,22 +298,20 @@ def verify_report_body_sync(
                     raw = read(SimpleNamespace(**archive))
                     scores = {} if include_scores else None
                     follow_up = archive.get("kind") == "follow_up"
-                    if (
-                        scored_summary(
-                            canonical_manifest(raw),
-                            task,
-                            require_attempt_group=follow_up,
-                            case_scores=scores,
-                            legacy_latest_attempt="incomplete_attempt_groups" not in d["summary"],
-                            allow_partial_native=d["summary"].get("metric_conversion")
-                            == "verified_native_summary",
-                            allow_failed_as_zero=d["summary"].get("metric_conversion")
-                            == "failed_as_zero_case_accuracy",
-                            # Replay the scoring semantics used when the immutable report was built.
-                            legacy_deepswe_scores="verifier_apply_failed_attempts" not in d["summary"],
-                        )
-                        != d["summary"]
-                    ):
+                    rebuilt = scored_summary(
+                        canonical_manifest(raw),
+                        task,
+                        require_attempt_group=follow_up,
+                        case_scores=scores,
+                        legacy_latest_attempt="incomplete_attempt_groups" not in d["summary"],
+                        allow_partial_native=d["summary"].get("metric_conversion")
+                        == "verified_native_summary",
+                        allow_failed_as_zero=d["summary"].get("metric_conversion")
+                        == "failed_as_zero_case_accuracy",
+                        # Replay the scoring semantics used when the immutable report was built.
+                        legacy_deepswe_scores="verifier_apply_failed_attempts" not in d["summary"],
+                    )
+                    if not _summary_matches(task, raw, rebuilt, d["summary"]):
                         return "invalid", None
                     if follow_up and not verify_follow_up_cases(
                         read, d, task, raw, deep=verify_case_evidence

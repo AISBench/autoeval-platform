@@ -81,6 +81,39 @@ def test_gateway_deployment_requires_frozen_route_and_consistent_requests(sample
         parse(events)
 
 
+def test_reasoning_only_length_stop_preserves_partial_tool_usage(sample):
+    request, reply, frozen = sample.events
+    rows = []
+    for index in range(7):
+        response = deepcopy(reply)
+        native = response["response"]
+        native["id"] = f"r{index}"
+        message = native["message"]
+        message["content"] = None
+        if index < 6:
+            message.update(tool_calls=[{"id": f"tool{index}"}], finish_reason="tool_calls")
+        else:
+            message.update(
+                reasoning_content="word " * 8192, finish_reason="length", is_truncated=True
+            )
+            native["usage"].update(completion_tokens=8192, reasoning_tokens=8192, total_tokens=8202)
+        rows.extend((deepcopy(request), response))
+    rows.append(frozen)
+    for seq, row in enumerate(rows, 1):
+        row["sequence"] = seq
+    completion = {"trial_id": "id", "model": "model", "last_event_sequence": len(rows)}
+    raw = b"\n".join(canonical_manifest(row) for row in rows)
+    process, _ = parse_events(raw, completion, BINDING)
+    turns = process["iterations"]
+    assert len(turns) == 7
+    assert all(row["content_tokens"] == 0 and row["other_estimated"] == 4 for row in turns[:6])
+    last = turns[-1]
+    assert last["output_tokens"] == last["reasoning_tokens"] == 8192
+    assert last["finish_reason"] == process["generations"][-1]["finish_reason"] == "length"
+    assert not last.keys() & {"content_tokens", "think_verified", "other_estimated"}
+    assert not process.keys() & {"content_tokens", "reasoning_is_thinking", "other_tokens"}
+
+
 @pytest.fixture
 def sample():
     model = "model"

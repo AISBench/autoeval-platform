@@ -360,7 +360,12 @@ def automation_pier_settings(params):
     models = params.get("model_names")
     base = (params.get("api_base") or "").rstrip("/")
     target = urlsplit(base)
-    limits = {"AE_AUTOMATION_MAX_REQUESTS": 32, "AE_AUTOMATION_MAX_OUTPUT_TOKENS": 8192}
+    # Only a frozen, explicit setting may raise the cost ceiling of a trial.
+    # Preserve the old per-response default for configs without a budget.
+    limits = {
+        "AE_AUTOMATION_MAX_REQUESTS": (32, 32),
+        "AE_AUTOMATION_MAX_OUTPUT_TOKENS": (8192, 65536),
+    }
     if (
         not isinstance(options, dict)
         or options.keys() - limits.keys()
@@ -383,8 +388,8 @@ def automation_pier_settings(params):
         "AE_ACCEPTANCE_MODEL": models[0].removeprefix("openai/"),
         "AE_ACCEPTANCE_EFFORT": "high",
     }
-    for key, maximum in limits.items():
-        raw = str(options.get(key, maximum))
+    for key, (default, maximum) in limits.items():
+        raw = str(options.get(key, default))
         if not raw.isascii() or not raw.isdecimal() or not 0 < int(raw) <= maximum:
             raise AutomationSamplingMismatch("automationbench_sampling_mismatch")
         settings[key.replace("AUTOMATION", "ACCEPTANCE")] = raw

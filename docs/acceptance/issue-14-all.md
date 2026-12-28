@@ -2,7 +2,7 @@
 
 ## 28 项指标核对
 
-**v1.5.5 · 2026-12-28 复核**　[RFC #14](https://github.com/AISBench/autoeval-platform/issues/14) 的 28 项指标中，27 项至少有一个远端观测。第 6 项的远端原生选优未通过。主表每个场景取 1 例，另用两个 3 例任务核对实时进度，结果用于验证采集链路，不代表整套数据集精度。
+**v1.5.6 · 2026-12-28 复核**　[RFC #14](https://github.com/AISBench/autoeval-platform/issues/14) 的 28 项指标中，27 项至少有一个远端观测。第 6 项的远端原生选优未通过。主表每个场景取 1 例，另用两个 3 例任务核对实时进度，结果用于验证采集链路，不代表整套数据集精度。
 
 主表来自此前的远端测评。本地验收库、登记的 SSH 节点、火山网关 `volcengine/deepseek-v4.1-flash`，串行运行。GPQA、MMMU-Pro 和 AutomationBench 取 Lite 首例，DeepSWE 两个工具均取 `abs-module-cache-flags`。保留原任务、报告和正式成绩。各项用量单位为 Token，时延单位为秒。
 
@@ -39,24 +39,36 @@
 
 ## AutomationBench × Pier 实机验收
 
-**v1.5.5 · 网页端到端通过，Lite 首例得 0 分。** 在本地验收库隔离副本和登记节点上，用 Chrome 打开标准输入详情，选择 DeepSeek 官方 `deepseek-flash` 及 Pier 节点，保存快照并从控制台提交一次。未使用回放接口、手工发布报告或重试。样本为 `automationbench-support-1587-0252fa3e9d`。这是对执行链路的验证，单例分数不能代表全量成绩。
+**v1.5.6 · 网页端到端通过。** 同一 Lite 首例 `automationbench-support-1587-0252fa3e9d`，DeepSeek 官方 `deepseek-flash`，开启高强度思考。两次均为独立任务、单次尝试，报告各自保留。以下为单例结果。
 
-| 核验项 | 结果 |
-|---|---|
-| 编译与预检 | 通过标准输入导入接口预置验收配置和 Pier 清单绑定，使用本地输入摘要标识该版本。网页编译快照 `b32e6326`，环境检查通过。控制镜像 `30d845a9ded0`，离线任务镜像 `8a90a0d755e2`，Pier 0.3.1，适配器 `e5fc4f8f8f08bc06c933b2d0b95c34db02f26e32`。 |
-| 派发 | 标准任务接口返回 202。任务 `b5135d01-6f9e-4296-b004-1ca5d2d7f5bf` 的 Outbox 投递 1 次。Temporal 在 `autoeval.dataset-containers.v1` 完成 `PlannedEvaluationWorkflow` 和 `execute_planned_evaluation`，一个作业、一次尝试。容器回收状态为 `cleaned`。 |
-| 请求与时延 | 环境预检检查模型端点，未发起生成。为预检预留 4 次，生成上限 28 次。S3 审计记录 7 次生成，全部 HTTP 200，单次最大输出 8,192。推理用时合计 51.823436 秒，判分 6.394511 秒，任务总耗时 11 分 24 秒，含离线镜像准备和回收。 |
-| 计分 | Trial `3b8b050d-3c28-4100-84ac-4b03d408eb42` 的 `result.json` 和 `verifier/reward.json` 均返回 `accuracy=0.0`。报告保留原生零分，来源为 `pier_native_verifier_accuracy`。执行成功 1，执行失败 0，缺测 0。 |
-| 截断与用量 | 前 6 轮以 `tool_calls` 结束。第 7 轮以 `length` 结束，输出 8,192，原生推理 8,192。截断样本 1/1，截断生成 1/7。输入 144,380，输出 10,955，总量 155,335，原生推理 9,009。冻结分词器 `v4.1-flash-1017`，6/7 轮可核验，思考 817、正文估算 0、其他估算 1,946。末轮缺少完整分项证据，仅展示部分和覆盖率，整例拆分留空。 |
-| 入库与回读 | 隔离副本新增正式报告 `feb0b529-bf65-44cb-ae1f-23f0c1e2fbe6` 第 1 版，清单完整，证据已核验，待审核。选中和累计一致，零分、截断、总量 ≥ 140k 各命中 1 例，执行失败 0 例。原验收库仍有 63 份报告，原记录摘要不变。 |
+| 核验项 | 原报告 `feb0b529` | 新报告 `26f65e11` |
+|---|---:|---:|
+| 单次输出上限 / 最大实际输出 | 8,192 / 8,192 | 65,536 / 7,983 |
+| 生成次数 / 截断次数 | 7 / 1 | 20 / 0 |
+| 第 7 轮结束原因 | `length` | `tool_calls` |
+| 官方计分断言通过数 / 正式得分 | 0/21 · 0 分 | 21/21 · 1 分 |
+| 输入 / 输出 / 总 Token | 144,380 / 10,955 / 155,335 | 938,415 / 30,786 / 969,201 |
+| 原生推理 / 拆分覆盖 | 9,009 · 6/7 轮 | 21,307 · 20/20 轮 |
+| 思考 / 正文估算 / 其他估算 | 817 / 0 / 1,946（仅 6 轮） | 21,307 / 462 / 9,017 |
+| 推理 / 判分用时（秒） | 51.823436 / 6.394511 | 118.551856 / 6.085578 |
 
-持久化 S3 回读报告 SHA-256 为 `a62a7fb5f9b497f7ad92d896d81c4c2801f819c51dc969f72367fac5a1c181e1`。事件流 SHA-256 为 `6e3dcb71f14a7f89af3d2df6c9c111b778736582ac1da0159162d0af44008b04`，与远端完成记录和逐例接口一致。
+原任务前六轮只检索和读取工具说明。第七轮 8,192 个输出 Token 全部用于推理，返回 `length`，没有正文或工具调用，Agent 按 `no_tools_called` 结束。原生评估状态为 `valid`，13 条表格、4 条邮件、4 条频道消息断言未满足。另有 8 条排除项不计分。该轮缺少可核验的正文边界，保留原生推理，整例分项不进入分布。旧报告不补零、不改分。
 
-**Chrome 实测截图**　[编译](issue-14/v155-pier-config.png) · [控制台选中快照](issue-14/v155-pier-submit.png) · [推理](issue-14/v155-pier-running.png) · [判分](issue-14/v155-pier-judging.png) · [任务终态](issue-14/v155-pier-end.png) · [报告与分布](issue-14/v155-pier-metrics.png) · [逐轮诊断](issue-14/v155-pier-rounds.png)
+新任务前 19 轮调用工具，末轮正常 `stop`。20 轮分别核对思考、正文和其他之和等于输出。原生推理与已核验思考只计算一次。服务未提供独立的原生正文计数，冻结分词器 `v4.1-flash-1017` 估算正文，均值 23.1 Token/轮。此次没有实际生成超过 8,192 Token 的回复，无法把得分变化单独归因于上限调整。
 
-[标准任务配置说明](../catalog/standard-inputs.md#在标准任务中选择-pier)给出了任务包格式、节点要求和用量限制。只验收上述单例及固定镜像。额外的镜像标签一致性校验在同一节点断网复核，旧派发记录兼容和环境缺项保护使用离线测试。未追加真实调用，未验证全量、并发或其他模型服务。
+### 核验依据
 
-在 `backend/` 运行 `uv run pytest -q tests/configuration/test_pier_standard_input.py tests/evaluation/test_automation_pier.py tests/reporting/test_automation_backfill.py tests/reporting/test_task_reports.py` 可复验编译、任务身份、预算、证据和计分。
+- 从[标准输入](../catalog/standard-inputs.md#在标准任务中选择-pier)导入隔离配置，在 Chrome 编译快照 `de59c9b2`，预检通过，使用控制台提交一次。任务 `c34939af-3606-49ba-a942-a63f1f651585`，Pier 0.3.1，控制镜像 `30d845a9ded0`。Temporal 队列 `autoeval.dataset-containers.v1` 只执行一次 `execute_planned_evaluation`，推理和判分均完成 1/1，容器已回收。全程 771.78 秒。
+- 预检预留 4 次，未发起生成。生成上限 28 次，零重试。持久化 S3 请求审计确认全部 20 次均为 `65536`、`high` 和 HTTP 200。试次 `752c5b86-d8c4-4bb7-91f5-5b713871cfa7` 的判分文件、Pier 原生奖励和正式成绩一致。
+- 隔离库新增正式报告 `26f65e11-4cb3-4504-b2d8-9f4a81f18eb4`，清单完整、证据已核验。选中和累计一致，≥ 800,000 Token 区间命中 1 例，截断、零分和执行失败均命中 0 例。报告 SHA-256 为 `e9b8641c98846c5752348c68a92fa4aed0c9cae09ce8a48c4a0eaba76ab725ef`。远端事件、S3 原始摘要与逐例接口一致，为 `7a23458df57ef7c1925d287d3fbda707fc505d893c0436f8db5a2077253517d1`。
+- 原库 63 份记录摘要不变。额外复验旧 DeepSWE × Pier 报告 `5c7c1eda`，早期统一解析器写入的版本与冻结 Pier 版本不同。仅兼容这组已知版本、工具和原生计分来源，其他字段仍须逐项相等。未改写原报告或切换原库补充索引。
+- 离线回归覆盖未配置时保留 8,192、显式提高上限、拒绝越界、请求保护、末轮纯推理截断、旧报告完整性及双主题显示。后端专项 135 项、默认测试 638 项通过，默认跳过 75 项。Chrome 模拟接口 9 项通过，另对历史和新报告做只读复验。未执行全量、并发或其他模型任务。
+
+**Chrome 实测截图**　[编译](issue-14/v156-pier-config.png) · [预检及提交入口](issue-14/v156-pier-submit.png) · [推理中](issue-14/v156-pier-running.png) · [推理和判分终态](issue-14/v156-pier-stages.png) · [任务概览](issue-14/v156-pier-end.png) · [正式报告](issue-14/v156-pier-metrics.png) · [区间筛选](issue-14/v156-pier-filter.png) · [旧报告第 7 轮](issue-14/v156-pier-before.png) · [新报告 20 轮](issue-14/v156-pier-rounds.png)
+
+预检截图保留提交时页面版本 v1.5.5，诊断与报告截图为 v1.5.6。判分执行约 6 秒，本次截取的是判分完成状态。
+
+在 `backend/` 运行 `uv run pytest -q tests/evaluation/test_automation_pier.py tests/evaluation/test_automation_gateway.py tests/reporting/test_automation_backfill.py tests/reporting/test_report_integrity.py tests/reporting/test_task_reports.py` 可离线复验。
 
 ## v1.5.4 兼容性验收
 

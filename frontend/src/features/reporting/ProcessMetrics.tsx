@@ -6,7 +6,7 @@ import type { Report } from "./ReportView";
 import type { DatasetChartResult } from "./ReportCharts";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { CaseHistory } from "./CaseHistory";
-import { caseCoverage, reasons, roundSplit, scopeCoverage, splitReason, splits,
+import { caseCoverage, reasons, roundSplit, roundTruncated, scopeCoverage, splitReason, splits,
   type Counts, type Coverage, type Round, type Split } from "./verifiedUsage";
 import "./process.css";
 
@@ -40,7 +40,7 @@ const labels: Record<string, string> = {
   mean_reasoning_tokens_per_case: "每例推理", mean_first_prompt_tokens_per_case: "首轮输入",
   mean_output_tokens_per_iteration: "每轮输出", mean_reasoning_tokens_per_iteration: "每轮推理",
   mean_think_tokens_per_iteration_verified: "每轮思考（核验）", mean_other_tokens_per_iteration_estimated: "每轮其他（估算）",
-  mean_content_tokens_per_iteration: "每轮正文", mean_content_tokens_per_iteration_estimated: "每轮正文（估算）",
+  mean_content_tokens_per_iteration: "每轮正文（原生）", mean_content_tokens_per_iteration_estimated: "每轮正文（估算）",
   mean_judging_seconds: "平均判分耗时",
   mean_inference_seconds: "平均推理耗时", mean_iterations_per_case: "每例平均轮次",
   max_iterations_per_case: "最多轮次", min_iterations_per_case: "最少轮次",
@@ -71,6 +71,9 @@ function initialOutcome(params: URLSearchParams): Outcome {
 
 function observationNote(key: string, metric: Metric) {
   const code = metric.missing_reason;
+  if (key === "mean_content_tokens_per_iteration" && metric.observed === 0 && code === "missing_split") {
+    return "缺少原生正文计数";
+  }
   if (code && code !== "not_collected" && explanations[code]) return explanations[code];
   if (metric.observed === metric.expected && metric.value != null) return "";
   // Historical summaries only supplied a generic missing code.
@@ -246,7 +249,7 @@ function Rounds({ rounds }: {rounds: Round[]}) {
   if (!rounds.length) return null;
   const rows = rounds.map((r,i) => {
     const { think, content, other, complete, reason } = roundSplit(r);
-    const truncated = ["length","max_tokens","max_output_tokens"].includes(r.finish_reason ?? "");
+    const truncated = roundTruncated(r);
     const missing = !complete || !r.finish_reason || [r.input,r.output,r.reasoning,r.inference_seconds].some(v => v == null);
     return { r, index:i+1, complete, reason, truncated, missing, think, content, other };
   });

@@ -5,7 +5,36 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
+from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR, PIER_ADAPTOR
 from autoeval.reporting import leaderboards, report_integrity
+
+
+def test_legacy_pier_replay_requires_frozen_identity_and_unchanged_scores():
+    config = {"tool": "pier", "subcommand": "pier_agent"}
+    task = {
+        "dataset": "DeepSWE",
+        "compilation": {"config": config, "adaptor_revision": PIER_ADAPTOR},
+    }
+    raw = {**config, "score_source": "pier_job_result"}
+    rebuilt = {
+        "score_source": "pier_job_result",
+        "metric_conversion": "verified_case_accuracy",
+        "adaptor_revision": PIER_ADAPTOR,
+        "accuracy": 100,
+    }
+    old = {**rebuilt, "adaptor_revision": CURRENT_ADAPTOR}
+    matches = report_integrity._summary_matches
+    assert matches(task, raw, rebuilt, rebuilt)
+    assert matches(task, raw, rebuilt, old)
+    assert not matches(task, raw, rebuilt, {**old, "accuracy": 0})
+    assert not matches(task, raw, rebuilt, {**old, "adaptor_revision": "0" * 40})
+    assert not matches({**task, "dataset": "AutomationBench"}, raw, rebuilt, old)
+    assert not matches(task, {**raw, "tool": "harbor"}, rebuilt, old)
+    assert not matches(task, {**raw, "score_source": "pier_native_verifier"}, rebuilt, old)
+    task["compilation"]["adaptor_revision"] = CURRENT_ADAPTOR
+    assert not matches(task, raw, rebuilt, old)
+    assert rebuilt["adaptor_revision"] == PIER_ADAPTOR
+    assert old["adaptor_revision"] == CURRENT_ADAPTOR
 
 
 @pytest.mark.parametrize(

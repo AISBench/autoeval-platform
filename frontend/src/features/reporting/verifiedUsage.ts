@@ -22,6 +22,7 @@ export const reasons: Record<string,string> = {
   conflicting_round: "同一轮次存在冲突记录", inconsistent_total: "总量与输入输出之和不一致",
   no_attempts: "无尝试记录", missing_native_count: "缺少原生计数",
   missing_split: "缺少完整分项证据", mismatch: "分项与输出不一致",
+  reasoning_at_limit: "截断时输出全为推理，分项未核验",
 };
 
 export function splitReason(code?: string) {
@@ -32,14 +33,24 @@ function count(value: number | null | undefined): value is number {
   return value != null && Number.isSafeInteger(value) && value >= 0;
 }
 
+export function roundTruncated(r: Round) {
+  return ["length", "max_tokens", "max_output_tokens"].includes(r.finish_reason ?? "");
+}
+
 // Reasoning is an independent provider counter. Never substitute it for verified thinking.
 export function roundSplit(r: Round) {
   const think = r.think_verified ?? r.think;
   const content = r.content_estimated ?? r.content;
   const other = r.other_estimated ?? r.other;
   const available = count(think) && count(content) && count(other);
-  const reason = r.split_reason || (!available || !count(r.output) ? "missing_split" :
-    r.output != null && think + content + other !== r.output ? "mismatch" : undefined);
+  let reason = r.split_reason;
+  if (!reason && (!available || !count(r.output))) reason = "missing_split";
+  if (!reason && available && count(r.output) && think + content + other !== r.output) reason = "mismatch";
+  // A length stop with only native reasoning does not prove the reply boundaries.
+  if ((reason === "missing_split" || reason === "missing_channel") &&
+      roundTruncated(r) && count(r.output) && r.output > 0 && r.reasoning === r.output) {
+    reason = "reasoning_at_limit";
+  }
   return { think, content, other, reason, complete: !reason };
 }
 
