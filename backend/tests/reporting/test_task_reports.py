@@ -1420,3 +1420,631 @@ async def test_build_follow_up_cancellation_waits_for_inflight_reads_before_clos
         await build_task
     assert client.closed and not client.closed_while_active
     assert client.active == 0
+
+
+async def test_follow_up_report_uses_registry_tool_for_pier(monkeypatch):
+    from autoeval.reporting import follow_up_reports
+
+    task = {
+        "task_id": "DeepSWE",
+        "dataset": "DeepSWE",
+        "samples": [{"sample_id": "d0"}, {"sample_id": "d1"}],
+        "compilation": {"config": {"subcommand": "pier_agent", "params": {}}},
+        "manifest_id": "m",
+        "manifest_sha256": "a" * 64,
+        "compilation_id": "c",
+        "tool": {"revision": "pinned"},
+        "subset_scope": "full",
+        "concurrency": 1,
+        "dataset_samples": 2,
+        "attempts": 1,
+    }
+    run_id = uuid.uuid4()
+    frozen = {"remote_model": "model", "execution_origin": "real", "inputs": {"tasks": [task]}}
+    snap = SimpleNamespace(canonical_body=frozen, sha256=tr.checksum(frozen))
+    run = SimpleNamespace(id=run_id, state="completed")
+    settings = SimpleNamespace(s3_endpoint="http://fixture-s3", s3_bucket="fixture-bucket")
+    objects = {}
+    case_evidence = {}
+    for index in range(2):
+        sample_id = f"d{index}"
+        evidence = {
+            "schema_version": "unified-case.v1",
+            "dataset_key": "DeepSWE",
+            "repeat_index": 1,
+            "sample_id": sample_id,
+            "attempt_no": 1,
+            "raw": {
+                "case_id": sample_id,
+                "attempt": 1,
+                "status": "success",
+                "score": 1.0 if index == 0 else 0.0,
+            },
+        }
+        key = f"case/{sample_id}.json"
+        objects[key] = evidence
+        case_evidence[(tr.section_key(task), sample_id)] = [
+            SimpleNamespace(
+                id=uuid.uuid4(),
+                object_key=key,
+                sha256=tr.checksum(evidence),
+                attempt_no=1,
+            )
+        ]
+
+    def fake_read(settings, row, **kwargs):
+        return objects[row.object_key]
+
+    monkeypatch.setattr(follow_up_reports, "read_manifest", fake_read)
+    monkeypatch.setattr(
+        follow_up_reports,
+        "write_manifest",
+        lambda settings, key, raw: objects.__setitem__(key, json.loads(raw)),
+    )
+    monkeypatch.setattr(
+        "autoeval.catalog.datasets.storage",
+        lambda settings, **kwargs: SimpleNamespace(close=lambda: None),
+    )
+    monkeypatch.setattr(report_integrity, "read_manifest", fake_read)
+
+    built = await follow_up_reports.build_follow_up_report(
+        settings, run_id, frozen, case_evidence, "completed"
+    )
+    archive = objects[built["datasets"][0]["archive"]["object_key"]]
+    assert archive["tool"] == "pier"
+    assert archive["subcommand"] == "pier_agent"
+    assert built["summary"]["accuracy"] == 50
+    body = {
+        **built,
+        "schema_version": "task-report.v2",
+        "run_id": str(run_id),
+        "snapshot_sha256": snap.sha256,
+        "execution_origin": "real",
+        "round": 1,
+    }
+    objects["report"] = body
+    report = SimpleNamespace(
+        id=uuid.uuid4(),
+        object_key="report",
+        sha256=tr.checksum(body),
+        snapshot_sha256=snap.sha256,
+        execution_origin="real",
+        summary=body["summary"],
+        validity=body["validity"],
+        execution_round=1,
+    )
+    assert await report_evidence_status(settings, report, run, snap, verify_case_evidence=True) == "verified"
+
+
+async def test_follow_up_report_rejects_non_unified_subcommand(monkeypatch):
+    from autoeval.reporting import follow_up_reports
+
+    task = {
+        "task_id": "perf",
+        "dataset": "GPQA",
+        "samples": [{"sample_id": "s0"}],
+        "compilation": {"config": {"subcommand": "llm_perf", "params": {}}},
+        "manifest_id": "m",
+        "manifest_sha256": "a" * 64,
+        "compilation_id": "c",
+        "tool": {"revision": "pinned"},
+        "subset_scope": "full",
+        "concurrency": 1,
+        "dataset_samples": 1,
+        "attempts": 1,
+    }
+    frozen = {"remote_model": "model", "execution_origin": "real", "inputs": {"tasks": [task]}}
+    record = SimpleNamespace(
+        id=uuid.uuid4(), object_key="case/s0.json", sha256="a" * 64, attempt_no=1
+    )
+    evidence = {
+        "dataset_key": "GPQA",
+        "repeat_index": 1,
+        "sample_id": "s0",
+        "attempt_no": 1,
+        "raw": {"case_id": "s0", "attempt": 1, "status": "success", "score": 1.0},
+    }
+    monkeypatch.setattr(
+        "autoeval.catalog.datasets.storage",
+        lambda settings, **kwargs: SimpleNamespace(close=lambda: None),
+    )
+    monkeypatch.setattr(
+        follow_up_reports, "read_manifest", lambda settings, row, **kwargs: evidence
+    )
+    with pytest.raises(
+        ValueError, match="Subcommand 'llm_perf' has no unified output contract tool"
+    ):
+        await follow_up_reports.build_follow_up_report(
+            None,
+            uuid.uuid4(),
+            frozen,
+            {(tr.section_key(task), "s0"): [record]},
+            "completed",
+        )
+
+
+async def test_case_retry_marks_untouched_successful_samples_reusable(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from autoeval.evaluation import resume_finish
+
+    gpqa_task = {
+        "task_id": "GPQA",
+        "dataset": "GPQA",
+        "repeat_index": 2,
+        "repeat_count": 2,
+        "samples": [{"sample_id": "q1"}, {"sample_id": "q2"}],
+        "compilation": {"config": {"subcommand": "harbor_agent", "params": {}}},
+        "manifest_id": "m",
+        "manifest_sha256": "a" * 64,
+        "compilation_id": "c",
+        "tool": {"revision": "pinned"},
+        "subset_scope": "full",
+        "concurrency": 1,
+        "dataset_samples": 2,
+        "attempts": 1,
+    }
+    deep_task = {
+        **gpqa_task,
+        "task_id": "DeepSWE",
+        "dataset": "DeepSWE",
+        "samples": [{"sample_id": "d1"}],
+        "dataset_samples": 1,
+    }
+    deep_task.pop("repeat_index")
+    deep_task.pop("repeat_count")
+    frozen = {
+        "remote_model": "model",
+        "execution_origin": "real",
+        "inputs": {"tasks": [gpqa_task, deep_task]},
+    }
+    run_id = uuid.uuid4()
+    shard_id = uuid.uuid4()
+
+    def record(dataset, repeat_index, sample_id, state="succeeded", collection=None):
+        return SimpleNamespace(
+            id=uuid.uuid4(),
+            dataset_key=dataset,
+            repeat_index=repeat_index,
+            sample_id=sample_id,
+            attempt_no=1,
+            state=state,
+            tool_metadata={"execution_collection_key": collection},
+        )
+
+    q1 = record("GPQA", 2, "q1")
+    q2 = record("GPQA", 2, "q2")
+    deep_old = record("DeepSWE", 1, "d1", state="failed")
+    deep_new = record("DeepSWE", 1, "d1", collection=f"round-shard:{shard_id}")
+    records = [q1, q2, deep_old, deep_new]
+    previous_outcome = {
+        "datasets": {
+            "GPQA#2": {"blocked": ["q1", "q2"], "errors": {}, "diagnostic": "blocked"},
+            "DeepSWE": {
+                "blocked": ["d1"],
+                "errors": {"d1": str(deep_old.id)},
+                "diagnostic": "failed",
+            },
+        }
+    }
+    previous_body = {
+        "datasets": [
+            {
+                "dataset_key": "GPQA",
+                "repeat_index": 2,
+                "repeat_count": 2,
+                "case_index": [
+                    {"sample_id": "q1", "attempts": [{"id": str(q1.id)}]},
+                    {"sample_id": "q2", "attempts": [{"id": str(q2.id)}]},
+                ],
+            },
+            {
+                "dataset_key": "DeepSWE",
+                "case_index": [{"sample_id": "d1", "attempts": [{"id": str(deep_old.id)}]}],
+            },
+        ]
+    }
+    previous = SimpleNamespace(
+        id=uuid.uuid4(),
+        execution_round=4,
+        execution_outcome=previous_outcome,
+        object_key="prev",
+    )
+    run = SimpleNamespace(id=run_id, state="running", cancel_requested_at=None)
+    current = SimpleNamespace(
+        id=uuid.uuid4(),
+        number=5,
+        state="running",
+        operation="case_retry",
+        selection={"samples": [], "source_state": "failed"},
+    )
+    snap = SimpleNamespace(canonical_body=frozen, sha256=tr.checksum(frozen))
+    child = SimpleNamespace(
+        id=shard_id, payload=deep_task, state="succeeded", summary={"validity": "complete"}
+    )
+    published = SimpleNamespace(id=uuid.uuid4())
+    advance = AsyncMock()
+    monkeypatch.setattr(resume_finish, "read_manifest", lambda settings, row: previous_body)
+    monkeypatch.setattr(
+        resume_finish,
+        "build_follow_up_report",
+        AsyncMock(return_value={"summary": {}, "datasets": [], "validity": "complete"}),
+    )
+    monkeypatch.setattr(
+        resume_finish, "publish_follow_up_report", AsyncMock(return_value=published)
+    )
+    monkeypatch.setattr(resume_finish, "advance_run", advance)
+    db = MagicMock()
+    db.__aenter__.return_value = db
+    db.get_one = AsyncMock(return_value=run)
+    db.scalar = AsyncMock(side_effect=[current, snap, previous])
+    db.scalars = AsyncMock(return_value=records)
+    db.flush = AsyncMock()
+    await resume_finish.finish_round(
+        lambda: db, None, run_id, current.id, frozen, [child], False
+    )
+    outcome = published.execution_outcome
+    assert outcome["task"]["state"] == "completed"
+    assert outcome["datasets"]["GPQA#2"]["blocked"] == []
+    assert outcome["datasets"]["GPQA#2"]["state"] == "succeeded"
+    assert outcome["datasets"]["DeepSWE"]["blocked"] == []
+    assert outcome["datasets"]["DeepSWE"]["state"] == "succeeded"
+    assert advance.call_args.args[2] == "completed"
+
+
+def _stub_follow_up_storage(monkeypatch, task, sample_attempts):
+    from autoeval.reporting import follow_up_reports
+
+    objects = {}
+    case_evidence = {}
+    for sample_id, attempts in sample_attempts.items():
+        records = []
+        for attempt_no, score in attempts:
+            evidence = {
+                "schema_version": "unified-case.v1",
+                "dataset_key": task["dataset"],
+                "repeat_index": task.get("repeat_index", 1),
+                "sample_id": sample_id,
+                "attempt_no": attempt_no,
+                "raw": {
+                    "case_id": sample_id,
+                    "attempt": attempt_no,
+                    "status": "success",
+                    "score": score,
+                },
+            }
+            key = f"case/{sample_id}/{attempt_no}.json"
+            objects[key] = evidence
+            records.append(
+                SimpleNamespace(
+                    id=uuid.uuid4(),
+                    object_key=key,
+                    sha256=tr.checksum(evidence),
+                    attempt_no=attempt_no,
+                )
+            )
+        case_evidence[(tr.section_key(task), sample_id)] = records
+    monkeypatch.setattr(
+        follow_up_reports, "read_manifest", lambda settings, row, **kwargs: objects[row.object_key]
+    )
+    monkeypatch.setattr(
+        follow_up_reports,
+        "write_manifest",
+        lambda settings, key, raw: objects.__setitem__(key, json.loads(raw)),
+    )
+    monkeypatch.setattr(
+        "autoeval.catalog.datasets.storage",
+        lambda settings, **kwargs: SimpleNamespace(close=lambda: None),
+    )
+    return objects, case_evidence
+
+
+@pytest.mark.parametrize(
+    ("dataset", "expected_subcommand"),
+    [("DeepSWE", "harbor_agent"), ("GPQA", "llm_accuracy")],
+)
+async def test_follow_up_report_legacy_snapshot_resolves_effective_subcommand(
+    monkeypatch, dataset, expected_subcommand
+):
+    from autoeval.reporting import follow_up_reports
+
+    task = {
+        "task_id": dataset,
+        "dataset": dataset,
+        "samples": [{"sample_id": "s0"}],
+        "compilation": {"config": {"params": {}}},
+        "manifest_id": "m",
+        "manifest_sha256": "a" * 64,
+        "compilation_id": "c",
+        "tool": {"revision": "pinned"},
+        "subset_scope": "full",
+        "concurrency": 1,
+        "dataset_samples": 1,
+        "attempts": 1,
+    }
+    frozen = {"remote_model": "model", "execution_origin": "real", "inputs": {"tasks": [task]}}
+    objects, case_evidence = _stub_follow_up_storage(monkeypatch, task, {"s0": [(1, 1.0)]})
+    built = await follow_up_reports.build_follow_up_report(
+        None, uuid.uuid4(), frozen, case_evidence, "completed"
+    )
+    archive = objects[built["datasets"][0]["archive"]["object_key"]]
+    assert archive["tool"] == "ais_bench"
+    assert archive["subcommand"] == expected_subcommand
+    assert built["summary"]["accuracy"] == 100
+
+
+async def test_follow_up_report_future_multi_trial_tool_aggregates_all_trials(monkeypatch):
+    from autoeval.evaluation.tool_dispatch import TOOLS, ToolDispatch
+    from autoeval.reporting import follow_up_reports
+
+    monkeypatch.setitem(
+        TOOLS,
+        "future_agent",
+        ToolDispatch(
+            "future", "concurrency", uses_trials=True, unified_tool="future_contract"
+        ),
+    )
+    task = {
+        "task_id": "GPQA",
+        "dataset": "GPQA",
+        "samples": [{"sample_id": "s0"}],
+        "compilation": {"config": {"subcommand": "future_agent", "params": {}}},
+        "manifest_id": "m",
+        "manifest_sha256": "a" * 64,
+        "compilation_id": "c",
+        "tool": {"revision": "pinned"},
+        "subset_scope": "full",
+        "concurrency": 1,
+        "dataset_samples": 1,
+        "attempts": 2,
+    }
+    frozen = {"remote_model": "model", "execution_origin": "real", "inputs": {"tasks": [task]}}
+    objects, case_evidence = _stub_follow_up_storage(
+        monkeypatch, task, {"s0": [(1, 0.0), (2, 1.0)]}
+    )
+    built = await follow_up_reports.build_follow_up_report(
+        None, uuid.uuid4(), frozen, case_evidence, "completed"
+    )
+    archive = objects[built["datasets"][0]["archive"]["object_key"]]
+    assert archive["tool"] == "future_contract"
+    assert archive["subcommand"] == "future_agent"
+    assert built["summary"]["accuracy"] == 50
+    assert built["datasets"][0]["summary"]["validity"] == "complete"
+    assert built["datasets"][0]["summary"]["metric_conversion"] == (
+        "verified_harbor_trial_accuracy"
+    )
+
+
+@pytest.mark.parametrize("a_attempts", ["missing_attempt", "native_gap"])
+async def test_case_retry_keeps_incomplete_attempt_group_blocked(monkeypatch, a_attempts):
+    from unittest.mock import MagicMock
+
+    from autoeval.evaluation import resume_finish
+
+    task = {
+        "task_id": "DeepSWE",
+        "dataset": "DeepSWE",
+        "samples": [{"sample_id": "a"}, {"sample_id": "b"}],
+        "compilation": {"config": {"subcommand": "harbor_agent", "params": {}}},
+        "manifest_id": "m",
+        "manifest_sha256": "a" * 64,
+        "compilation_id": "c",
+        "tool": {"revision": "pinned"},
+        "subset_scope": "full",
+        "concurrency": 1,
+        "dataset_samples": 2,
+        "attempts": 2,
+    }
+    frozen = {"remote_model": "model", "execution_origin": "real", "inputs": {"tasks": [task]}}
+    run_id = uuid.uuid4()
+    shard_id = uuid.uuid4()
+
+    def record(sample_id, attempt_no, native_attempt_no, collection=None):
+        return SimpleNamespace(
+            id=uuid.uuid4(),
+            dataset_key="DeepSWE",
+            repeat_index=1,
+            sample_id=sample_id,
+            attempt_no=attempt_no,
+            state="succeeded",
+            tool_metadata={
+                "execution_collection_key": collection,
+                "native_attempt_no": native_attempt_no,
+            },
+        )
+
+    a_records = [record("a", 1, 1)]
+    if a_attempts == "native_gap":
+        a_records.append(record("a", 2, 3))
+    b_old = [record("b", 1, 1), record("b", 2, 2)]
+    b_new = [
+        record("b", 3, 1, collection=f"round-shard:{shard_id}"),
+        record("b", 4, 2, collection=f"round-shard:{shard_id}"),
+    ]
+    records = a_records + b_old + b_new
+    previous_outcome = {
+        "datasets": {
+            "DeepSWE": {"blocked": ["a", "b"], "errors": {}, "diagnostic": "blocked"}
+        }
+    }
+    previous_body = {
+        "datasets": [
+            {
+                "dataset_key": "DeepSWE",
+                "case_index": [
+                    {
+                        "sample_id": "a",
+                        "attempts": [{"id": str(record.id)} for record in a_records],
+                    },
+                    {
+                        "sample_id": "b",
+                        "attempts": [{"id": str(record.id)} for record in b_old],
+                    },
+                ],
+            }
+        ]
+    }
+    previous = SimpleNamespace(
+        id=uuid.uuid4(),
+        execution_round=2,
+        execution_outcome=previous_outcome,
+        object_key="prev",
+    )
+    run = SimpleNamespace(id=run_id, state="running", cancel_requested_at=None)
+    current = SimpleNamespace(
+        id=uuid.uuid4(),
+        number=3,
+        state="running",
+        operation="case_retry",
+        selection={"samples": [], "source_state": "failed"},
+    )
+    snap = SimpleNamespace(canonical_body=frozen, sha256=tr.checksum(frozen))
+    child = SimpleNamespace(
+        id=shard_id,
+        payload={**task, "samples": [{"sample_id": "b"}]},
+        state="succeeded",
+        summary={"validity": "complete"},
+    )
+    published = SimpleNamespace(id=uuid.uuid4())
+    monkeypatch.setattr(resume_finish, "read_manifest", lambda settings, row: previous_body)
+    monkeypatch.setattr(
+        resume_finish,
+        "build_follow_up_report",
+        AsyncMock(return_value={"summary": {}, "datasets": [], "validity": "complete"}),
+    )
+    monkeypatch.setattr(
+        resume_finish, "publish_follow_up_report", AsyncMock(return_value=published)
+    )
+    monkeypatch.setattr(resume_finish, "advance_run", AsyncMock())
+    db = MagicMock()
+    db.__aenter__.return_value = db
+    db.get_one = AsyncMock(return_value=run)
+    db.scalar = AsyncMock(side_effect=[current, snap, previous])
+    db.scalars = AsyncMock(return_value=records)
+    db.flush = AsyncMock()
+    await resume_finish.finish_round(
+        lambda: db, None, run_id, current.id, frozen, [child], False
+    )
+    outcome = published.execution_outcome
+    assert outcome["datasets"]["DeepSWE"]["blocked"] == ["a"]
+    assert outcome["datasets"]["DeepSWE"]["state"] == "failed"
+    assert outcome["task"]["state"] == "failed"
+
+
+async def test_online_finish_and_backfill_agree_on_retry_reuse(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from autoeval.evaluation import outcome_backfill, resume_finish
+    from autoeval.evaluation.execution_outcomes import execution_projection
+
+    task = {
+        "task_id": "GPQA",
+        "dataset": "GPQA",
+        "samples": [{"sample_id": "a"}, {"sample_id": "b"}],
+        "compilation": {"config": {"subcommand": "llm_accuracy", "params": {}}},
+        "manifest_id": "m",
+        "manifest_sha256": "a" * 64,
+        "compilation_id": "c",
+        "tool": {"revision": "pinned"},
+        "subset_scope": "full",
+        "concurrency": 1,
+        "dataset_samples": 2,
+        "attempts": 1,
+    }
+    frozen = {"remote_model": "model", "execution_origin": "real", "inputs": {"tasks": [task]}}
+    run_id = uuid.uuid4()
+    shard_id = uuid.uuid4()
+    future_shard_id = uuid.uuid4()
+
+    def record(sample_id, attempt_no, collection=None):
+        return SimpleNamespace(
+            id=uuid.uuid4(),
+            dataset_key="GPQA",
+            repeat_index=1,
+            sample_id=sample_id,
+            attempt_no=attempt_no,
+            state="succeeded",
+            tool_metadata={
+                "execution_collection_key": collection,
+                "native_attempt_no": 1,
+            },
+        )
+
+    a_original = record("a", 1)
+    b_retry = record("b", 1, collection=f"round-shard:{shard_id}")
+    a_future = record("a", 2, collection=f"round-shard:{future_shard_id}")
+    records = [a_original, b_retry, a_future]
+    original_job = SimpleNamespace(
+        id=uuid.uuid4(), state="failed", payload=task, summary={"reason": "failed"}
+    )
+    retry_payload = {**task, "samples": [{"sample_id": "b"}]}
+    shard = SimpleNamespace(
+        id=shard_id,
+        payload=retry_payload,
+        state="succeeded",
+        summary={"validity": "complete"},
+    )
+    previous_outcome = execution_projection([task], [original_job], records, round_number=1)
+    snap = SimpleNamespace(
+        canonical_body=frozen, sha256=tr.checksum(frozen), run_id=run_id
+    )
+    previous = SimpleNamespace(
+        id=uuid.uuid4(),
+        execution_round=1,
+        execution_outcome=previous_outcome,
+        object_key="prev",
+    )
+    run = SimpleNamespace(id=run_id, state="running", cancel_requested_at=None)
+    current = SimpleNamespace(
+        id=uuid.uuid4(),
+        number=2,
+        state="running",
+        operation="case_retry",
+        selection={"samples": [], "source_state": "failed"},
+    )
+    published = SimpleNamespace(id=uuid.uuid4())
+    monkeypatch.setattr(
+        resume_finish,
+        "build_follow_up_report",
+        AsyncMock(return_value={"summary": {}, "datasets": [], "validity": "complete"}),
+    )
+    monkeypatch.setattr(
+        resume_finish, "publish_follow_up_report", AsyncMock(return_value=published)
+    )
+    monkeypatch.setattr(resume_finish, "advance_run", AsyncMock())
+    db = MagicMock()
+    db.__aenter__.return_value = db
+    db.get_one = AsyncMock(return_value=run)
+    db.scalar = AsyncMock(side_effect=[current, snap, previous])
+    db.scalars = AsyncMock(return_value=records)
+    db.flush = AsyncMock()
+    await resume_finish.finish_round(
+        lambda: db, None, run_id, current.id, frozen, [shard], False
+    )
+    online = published.execution_outcome
+    assert online["task"]["state"] == "completed"
+    assert online["datasets"]["GPQA"]["blocked"] == []
+
+    round_row = SimpleNamespace(
+        id=uuid.uuid4(),
+        number=2,
+        operation="case_retry",
+        selection={"source_state": "failed"},
+        state="completed",
+    )
+    report = SimpleNamespace(
+        snapshot_sha256=snap.sha256, execution_round=2, id=uuid.uuid4()
+    )
+    body = {
+        "run_id": str(run_id),
+        "snapshot_sha256": snap.sha256,
+        "historical_task_state": "failed",
+    }
+    monkeypatch.setattr(outcome_backfill, "read_manifest", lambda settings, row: body)
+    session = SimpleNamespace(
+        scalars=AsyncMock(side_effect=[[original_job], [round_row], [shard]])
+    )
+    rebuilt = await outcome_backfill.rebuild_through(
+        session, None, snap, report, records
+    )
+    assert rebuilt == online

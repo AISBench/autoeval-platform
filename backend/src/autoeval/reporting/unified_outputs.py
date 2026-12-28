@@ -17,6 +17,7 @@ from sqlalchemy import select
 
 from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, storage, write_manifest
+from autoeval.evaluation.tool_dispatch import TOOLS
 from autoeval.infrastructure.models import EvaluationRun
 from autoeval.reporting.models import CaseExecutionRecord, UnifiedCollection
 from autoeval.reporting.process_metrics import native_choice, trial
@@ -81,13 +82,14 @@ def parse_output(
 
     body = json.loads(raw, object_pairs_hook=pairs)
     subcommand = body.get("subcommand") if isinstance(body, dict) else None
+    dispatch = TOOLS.get(subcommand) if isinstance(subcommand, str) else None
     if (
         not isinstance(body, dict)
         or type(body.get("schema_version")) is not int
         or body["schema_version"] != 1
-        or body.get("tool") not in {"ais_bench", "pier"}
-        or subcommand not in {"llm_accuracy", "harbor_agent", "pier_agent"}
-        or (body.get("tool") == "pier") != (subcommand == "pier_agent")
+        or dispatch is None
+        or dispatch.unified_tool is None
+        or body.get("tool") != dispatch.unified_tool
     ):
         raise ValueError("Unsupported unified output contract")
     if not expected or any(
@@ -102,7 +104,7 @@ def parse_output(
         or body["case_count"] != len(cases)
     ):
         raise ValueError("Case count mismatch")
-    agent_case = subcommand in {"harbor_agent", "pier_agent"}
+    agent_case = dispatch.uses_trials
     normalized, identities = [], set()
     invalid_attempts = 0
     for index, case in enumerate(cases):

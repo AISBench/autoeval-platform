@@ -15,7 +15,6 @@ from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 
-PLANNER_REVISION = "0ee9abf49a57c5accc62df8900693cdcea88ea9a"
 ADAPTOR_REVISION = "955089ab32ef696c231d628f5ad0d9da28f430c4"
 DEEPSWE_ADAPTOR = "db6bf10c61d28d37da32b1b122ba2c216bc8c3b7"
 PIER_ADAPTOR = "e5fc4f8f8f08bc06c933b2d0b95c34db02f26e32"
@@ -24,7 +23,6 @@ PROCESS_ADAPTORS = ("dab837b8d14c4c71944478563616dbdcb7f15a72", "3b9d0b0686a47e3
 LOCAL_CLI_ADAPTORS = (DEEPSWE_ADAPTOR, *PROCESS_ADAPTORS, PIER_ADAPTOR)
 EXECUTION_ADAPTORS = (ADAPTOR_REVISION, *LOCAL_CLI_ADAPTORS)
 PACKAGE_MODULES = {
-    "autoeval-task-planner": "autoeval_planner",
     "autoeval-benchmark-adaptor": "autoeval_adaptor",
 }
 
@@ -39,37 +37,35 @@ def installed_revision(distribution):
     try:
         package = importlib.metadata.distribution(distribution)
         direct = json.loads(package.read_text("direct_url.json") or "{}")
-        revision = direct.get("vcs_info", {}).get("commit_id")
-        if revision:
-            return revision
-        if distribution != "autoeval-task-planner":
-            return None
-        lock_path = Path(__file__).with_name("planner-package.json")
-        if not lock_path.exists():
-            lock_path = Path(__file__).resolve().parents[2] / "tool-locks" / "planner-package.json"
-        lock = json.loads(lock_path.read_text())
-        root = Path(package.locate_file("autoeval_planner"))
-        actual = {"autoeval_planner/" + p.relative_to(root).as_posix() for p in root.rglob("*.py")}
-        if actual != set(lock["files"]):
-            return None
-        for path, expected_hash in lock["files"].items():
-            source = package.locate_file(path).read_bytes()
-            if hashlib.sha256(source).hexdigest() == expected_hash:
-                continue
-            # The offline lock was generated from a checkout with CRLF line endings.
-            crlf_source = source.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
-            if hashlib.sha256(crlf_source).hexdigest() != expected_hash:
-                return None
-        return lock["revision"]
+        return direct.get("vcs_info", {}).get("commit_id")
     except (importlib.metadata.PackageNotFoundError, ValueError, OSError, TypeError):
         return None
 
 
+def planner_available():
+    try:
+        return importlib.util.find_spec("autoeval_planner") is not None
+    except (ImportError, ValueError, OSError):
+        return False
+
+
+def bundled_planner_revision():
+    try:
+        from autoeval_planner import PLANNER_REVISION
+
+        return PLANNER_REVISION
+    except (ImportError, AttributeError):
+        return None
+
+
 def installed_tool_versions():
-    planner = installed_revision("autoeval-task-planner")
+    planner = bundled_planner_revision()
     adaptor = installed_revision("autoeval-benchmark-adaptor")
     return {
-        "planner": {"expected": PLANNER_REVISION, "actual": planner},
+        "planner": {
+            "expected": planner or "bundled",
+            "actual": planner,
+        },
         "adaptor": {"expected": ADAPTOR_REVISION, "actual": adaptor},
     }
 
@@ -1070,7 +1066,7 @@ def blocking_detail(code, context):
             "code": code,
             "title": "Planner 不可导入",
             "detail": f"实际版本 {actual} 的规划器无法导入。",
-            "action": "在规划容器内安装或修复 autoeval-task-planner 后重新预检。",
+            "action": "内置 Planner 已随后端版本分发，请检查后端镜像或规划运行时文件完整性后重新预检。",
         }
     return {
         "code": code,
@@ -1300,7 +1296,7 @@ def preflight(tasks=None):
         networks = max(0, capacity - used)
     cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
     versions = installed_tool_versions()
-    planner_ready = package_available("autoeval-task-planner")
+    planner_ready = planner_available()
     adaptor_ready = package_available("autoeval-benchmark-adaptor")
     if tasks:
         expected = {task["compilation"].get("adaptor_revision", ADAPTOR_REVISION) for task in tasks}
@@ -2111,6 +2107,28 @@ def capture_tool_log(proc, log, credential, publish):
             time.sleep(2)
 
 
+def _plain_http_allowed(endpoint, hostname, spec):
+    try:
+        private_address = ipaddress.ip_address(hostname).is_private
+    except ValueError:
+        private_address = False
+    approved_endpoint = str(spec.get("http_endpoint") or "").rstrip("/").removesuffix("/v1")
+    return bool(hostname) and (
+        private_address or endpoint.rstrip("/").removesuffix("/v1") == approved_endpoint
+    )
+
+
+def _collect_native_files(collect, output, contract):
+    if not contract:
+        return []
+    try:
+        return collect(output, contract)
+    except ValueError as exc:
+        if str(exc) != "Native prediction evidence exceeds budget":
+            raise
+        return []
+
+
 def execute(folder, spec):
     validate_spec(spec)
     private = folder
@@ -2122,7 +2140,7 @@ def execute(folder, spec):
     key = json.loads(secret_path.read_text())["value"]
     try:
         if spec["kind"] == "planner_plan":
-            if not package_available("autoeval-task-planner"):
+            if not planner_available():
                 raise ValueError("Planner unavailable")
             from planning_calculation import calculate
 
@@ -2139,7 +2157,7 @@ def execute(folder, spec):
                 )
             }
         if spec["kind"] == "planner_probe":
-            if not package_available("autoeval-task-planner"):
+            if not planner_available():
                 raise ValueError("Planner unavailable")
             import urllib.request
 
@@ -2394,15 +2412,8 @@ def execute(folder, spec):
 
         endpoint = config["params"].get("url") or config["params"].get("api_base") or ""
         hostname = urlsplit(endpoint).hostname if endpoint else None
-        if endpoint.startswith("http://"):
-            import ipaddress
-
-            try:
-                private_address = ipaddress.ip_address(hostname).is_private
-            except ValueError:
-                private_address = False
-            if not hostname or not (private_address or endpoint.rstrip("/") == spec.get("http_endpoint")):
-                raise ValueError("Plain HTTP requires the approved local model endpoint or a private proxy")
+        if endpoint.startswith("http://") and not _plain_http_allowed(endpoint, hostname, spec):
+            raise ValueError("Plain HTTP requires the approved local model endpoint or a private proxy")
         if hostname:
             # 评测容器会继承节点 Docker 客户端的代理配置；模型端点已在目标登记中核准，
             # 这里为其设置直连，避免节点侧代理故障或未覆盖该域名导致整批请求失败。
@@ -2548,7 +2559,7 @@ def execute(folder, spec):
                     process_observer.attach_timings(folder,result)
                 except (OSError, ValueError, TypeError,AttributeError):
                     pass
-        native_files = collect(output, contract) if contract else []
+        native_files = _collect_native_files(collect, output, contract)
         if contract and native_files:
             from native_predictions import capture_predictions
 

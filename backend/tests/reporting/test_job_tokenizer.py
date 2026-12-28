@@ -170,6 +170,7 @@ def test_bundle_and_pinned_identity(dispatch, tmp_path, monkeypatch, command):
     ssh = PlanningSSH(NS(workdir="/work", owner_id="owner"))
     for name, body in runtime_files().items():
         assert ssh.sources[name] == body
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_bytes(body)
     subprocess.run(
         [
@@ -314,6 +315,7 @@ def test_submit_and_child_share_only_private_file(dispatch, tmp_path):
     """Run the shipped stdin protocol. Substitute the OS launch and the benchmark only."""
     adapter = PlanningSSH(NS(workdir="/work", owner_id="owner"))
     for name, data in adapter.sources.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_bytes(data)
     tx = dispatch[0]("harbor_agent")
     script = """

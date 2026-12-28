@@ -10,6 +10,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from autoeval.catalog import datasets as catalog_datasets
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
 from autoeval.evaluation.repetitions import repetition_fields, section_key
+from autoeval.evaluation.tool_dispatch import unified_contract_for
 from autoeval.reporting.automation_projection import project_for_report
 from autoeval.reporting.process_metrics import native_mean, selected_policy
 from autoeval.reporting.task_reports import (
@@ -137,10 +138,15 @@ async def build_follow_up_report(
                         }
                     )
                 index.append({"sample_id": sample_id, "attempts": refs})
+            subcommand, unified_tool = unified_contract_for(task)
+            if unified_tool is None:
+                raise ValueError(
+                    f"Subcommand {subcommand!r} has no unified output contract tool"
+                )
             combined = {
                 "schema_version": 1,
-                "tool": "pier" if task["compilation"]["config"]["subcommand"] == "pier_agent" else "ais_bench",
-                "subcommand": task["compilation"]["config"]["subcommand"],
+                "tool": unified_tool,
+                "subcommand": subcommand,
                 "cases": cases,
                 **selected_policy(choices),
                 "case_count": len(cases),

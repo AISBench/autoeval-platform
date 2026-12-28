@@ -77,6 +77,9 @@ def test_repeated_submission_and_sample_filter(browser_page, theme):
         elif path == "/evaluation-tasks" and request.method == "POST":
             sent.append(request.post_data_json)
             data = {"run_id": "repeated", "state": "accepted"}
+        elif path == "/planning/probes":
+            route.fulfill(status=503, json={"detail": "探测执行器未启用"})
+            return
         elif path == "/evaluation-tasks/repeated":
             data = {
                 "id": "repeated",

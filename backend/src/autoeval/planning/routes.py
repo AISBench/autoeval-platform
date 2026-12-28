@@ -39,7 +39,15 @@ from autoeval.infrastructure.responses import (
 )
 from autoeval.planning.artifacts import artifact, current_preflight
 from autoeval.planning.models import PlanningArtifact, PlanningJob
-from autoeval.planning.planning_engine import DATASETS, apply_concurrency, planning_blocker
+from autoeval.planning.planning_engine import (
+    DATASETS,
+    PLANNING_TASK_SPECS_FIELD,
+    apply_concurrency,
+    build_planning_task_specs,
+    planning_idempotency_payload,
+    planning_payload_digest,
+    strip_planning_internal_fields,
+)
 from autoeval.planning.schemas import (
     ApplyInput,
     CurveInput,
@@ -563,7 +571,8 @@ async def enqueue(kind, payload, request):
             if old:
                 if (
                     old.kind != kind
-                    or {k: v for k, v in old.payload.items() if k != "intent_key"} != payload
+                    or planning_idempotency_payload(old.payload)
+                    != planning_idempotency_payload(payload)
                 ):
                     raise HTTPException(409, "Idempotency content conflict")
                 return envelope(
@@ -837,8 +846,6 @@ async def cancel_job(job_id: uuid.UUID, request: Request):
 async def plan(body: PlanInput, request: Request):
     async with request.app.state.sessions() as session:
         inputs = await resolve_inputs(session, request.app.state.settings, body)
-        if reason := planning_blocker(inputs):
-            raise HTTPException(422, reason)
         if not body.throughput_profile_id:
             raise HTTPException(422, "Select or probe a throughput curve before estimating")
         curve = await session.get(PlanningArtifact, body.throughput_profile_id)
@@ -854,6 +861,10 @@ async def plan(body: PlanInput, request: Request):
             raise HTTPException(
                 422, "Throughput curve does not match target and execution environment"
             )
+    if request.app.state.settings.planning_normalized_specs:
+        specs = build_planning_task_specs(inputs)
+        if specs:
+            inputs[PLANNING_TASK_SPECS_FIELD] = specs
     return await enqueue("plan", inputs, request)
 
 
@@ -869,7 +880,7 @@ async def apply_plan(job_id: uuid.UUID, body: ApplyInput, request: Request):
         job = await session.get(PlanningJob, job_id)
         if not job or job.kind != "plan" or job.state != "completed":
             raise HTTPException(409, "Plan is not ready")
-        if digest(job.payload) != body.input_sha256:
+        if planning_payload_digest(job.payload) != body.input_sha256:
             raise HTTPException(409, "Plan inputs changed")
         fresh = await current_preflight(session, job.payload)
         if not fresh or not fresh.payload.get("execution_ready"):
@@ -877,15 +888,23 @@ async def apply_plan(job_id: uuid.UUID, body: ApplyInput, request: Request):
         if job.result.get("resource_sha256") != fresh.sha256:
             raise HTTPException(409, "Resource snapshot changed; replan")
         report = job.result["report"]
-        inputs = copy.deepcopy(job.payload)
+        inputs = strip_planning_internal_fields(copy.deepcopy(job.payload))
         try:
-            from autoeval.evaluation.resource_allocation import demand_for, fits
+            from autoeval.evaluation.resource_allocation import (
+                demand_for,
+                fits,
+                resource_for_task,
+            )
 
             for item in inputs["tasks"]:
                 item["concurrency"] = report["plan"]["case_concurrency"][item["task_id"]]
                 item["compilation"] = apply_concurrency(item["compilation"], item["concurrency"])
-                if item["dataset"] not in fresh.payload["supported_datasets"] or not fits(
-                    demand_for(item), {}, fresh.payload
+                resource = resource_for_task(fresh.payload, item["task_id"])
+                supported = resource.get("supported_datasets")
+                if supported is None:
+                    supported = fresh.payload.get("supported_datasets", [])
+                if item["dataset"] not in supported or not fits(
+                    demand_for(item), {}, resource
                 ):
                     raise ValueError("Dataset or concurrency exceeds validated resource capability")
         except ValueError as exc:

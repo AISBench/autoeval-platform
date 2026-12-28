@@ -3,6 +3,7 @@ import os
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
@@ -10,7 +11,7 @@ import pytest
 from autoeval.planning import planning_worker, preflight_cache
 from autoeval.planning.artifacts import current_preflight
 from autoeval.planning.planning_transport import execution_template, select_execution_template
-from autoeval_runtime import planning_runtime
+from autoeval_runtime import native_predictions, planning_runtime
 
 
 @pytest.mark.asyncio
@@ -975,3 +976,68 @@ async def test_legacy_preflight_reports_the_selected_binding_and_mounts(monkeypa
     assert check["blocking_reasons"] == reasons
     assert result["execution_ready"] is mounted
     adapter.remove.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "http_endpoint", "allowed"),
+    [
+        ("http://90.254.59.15:8000/v1", "http://90.254.59.15:8000/v1", True),
+        ("http://90.254.59.15:8000", "http://90.254.59.15:8000/v1", True),
+        ("http://90.254.59.15:8000/v1/", "http://90.254.59.15:8000/v1", True),
+        ("http://90.254.59.15:8000/v1", "http://90.254.59.15:8000", True),
+        ("http://90.254.59.15:8000/v2", "http://90.254.59.15:8000/v1", False),
+        ("http://90.254.59.15:8001/v1", "http://90.254.59.15:8000/v1", False),
+        ("http://8.8.8.8:8000/v1", "", False),
+        ("http://127.0.0.1:8000/v1", "", True),
+        ("http://10.0.0.5:8000/v1", "", True),
+        ("http://localhost:8000/v1", "", False),
+        ("http://localhost:8000/v1", "http://localhost:8000/v1", True),
+    ],
+)
+def test_plain_http_approved_endpoint_normalization(endpoint, http_endpoint, allowed):
+    hostname = urlsplit(endpoint).hostname
+    assert (
+        planning_runtime._plain_http_allowed(endpoint, hostname, {"http_endpoint": http_endpoint})
+        is allowed
+    )
+
+
+def test_collect_native_files_ignores_only_budget_overflow():
+    assert planning_runtime._collect_native_files(
+        lambda output, contract: [{"path": "predictions/model/a.jsonl"}],
+        "output",
+        {"model_abbr": "model", "case_ids": ["a"]},
+    ) == [{"path": "predictions/model/a.jsonl"}]
+    assert (
+        planning_runtime._collect_native_files(
+            lambda output, contract: (_ for _ in ()).throw(
+                ValueError("Native prediction evidence exceeds budget")
+            ),
+            "output",
+            {"model_abbr": "model", "case_ids": ["a"]},
+        )
+        == []
+    )
+    with pytest.raises(ValueError, match="Unsafe native prediction path"):
+        planning_runtime._collect_native_files(
+            lambda output, contract: (_ for _ in ()).throw(
+                ValueError("Unsafe native prediction path")
+            ),
+            "output",
+            {"model_abbr": "model", "case_ids": ["a"]},
+        )
+    assert planning_runtime._collect_native_files(lambda *_: 1 / 0, "output", None) == []
+
+
+def test_collect_native_files_real_budget_overflow(tmp_path):
+    output = tmp_path / "output"
+    predictions = output / "predictions" / "model"
+    predictions.mkdir(parents=True)
+    (predictions / "mmmu_pro.jsonl").write_bytes(b"x" * (12 * 1024 * 1024 + 1))
+    contract = {"model_abbr": "model", "case_ids": ["a"]}
+    assert (
+        planning_runtime._collect_native_files(
+            native_predictions.collect, output, contract
+        )
+        == []
+    )

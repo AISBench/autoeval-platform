@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import func, select
 
+from autoeval.evaluation.tool_dispatch import TOOLS, ToolDispatch, unified_tool_for
 from autoeval.infrastructure.config import Settings
 from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.models import EvaluationRun
@@ -365,3 +366,65 @@ def test_pier_subcommand_requires_pier_tool():
     }
     with pytest.raises(ValueError, match="Unsupported unified output contract"):
         parse_output(json.dumps(body).encode(), {"DeepSWE": ["case"]})
+
+
+@pytest.mark.parametrize(
+    ("subcommand", "unified"),
+    [
+        ("llm_accuracy", "ais_bench"),
+        ("harbor_agent", "ais_bench"),
+        ("pier_agent", "pier"),
+        ("peir", None),
+        ("llm_perf", None),
+        ("agentx", None),
+    ],
+)
+def test_unified_tool_registry_mapping(subcommand, unified):
+    task = {"dataset": "GPQA", "compilation": {"config": {"subcommand": subcommand}}}
+    assert unified_tool_for(task) == unified
+
+
+def test_unified_tool_registry_legacy_subcommand_fallback():
+    assert unified_tool_for({"dataset": "DeepSWE", "compilation": {"config": {}}}) == "ais_bench"
+    assert unified_tool_for({"dataset": "GPQA", "compilation": {}}) == "ais_bench"
+
+
+@pytest.mark.parametrize(
+    ("tool", "subcommand", "accepted"),
+    [
+        ("ais_bench", "llm_accuracy", True),
+        ("ais_bench", "harbor_agent", True),
+        ("pier", "pier_agent", True),
+        ("ais_bench", "pier_agent", False),
+        ("pier", "harbor_agent", False),
+        ("ais_bench", "llm_perf", False),
+        ("pier", "llm_accuracy", False),
+    ],
+)
+def test_unified_output_contract_uses_tool_registry(tool, subcommand, accepted):
+    body = small()
+    body["tool"] = tool
+    body["subcommand"] = subcommand
+    if accepted:
+        cases, _ = parse(body)
+        assert len(cases) == 2
+    else:
+        with pytest.raises(ValueError, match="Unsupported unified output contract"):
+            parse(body)
+
+
+def test_unified_tool_registry_accepts_future_tool(monkeypatch):
+    monkeypatch.setitem(
+        TOOLS,
+        "future_agent",
+        ToolDispatch(
+            "future", "concurrency", uses_trials=True, unified_tool="future_contract"
+        ),
+    )
+    task = {"dataset": "GPQA", "compilation": {"config": {"subcommand": "future_agent"}}}
+    assert unified_tool_for(task) == "future_contract"
+    body = small()
+    body["tool"] = "future_contract"
+    body["subcommand"] = "future_agent"
+    cases, _ = parse(body)
+    assert len(cases) == 2

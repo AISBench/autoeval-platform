@@ -24,6 +24,7 @@ from autoeval.evaluation.models import (
 )
 from autoeval.evaluation.repetitions import record_key, repetition_fields, section_key
 from autoeval.evaluation.sample_progress import report_summary, with_terminal_progress
+from autoeval.evaluation.tool_dispatch import TOOLS
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.reporting.automation_projection import project_for_report
 from autoeval.reporting.models import UnifiedCollection
@@ -270,8 +271,10 @@ def scored_summary(
             latest[case["sample_id"]] = case
     scores = [c["score"] for c in latest.values()]
     metric_conversion = "verified_case_accuracy"
+    config = (task.get("compilation") or {}).get("config") or {}
+    dispatch = TOOLS.get(config.get("subcommand"))
+    harbor = bool(dispatch and dispatch.uses_trials)
     command = task.get("compilation", {}).get("config", {}).get("subcommand")
-    harbor = command in {"harbor_agent", "pier_agent"}
     if command == "pier_agent" and task["compilation"].get("adaptor_revision"):
         summary["adaptor_revision"] = task["compilation"]["adaptor_revision"]
     required = task.get("attempts", 1)

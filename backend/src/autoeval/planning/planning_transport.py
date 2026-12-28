@@ -5,7 +5,6 @@ import asyncio
 import base64
 import errno
 import hashlib
-import importlib.metadata
 import ipaddress
 import json
 import logging
@@ -16,6 +15,7 @@ import stat
 import uuid
 from pathlib import Path, PurePosixPath
 
+import autoeval_planner
 from autoeval.evaluation.tool_dispatch import AGENT_FAMILIES
 from autoeval.planning import container_accounts, output_mount
 from autoeval.planning.debug_storage import ROOT as ARTIFACT_ROOT
@@ -204,6 +204,17 @@ print(json.dumps(payload))
 """
 
 
+def planner_package_files():
+    """Bundle the internal Planner source for remote calculation without host installs."""
+    root = Path(autoeval_planner.__file__).resolve().parent
+    files = {}
+    for path in sorted(root.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        files["deps/autoeval_planner/" + path.relative_to(root).as_posix()] = path.read_bytes()
+    return files
+
+
 def runtime_files():
     """Ship exact calculation and validation source without importing the API in containers."""
     dependencies = {}
@@ -237,9 +248,6 @@ def runtime_files():
         "debug_files.py": RUNTIME.with_name("debug_files.py").read_bytes(),
         "performance_model.py": RUNTIME.with_name("performance_model.py").read_bytes(),
         "performance_adapter.py": RUNTIME.with_name("performance_adapter.py").read_bytes(),
-        "planner-package.json": (
-            RUNTIME.parents[2] / "tool-locks" / "planner-package.json"
-        ).read_bytes(),
         "planning_calculation.py": engine.encode(),
         "repetitions.py": (PACKAGE_ROOT / "evaluation" / "repetitions.py").read_bytes(),
         "planning_contract.py": contract.encode(),
@@ -252,6 +260,7 @@ def runtime_files():
         "automation_pier.py": RUNTIME.with_name("automation_pier.py").read_bytes(),
         "process_observer.py": RUNTIME.with_name("process_observer.py").read_bytes(),
         "sample_dispatch.py": RUNTIME.with_name("sample_dispatch.py").read_bytes(),
+        **planner_package_files(),
     }
 
 
@@ -335,16 +344,6 @@ class PlanningRemoteContainer(ArtifactExecutor):
         super().__init__("docker", container_id, image_id)
         self.control = SSHExecutor(connection)
         self.files = {"job_runtime.py": self.runtime.read_bytes(), **runtime_files()}
-        from autoeval_runtime.planning_runtime import PLANNER_REVISION, installed_revision
-
-        if installed_revision("autoeval-task-planner") == PLANNER_REVISION:
-            distribution = importlib.metadata.distribution("autoeval-task-planner")
-            for item in distribution.files:
-                name = str(item).replace("\\", "/")
-                if ".." in Path(name).parts or "__pycache__" in name or name.endswith(".pyc"):
-                    continue
-                if name.startswith("autoeval_planner/") or ".dist-info/" in name:
-                    self.files["deps/" + name] = distribution.locate_file(item).read_bytes()
         sha = hashlib.sha256(b"".join(self.files[k] for k in sorted(self.files))).hexdigest()
         root = runtime_root or "/tmp/autoeval-planning-runtime"
         path = PurePosixPath(root)
@@ -592,12 +591,23 @@ class PlanningDocker(ArtifactExecutor):
     def command(self, arguments, payload=None):
         import subprocess
 
-        if self.debug_storage and arguments[0] == "exec":
+        if arguments[0] == "exec":
             index = arguments.index(self.container_id) + 1
+            if self.debug_storage:
+                arguments = [
+                    *arguments[:index],
+                    "env",
+                    f"AE_JOB_ROOT={ARTIFACT_ROOT}",
+                    *arguments[index:],
+                ]
+                index += 2
             arguments = [
                 *arguments[:index],
-                "env",
-                f"AE_JOB_ROOT={ARTIFACT_ROOT}",
+                "sh",
+                "-c",
+                'export PYTHONPATH="$1${PYTHONPATH:+:$PYTHONPATH}"; shift; exec "$@"',
+                "autoeval-runtime",
+                self.remote_dir + "/deps",
                 *arguments[index:],
             ]
         # Structured results are bounded independently from the diagnostic transport.
