@@ -270,10 +270,10 @@ def scored_summary(
             latest[case["sample_id"]] = case
     scores = [c["score"] for c in latest.values()]
     metric_conversion = "verified_case_accuracy"
-    harbor = task.get("compilation", {}).get("config", {}).get("subcommand") in {
-        "harbor_agent",
-        "pier_agent",
-    }
+    command = task.get("compilation", {}).get("config", {}).get("subcommand")
+    harbor = command in {"harbor_agent", "pier_agent"}
+    if command == "pier_agent" and task["compilation"].get("adaptor_revision"):
+        summary["adaptor_revision"] = task["compilation"]["adaptor_revision"]
     required = task.get("attempts", 1)
     multi_trial = (
         harbor
@@ -300,7 +300,11 @@ def scored_summary(
             # The pinned adaptor averages trial scores. A fixed number of trials
             # per sample gives every sample the same weight across shards.
             scores = [case["score"] for case in cases]
-            metric_conversion = "verified_harbor_trial_accuracy"
+            metric_conversion = (
+                "verified_pier_trial_accuracy"
+                if command == "pier_agent"
+                else "verified_harbor_trial_accuracy"
+            )
     if case_scores is not None:
         # Project only the trials used by this report, never later execution history.
         groups = {}

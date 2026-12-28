@@ -276,7 +276,7 @@ def _observations(directory, native, case):
     return {**totals, "process": {**case.get("process", {}), **proc}}
 
 
-def live_fields(directory, raw, text):
+def live_fields(directory, raw, text, *, legacy_zeros=True):
     """Read original events before preview redaction. Only return count metadata."""
     try:
         native = json.loads(text)
@@ -297,7 +297,7 @@ def live_fields(directory, raw, text):
         for key in ("input_tokens", "output_tokens"):
             count = number(counters.get("n_" + key))
             # The released adapter exports 0 when the optional counter is absent.
-            if raw.get(key) is None or (not previous and raw.get(key) == 0):
+            if raw.get(key) is None or (legacy_zeros and not previous and raw.get(key) == 0):
                 updates[key] = count
     except INVALID:
         return {}

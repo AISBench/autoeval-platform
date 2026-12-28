@@ -1656,9 +1656,13 @@ def attach_harbor_evidence(output, result, budget, credential=None, *, include_t
         for case, directory, text in trials:
             if legacy_counts and not case.get("process") and case.get("case_id"):
                 case.update(harbor_counts(case, "DeepSWE"))
-            fields = live_mini(directory, case, configured_tokenizer())
-            if not fields and result.get("subcommand") != "pier_agent":
-                fields = live_fields(directory, case, text)
+            # Identify the official scaffold by native Trial evidence, not the runner.
+            # Only the legacy Harbor exporter used zero for an absent counter.
+            fields = live_fields(
+                directory, case, text, legacy_zeros=result.get("subcommand") != "pier_agent"
+            )
+            if not fields:
+                fields = live_mini(directory, case, configured_tokenizer())
             if not fields:
                 continue
             target = case if "case_id" in case else case["harbor_artifact"]

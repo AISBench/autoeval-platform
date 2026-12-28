@@ -400,7 +400,8 @@ def on_disk(sample, root):
     "fault",
     ["none", "hash", "trial", "unsealed", "native", "partial", "flag", "model", "duplicate"],
 )
-def test_executor_enriches_before_preview_redaction(sample, tmp_path, monkeypatch, fault):
+@pytest.mark.parametrize("command", ["harbor_agent", "pier_agent"])
+def test_executor_enriches_before_preview_redaction(sample, tmp_path, monkeypatch, fault, command):
     from autoeval_runtime import automation_events, planning_runtime
 
     monkeypatch.setattr(automation_events, "configured_tokenizer", lambda: BINDING)
@@ -416,6 +417,8 @@ def test_executor_enriches_before_preview_redaction(sample, tmp_path, monkeypatc
         response["message"]["is_truncated"] = True
     folder = on_disk(sample, tmp_path)
     case = dict(sample.case, trial_dir="trial", score=1)
+    if command == "pier_agent":
+        case.update(input_tokens=None, output_tokens=None)
     if fault == "hash":
         (folder / "events.jsonl").write_bytes(b"bad")
     if fault == "duplicate":
@@ -424,7 +427,7 @@ def test_executor_enriches_before_preview_redaction(sample, tmp_path, monkeypatc
         case["trial_name"] = "wrong"
     if fault == "native":
         case["input_tokens"] = 777
-    result = {"subcommand": "harbor_agent", "cases": [case]}
+    result = {"subcommand": command, "cases": [case]}
     planning_runtime.attach_harbor_evidence(tmp_path, result, 100000, include_trajectories=False)
     assert case["score"] == 1
     if fault == "trial":
@@ -653,3 +656,15 @@ def test_pre_mask_resolves_adapter_observation_without_split(tmp_path, sample, m
     assert proc["events_sha256"] == sha and proc["reasoning_is_thinking"]
     assert proc["content_tokens"] == 2 and proc["other_tokens"] == 2
     assert "hidden" not in json.dumps(proc)
+
+
+def test_pier_live_zero_is_not_an_absent_counter(sample, tmp_path):
+    from autoeval_runtime import planning_runtime
+
+    on_disk(sample, tmp_path)
+    case = dict(sample.case, trial_dir="trial", input_tokens=0, output_tokens=None, score=0)
+    result = {"subcommand": "pier_agent", "cases": [case]}
+    planning_runtime.attach_harbor_evidence(tmp_path, result, 100000)
+    assert case["input_tokens"] == 0 and case["score"] == 0
+    assert "events_sha256" not in case["process"]
+    assert case["process"]["judging_seconds"] == 4

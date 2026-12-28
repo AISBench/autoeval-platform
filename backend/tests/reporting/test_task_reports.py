@@ -459,6 +459,31 @@ async def test_legacy_report_republish_is_idempotent(monkeypatch):
     assert await report_evidence_status(None, old, run, snap) == "verified"
 
 
+@pytest.mark.parametrize("runner", ["harbor", "pier"])
+def test_automationbench_named_score_uses_actual_runner(runner):
+    from autoeval.catalog.adaptor_versions import PIER_ADAPTOR
+    from autoeval.reporting.result_identity import recover_cancelled_harbor_cases
+
+    task, original, native = inputs()
+    task["attempts"] = 1
+    if runner == "pier":
+        original.update(tool="pier", subcommand="pier_agent")
+        task["compilation"]["config"]["subcommand"] = "pier_agent"
+        task["compilation"]["adaptor_revision"] = PIER_ADAPTOR
+    recovered, _ = tr.restore_native_scores(original, task, native)
+    trial = recovered["cases"][0]
+    assert trial["score_source"] == f"{runner}_native_verifier"
+    terminal = recover_cancelled_harbor_cases(task, [trial["harbor_artifact"]])
+    for output in (recovered, terminal):
+        assert output["score_source"] == f"{runner}_native_verifier_accuracy"
+        assert output["cases"][0]["score"] == 1
+        summary = tr.scored_summary(canonical_manifest(output), task, require_attempt_group=True)
+        assert summary["metric_conversion"] == f"verified_{runner}_trial_accuracy"
+        assert summary["accuracy"] == 100
+        if runner == "pier":
+            assert summary["adaptor_revision"] == PIER_ADAPTOR
+
+
 def test_follow_up_requires_all_frozen_attempts():
     task, original, native = inputs()
     task["attempts"] = 2

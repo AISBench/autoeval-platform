@@ -37,6 +37,24 @@
 | 27 | 单例最小轮次 | 不适用 | 不适用 | 86 | 80 | 19 |
 | 28 | 逐例分布有效维度 | 7/7 | 7/7 | 4/7 | 7/7 | 7/7 |
 
+## AutomationBench × Pier 实机验收
+
+**2026-12-28，远端 CLI 通过。** 用本地验收库的 Lite 首例 `automationbench-support-1587-0252fa3e9d` 和已登记的 DeepSeek 官方 `deepseek-flash` 服务，在独立 rootless Docker 中运行 Pier 0.3.1。Trial 为 `66d70894-f7e9-42bb-8ad0-da095d4beadb`，共一次尝试。没有创建平台正式报告或改写历史记录。
+
+| 验收项 | 实测结果 |
+|---|---|
+| 任务和评分 | 推理和判分均成功。Pier 完成 1 例，异常 0，重试 0。`result.json` 与 `verifier/reward.json` 的原生 `accuracy` 均为 1。平台按 `pier_native_verifier_accuracy` 复算为 100%，覆盖 1/1。 |
+| 请求预算 | 预检模型请求 0 次。实际 21/32 次均返回 HTTP 200。每次输出上限 8,192，实际最大 7,709。前 20 轮为 `tool_calls`，末轮为 `stop`，截断 0/21。 |
+| 用量 | 输入 1,051,170，输出 25,180，总量 1,076,350。原生推理与核验思考均为 16,338，只计一次。正文估算 433，其他估算 8,409。逐轮拆分通过 21/21，选中与累计用量一致。 |
+| 计时 | 21 次模型请求用时合计 99.803888 秒，原生判分 5.948448 秒。Pier 作业总时长 2 分 51 秒，含环境准备及清理。 |
+| 证据 | [Pier 终端和请求审计摘要](issue-14/v154-automation-pier-cli.png) · [指标概览与分布](issue-14/v154-automation-pier-metrics.png) · [样本与逐轮明细](issue-14/v154-automation-pier-rounds.png) |
+
+**执行范围**　复用登记节点的固定 Pier 控制镜像 `30d845a9ded0`、任务基础镜像 `8a90a0d755e2` 和适配器 `e5fc4f8f8f08bc06c933b2d0b95c34db02f26e32`。固定适配器的默认 Agent 是 Mini-SWE-Agent。验收在私有任务目录中使用其命令构造器，仅将 `--agent-import-path` 指向[验收桥接模块](../../deploy/langfuse/acceptance/pier/automation_pier.py)。绑定 Pier 原生 Trial UUID，沿用官方任务、工具、模型对话和判分脚本。使用一次性管道传入凭据，限制单任务、单并发、单次尝试，关闭 Pier、官方客户端和 SDK 重试。镜像内的[请求保护](../../deploy/langfuse/acceptance/automationbench_budget_guard.py)校验地址、模型和输出上限并记录请求结果。
+
+**核验范围**　从本地库冻结 `v4.1-flash-1017` 分词器，读取持久化 S3 并按摘要在执行器加载。适配器 `collect_pier_results` 读取结果，平台在脱敏前核对原生事件和用量。事件流 SHA-256 为 `899d7657d0c0a1ea35757cc71aa4b986b72aa4a779bcbeff9daf280caedfaa0a`。本地运行身份校验、`scored_summary`、`project_for_report` 和 `case_page`。后两张截图由 Chrome 在 v1.5.4 报告组件中回放真实聚合数据，接口传输由本地测试提供。标准编译和任务提交仍只为 DeepSWE 开放 Pier，本次未验证网页提交、Temporal 派发和正式报告入库。
+
+在 `backend/` 运行 `uv run pytest -q tests/evaluation/test_automation_pier.py tests/reporting/test_automation_backfill.py tests/reporting/test_task_reports.py` 可离线复验桥接、事件和评分逻辑。覆盖身份或摘要冲突、缺失计数、真实零值、异常清理、终态恢复和判分来源。
+
 ## v1.5.4 兼容性验收
 
 [修复提交 ac08186](https://github.com/AISBench/autoeval-platform/commit/ac081867245ec3b10477186aa74eaef3c0ffc20d) 对应 [16 条检视意见](https://github.com/AISBench/autoeval-platform/pull/25#pullrequestreview-6525550563)。以下各项在所列范围内通过。服务换版、固定 ID、网关地址及索引环境边界见[升级说明](../operations/platform-update.md)。
@@ -58,7 +76,7 @@
 | [R13 · 空选优证据](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016498) | 浅校验将缺省、null 和空对象视为无选优证据，保留索引与样本数校验。实测 null 和空对象均未读取单例对象，显式深校验与非空选优仍会回读。 | [图 3](issue-14/v154-compat.png) |
 | [R14 · 旧尝试投影](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016505) | 冻结和累计前校验历史尝试结构。缺少 usage 或 rounds 时回退到可核验的原尝试字段。发布回归保留选中 10、累计 20 Token 和原准确率，输入元数据未改写。 | [图 3](issue-14/v154-compat.png) |
 | [R15 · 分词器并发](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016508) | S3 读取和分词器解析已移出全局锁，写回时复查同键并保留四项 LRU 上限。阻塞一个键的读取时另一键可先完成，另行通过真实归档的分词回查。 | [图 3](issue-14/v154-compat.png) |
-| [R16 · Pier 事件](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016514) | 发布与回填统一采用派发层的 `AGENT_SUBCOMMANDS`，AutomationBench 的两个子命令都查 events。原始、脱敏和冲突证据契约均通过。真实归档覆盖 AutomationBench Harbor 与 DeepSWE Pier，未把它们计为 AutomationBench Pier 实机组合。 | [图 3](issue-14/v154-compat.png) |
+| [R16 · Pier 事件](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016514) | 发布与回填统一采用派发层的 `AGENT_SUBCOMMANDS`，AutomationBench 的两个子命令都查 events。原始、脱敏和冲突证据契约均通过。AutomationBench × Pier 远端官方 Agent 和判分通过，21/21 轮完整。 | [实机记录](#automationbench--pier-实机验收) |
 
 ### 复验与证据
 
@@ -68,7 +86,7 @@
 4. **真实存储**　在隔离 PostgreSQL 使用 `AE_CORE_POSTGRES_TEST=1` 和本机持久化 S3 独立临时桶，开启 `AE_R12_S3_TEST=1` 运行 `tests/configuration/test_targets.py` 与 `tests/recovery/test_resume_postgres.py`，13 项通过。后者分别走测试存储和真实 S3，执行器使用固定输入。核对取消、恢复、原索引、续跑选中尝试和正式成绩。[图 4 · 接口与恢复](issue-14/v154-postgres-s3.png)
 5. **历史只读**　从原库复制的数据库直接升级到唯一终点，两次运行 `--scan-all --enrich-existing` 预览，未使用 `--apply`。原库和副本 63 份报告在原有字段上的摘要相同，见下方真实归档记录。用本地只读 API、持久化 S3 和 v1.5.4 前端复验 8 份真实报告，核对筛选、选中及累计用量、监控终态与逐轮明细。[图 5 · GPQA 分布筛选与明细](issue-14/v154-filtered.png)
 
-Ruff、前端边界及构建通过，Vite 仍提醒主包超过 500 kB。默认 pytest 604 通过、75 跳过，需浏览器或外部基础设施的专项按环境开关单独运行。Chrome 27 通过，其中真实归档只读 2 项、模拟接口 25 项。重拍的 21 张过程指标截图中，20 张与前版逐字节一致，复用同名文件。其余实时运行画面沿用此前的远端验收。未升级共享站点。
+Ruff、前端边界及构建通过，Vite 仍提醒主包超过 500 kB。默认 pytest 619 通过、75 跳过，需浏览器或外部基础设施的专项按环境开关单独运行。Chrome 27 通过，其中真实归档只读 2 项、模拟接口 25 项。重拍的 21 张过程指标截图中，20 张与前版逐字节一致，复用同名文件。其余实时运行画面沿用此前的远端验收。未升级共享站点。
 
 ## 计分与过程指标回归
 
