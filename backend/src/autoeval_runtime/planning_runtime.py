@@ -352,6 +352,139 @@ def approved_harbor_origin(params):
     return None
 
 
+def automation_pier_settings(params):
+    """Validate the controlled HTTP client before any model request."""
+    from urllib.parse import urlsplit
+
+    options = params.get("agent_env") or {}
+    models = params.get("model_names")
+    base = (params.get("api_base") or "").rstrip("/")
+    target = urlsplit(base)
+    limits = {"AE_AUTOMATION_MAX_REQUESTS": 32, "AE_AUTOMATION_MAX_OUTPUT_TOKENS": 8192}
+    if (
+        not isinstance(options, dict)
+        or options.keys() - limits.keys()
+        or params.get("environment_env")
+        or params.get("max_retries", 0) != 0
+        or params.get("n_attempts", 1) != 1
+        or not isinstance(models, list)
+        or len(models) != 1
+        or not isinstance(models[0], str)
+        or not models[0]
+        or target.scheme != "https"
+        or not target.hostname
+        or target.username is not None
+        or target.query
+        or target.fragment
+    ):
+        raise AutomationSamplingMismatch("automationbench_sampling_mismatch")
+    settings = {
+        "AE_ACCEPTANCE_API_BASE": base,
+        "AE_ACCEPTANCE_MODEL": models[0].removeprefix("openai/"),
+        "AE_ACCEPTANCE_EFFORT": "high",
+    }
+    for key, maximum in limits.items():
+        raw = str(options.get(key, maximum))
+        if not raw.isascii() or not raw.isdecimal() or not 0 < int(raw) <= maximum:
+            raise AutomationSamplingMismatch("automationbench_sampling_mismatch")
+        settings[key.replace("AUTOMATION", "ACCEPTANCE")] = raw
+    for key, value in settings.items():
+        if os.getenv(key, value).rstrip("/") != value:
+            raise AutomationSamplingMismatch("automationbench_sampling_mismatch")
+    return settings
+
+
+def automation_pier_tasks(params, case_ids, destination=None):
+    """Use the loaded offline base only for the supported COPY-only task format."""
+    import tomllib
+
+    names = params.get("task_names")
+    if (
+        not isinstance(names, list)
+        or not names
+        or names != case_ids
+        or len(set(names)) != len(names)
+    ):
+        raise ValueError("AutomationBench task selection mismatch")
+    root = Path(params["path"]).resolve(strict=True)
+    for name in names:
+        if not name or name in (".", "..") or Path(name).name != name:
+            raise ValueError("Invalid task name")
+        task = root / name
+        if task.is_symlink() or any(item.is_symlink() for item in task.rglob("*")):
+            raise ValueError("Invalid task path")
+        raw = (task / "task.toml").read_text(encoding="utf-8")
+        definition = tomllib.loads(raw)
+        if definition["task"]["name"] != "automationbench/" + name:
+            raise ValueError("AutomationBench task identity mismatch")
+        for file in (
+            "tests/test.sh",
+            "tests/evaluation_input.json",
+            "environment/runtime_input.json",
+            "environment/official_record.json",
+        ):
+            if not (task / file).is_file():
+                raise ValueError("AutomationBench input missing")
+        lines = (task / "environment/Dockerfile").read_text(encoding="utf-8").splitlines()
+        if (
+            len(lines) != 3
+            or not lines[0].startswith("FROM ")
+            or lines[1:]
+            != ["COPY runtime_input.json official_record.json /opt/task/", "WORKDIR /opt/task"]
+            or "[environment]" not in raw
+            or definition.get("environment", {}).get("docker_image")
+        ):
+            raise ValueError("Unsupported AutomationBench task image")
+        image = lines[0][5:].strip()
+        if os.getenv("AE_PIER_TASK_IMAGE", image) != image:
+            raise ValueError("AutomationBench image differs from the frozen template")
+        if not image or image.startswith("-") or len(image.split()) != 1:
+            raise ValueError("Invalid task image")
+        if destination is not None:
+            subprocess.run(
+                ["docker", "image", "inspect", image], check=True, capture_output=True, timeout=30
+            )
+            copy = shutil.copytree(task, destination / name)
+            # Never edit the registered, read-only dataset. Bind the already
+            # loaded base image and copy both inputs from the trial setup.
+            (copy / "task.toml").write_text(
+                raw.replace(
+                    "[environment]", "[environment]\ndocker_image = " + json.dumps(image), 1
+                ),
+                encoding="utf-8",
+            )
+
+
+def configure_automation_pier(params, contract, secret_path, environment, compatibility, command):
+    environment.update(automation_pier_settings(params))
+    destination = secret_path.parent / "automation-tasks"
+    # For a full manifest there may be no explicit tool-side filter.
+    params.setdefault("task_names", contract["case_ids"])
+    automation_pier_tasks(params, contract["case_ids"], destination)
+    params.update(path=str(destination), api_key="private-runtime-credential")
+    environment["AE_PIER_CREDENTIAL_FILE"] = str(secret_path)
+    with (compatibility / "sitecustomize.py").open("a", encoding="utf-8") as stream:
+        stream.write(
+            "import os, sys\n"
+            "if os.path.basename(sys.argv[0]) == 'pier' and sys.argv[1:2] == ['run']:\n"
+            "    from pier.trial.trial import Trial\n"
+            "    from automation_pier import bind_trial\n"
+            "    bind_trial(Trial)\n"
+        )
+    # The pinned adapter has a fixed default controller. Select the official
+    # worker only in this CLI process, retaining its arguments and collector.
+    return [
+        sys.executable,
+        "-c",
+        (
+            "from autoeval_adaptor.tools.pier import pier_agent; "
+            "pier_agent.AGENT_IMPORT_PATH='automation_pier:AutomationBenchOfficialAgent'; "
+            "from autoeval_adaptor.cli import main; raise SystemExit(main())"
+        ),
+        *command[command.index("--config") :],
+    ]
+
+
 def prepare_automation_sampling(params):
     """Route the official scaffold explicitly and respect the image's HTTP budget guard."""
     from urllib.parse import urlsplit
@@ -1035,6 +1168,10 @@ def inspect_dataset(task, *, networks, validated, endpoint_probes=None):
             else None
         )
         try:
+            if subcommand == "pier_agent" and task["dataset"] == "AutomationBench":
+                automation_pier_settings(params)
+                if params.get("task_names"):
+                    automation_pier_tasks(params, params["task_names"])
             if not agent_bundle_available(params.get("deps_path")):
                 reasons.append("harbor_agent_bundle_unavailable")
             elif not check_tool_environment(
@@ -1047,7 +1184,7 @@ def inspect_dataset(task, *, networks, validated, endpoint_probes=None):
                 reasons.append("task_selection_preflight_failed")
         except AutomationSamplingMismatch:
             reasons.append("automationbench_sampling_mismatch")
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except (OSError, KeyError, ValueError, subprocess.SubprocessError):
             reasons.append("tool_environment_preflight_unavailable")
     if task["dataset"] in {"DeepSWE", "AutomationBench"} and not networks:
         reasons.append("harbor_network_unavailable")
@@ -2232,6 +2369,10 @@ def execute(folder, spec):
             scope_harbor_compose(folder, environment)
         if config.get("subcommand") == "pier_agent":
             harbor_contract = spec.get("harbor_dispatch_contract")
+            if harbor_contract and harbor_contract.get("dataset") == "AutomationBench":
+                command = configure_automation_pier(
+                    config["params"], harbor_contract, secret_path, environment, compatibility, command
+                )
             if observe and harbor_contract:
                 with (compatibility / "sitecustomize.py").open("a", encoding="utf-8") as stream:
                     stream.write(

@@ -55,6 +55,14 @@ DEFAULT_CONTRACTS = {
         "scorer_sha256": "57f53960a3407b0458205efd19c499f5e8ba16f4fc8efd57d942b73c169f8022",
         "parallelism_owner": "tool",
     },
+    ("AutomationBench", "pier"): {
+        "family": "pier",
+        "source_url": "https://github.com/datacurve-ai/pier",
+        "revision": "df89f994623a0a6a57229103b6fe910766693c30",
+        "scorer_reference": "automationbench_adapter/evaluator.py",
+        "scorer_sha256": "9e89a929dcf21270d71469d4e051e2e89cad6f55054098dcce3896103f2e0f9e",
+        "parallelism_owner": "tool",
+    },
     ("AutomationBench", "harbor"): {
         "family": "harbor",
         "source_url": "https://github.com/AISBench/benchmark",

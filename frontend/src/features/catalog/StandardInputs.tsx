@@ -126,7 +126,7 @@ function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersio
   }, []);
   const [editedPaths, setEditedPaths] = useState<Record<string, string>>({});
   const lockedRoot = standardPath("ais_bench_root");
-  const sharedImage = execution === "docker" ? resources.find(row => row.shared_image)?.shared_image : undefined;
+  const sharedImage = !pier && execution === "docker" ? resources.find(row => row.shared_image)?.shared_image : undefined;
   const dataset = entry.mapping?.dataset || (entry.benchmark === "GPQA_Diamond" ? "GPQA" : entry.benchmark);
   const mountTargets = new Set(resources.flatMap(row =>
     row.shared_image && sharedImage ? (row.datasets?.[dataset]?.mounts || []).map(mount => mount.target) : []));
@@ -142,7 +142,7 @@ function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersio
     const roots = new Map(selectedIds.map(id => [id, new Set<string>()]));
     for (const row of saved) {
       const runtime = row.runtime_config;
-      if (!row.input_ready || row.config.subcommand !== (agentDataset ? "harbor_agent" : "llm_accuracy")
+      if (!row.input_ready || row.config.subcommand !== standardSubcommand
           || !Array.isArray(runtime?.resource_ids)) continue;
       const params = { ...row.config.params, ...runtime };
       if (params.execution === execution && typeof params.ais_bench_root === "string" && params.ais_bench_root.startsWith("/")) {
@@ -255,6 +255,7 @@ function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersio
       </select></label>
       </section>
       <section className="input-fields"><h3>执行环境</h3>
+        {pier && <p className="notice">Pier · {entry.benchmark === "AutomationBench" ? "AutomationBench 官方 Agent 和判分器" : "Mini-SWE-Agent"}。请选择已登记 Pier 镜像和对应任务目录的节点。</p>}
         {!sharedImage && <div className="input-resource-picker">
         <ResourceMultiSelect hosts={hosts} value={resourceIds} showChips allowBindingSelection onChange={ids => {
           setResourceIds(ids); setToolRoot(null); changed();

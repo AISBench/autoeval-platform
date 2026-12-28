@@ -709,7 +709,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
             options={versions}
             snapshots={snapshots.map(c => ({
               id: `snapshot:${c.id}`,
-              label: `快照 · ${c.display_name || c.standard_version_name || c.runtime_config?.execution || "已保存"} · ${c.id.slice(0, 8)}`,
+              label: `${c.config.subcommand === "pier_agent" ? "Pier 快照" : "快照"} · ${c.display_name || c.standard_version_name || c.runtime_config?.execution || "已保存"} · ${c.id.slice(0, 8)}`,
             }))}
             onChange={value => {
               const snapshot = snapshots.find(c => `snapshot:${c.id}` === value);
@@ -736,7 +736,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
           {active && planned && <small>{hostNames.get(planned.assigned_resource_id)} · {planned.execution_mode}
             {planned.blocking_reasons.length ? " · " + describePreflight(planned.blocking_reasons)
               : planned.readonly_mounts?.map(m => <span key={typeof m === "string" ? m : m.target}> · {typeof m === "string" ? m : m.target}</span>)}</small>}
-          {active && chosenConfig && assigned && check?.tool_revision && <small className="muted">AISBench {check.tool_revision.slice(0, 12)}</small>}
+          {active && chosenConfig && assigned && check?.tool_revision && <small className="muted">{chosenConfig.config.subcommand === "pier_agent" ? "Pier" : "AISBench"} {check.tool_revision.slice(0, 12)}</small>}
         </td>
         <td data-label="样本范围">
           <DatasetSelect label={`${d} 样本范围`} disabled={!active || availableManifests.length === 0}

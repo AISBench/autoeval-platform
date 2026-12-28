@@ -31,11 +31,11 @@ STANDARD = {
 }
 
 
-def _bundle(standard=None):
+def _bundle(standard=None, benchmark="DeepSWE"):
     raw = json.dumps(standard or STANDARD)
     return Bundle(
         revision="87ce00512fd838cc6e6cd279d6e3a8fe45401463",
-        files={"Fixture/DeepSWE/standard_config.json": raw},
+        files={f"Fixture/{benchmark}/standard_config.json": raw},
     )
 
 
@@ -61,6 +61,39 @@ def test_discover_accepts_pier_subcommand_for_deepswe():
     assert entry["benchmark"] == "DeepSWE"
     assert entry["subcommand"] == "pier_agent"
     assert entry["mapping"]["subcommand"] == "harbor_agent"
+
+
+def test_automation_pier_compilation_isolated_from_harbor(monkeypatch):
+    from autoeval.catalog import standard_environment
+    from autoeval.resources.dataset_catalog import DEFAULT_CONTRACTS
+    from autoeval.resources.deployment_templates import scenario_for_benchmark
+
+    node = uuid.uuid4()
+    config = {str(node): {"datasets": {"AutomationBench": []}, "executors": {}}}
+    monkeypatch.setattr(standard_environment, "planning_config", lambda settings: config)
+    entry = discover(_bundle(benchmark="AutomationBench"))[0]
+    body = _body(resource_ids=[node])
+    history = [
+        {
+            "config": {"subcommand": "harbor_agent", "params": {"ais_bench_root": "/other"}},
+            "runtime_config": {"execution": "docker", "resource_ids": [str(node)]},
+        }
+    ]
+    with pytest.raises(ValueError, match="Pier"):
+        standard_environment.repository_environment(entry, body, None, [node], history)
+    contract = DEFAULT_CONTRACTS[("AutomationBench", "pier")]
+    config[str(node)]["executors"]["pier@" + contract["revision"]] = {"image_id": "image"}
+    resolved = standard_environment.repository_environment(entry, body, None, [node], history)
+    assert resolved.tool_root is None
+    assert scenario_for_benchmark("AutomationBench") == ("AutomationBench", "harbor_agent")
+    assert scenario_for_benchmark("AutomationBench", entry["subcommand"]) == (
+        "AutomationBench",
+        "pier_agent",
+    )
+    result = compile_config(entry, resolved, _target())
+    assert result["input_ready"] and result["adaptor_revision"] == PIER_ADAPTOR
+    assert result["config"]["subcommand"] == "pier_agent"
+    assert "ais_bench_root" not in result["config"]["params"]
 
 
 def test_discover_rejects_unknown_subcommand():
@@ -105,9 +138,7 @@ def test_compile_pier_requires_task_path():
 
 def test_validate_config_rejects_cross_tool_subcommand():
     with pytest.raises(ValueError, match="tool/subcommand/params"):
-        validate_config(
-            {"tool": "pier", "subcommand": "harbor_agent", "params": {}}
-        )
+        validate_config({"tool": "pier", "subcommand": "harbor_agent", "params": {}})
     validate_config({"tool": "pier", "subcommand": "pier_agent", "params": {}})
 
 

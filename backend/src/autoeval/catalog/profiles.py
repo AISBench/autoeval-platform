@@ -348,12 +348,13 @@ async def register_profile(body: ProfileInput, request: Request):
                 body.tool.family in {"harbor", "pier"}
             ):
                 raise HTTPException(422, "Dataset and tool family do not match")
-            if body.tool.family == "pier" and body.dataset_name != "DeepSWE":
-                raise HTTPException(422, "Pier agent evaluates DeepSWE only")
             if body.compilation_id is not None:
                 compilation = await session.get(StandardInputCompilation, body.compilation_id)
                 if compilation is None:
                     raise HTTPException(404, "Execution compilation not found")
+                command = compilation.payload["config"]["subcommand"]
+                if PROFILE_FAMILY_BY_SUBCOMMAND.get(command) != body.tool.family:
+                    raise HTTPException(422, "Compilation tool family mismatch")
                 source = await session.get(StandardInputVersion, compilation.input_id)
                 benchmark = "GPQA_Diamond" if body.dataset_name == "GPQA" else body.dataset_name
                 if source is None or source.benchmark != benchmark:

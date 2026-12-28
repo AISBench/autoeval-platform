@@ -27,7 +27,7 @@ BENCHMARK_SUBCOMMANDS = {
     "GPQA_Diamond": ("llm_accuracy",),
     "MMMU-Pro": ("llm_accuracy",),
     "DeepSWE": ("harbor_agent", "pier_agent"),
-    "AutomationBench": ("harbor_agent",),
+    "AutomationBench": ("harbor_agent", "pier_agent"),
 }
 TOOL_BY_SUBCOMMAND = {
     "llm_accuracy": "ais_bench",

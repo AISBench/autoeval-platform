@@ -152,8 +152,6 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
         agent_family = config["subcommand"] in {"harbor_agent", "pier_agent"}
         if (spec.dataset in {"DeepSWE", "AutomationBench"}) != agent_family:
             raise HTTPException(422, "Dataset tool family mismatch")
-        if config["subcommand"] == "pier_agent" and spec.dataset != "DeepSWE":
-            raise HTTPException(422, "Pier agent evaluates DeepSWE only")
         from autoeval.planning.planning_transport import select_execution_template
 
         assignment = select_execution_template(

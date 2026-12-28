@@ -1,4 +1,4 @@
-"""One-shot Pier 0.3.1 bridge to the pinned AutomationBench official worker."""
+"""Pier 0.3.1 bridge to the pinned AutomationBench official worker."""
 
 import asyncio
 import hashlib
@@ -65,13 +65,13 @@ def bind_trial(trial):
     trial._execute_agent = run
 
 
-def usage(folder, trial_id):
+def usage(folder, trial_id, model=MODEL, limit=LIMIT):
     """Only supply native totals to Pier for a sealed, matching worker output."""
     completion = json.loads((folder / "completion.json").read_bytes())
     data = (folder / "events.jsonl").read_bytes()
     if (
         completion["trial_id"] != trial_id
-        or completion["model"] != MODEL
+        or completion["model"] != model
         or completion["termination"] != "completed"
         or hashlib.sha256(data).hexdigest() != completion["files"]["events.jsonl"]
     ):
@@ -82,7 +82,7 @@ def usage(folder, trial_id):
     if any(e["trial_id"] != trial_id or e["sequence"] != i for i, e in enumerate(events, 1)):
         raise ValueError("Mismatched event stream")
     rows = [e["response"] for e in events if e["kind"] == "model_response"]
-    if not 0 < len(rows) <= LIMIT or len({r["id"] for r in rows}) != len(rows):
+    if not 0 < len(rows) <= limit or len({r["id"] for r in rows}) != len(rows):
         raise ValueError("Unexpected number of responses")
 
     def total(field):
@@ -105,8 +105,20 @@ class AutomationBenchOfficialAgent(BaseAgent):
         return "0.1.0"
 
     async def setup(self, environment):
-        if self._parsed_model_name != MODEL or not environment.capabilities.mounted:
-            raise ValueError("Requires the registered Flash model and mounted logs")
+        if (
+            self._parsed_model_name != os.environ.get("AE_ACCEPTANCE_MODEL", MODEL)
+            or not environment.capabilities.mounted
+        ):
+            raise ValueError("Requires the registered model and mounted logs")
+        if "AE_PIER_CREDENTIAL_FILE" in os.environ:
+            # The registered offline image is the base in the task Dockerfile.
+            # Materialize only its two COPY inputs in the isolated trial container.
+            if (await environment.exec("mkdir -p /opt/task")).return_code:
+                raise RuntimeError("Cannot prepare AutomationBench task inputs")
+            for name in ("runtime_input.json", "official_record.json"):
+                await environment.upload_file(
+                    environment.environment_dir / name, "/opt/task/" + name
+                )
         result = await environment.exec(
             "python -c 'import automationbench.runner, automationbench_adapter.runtime'"
         )
@@ -115,15 +127,18 @@ class AutomationBenchOfficialAgent(BaseAgent):
 
     async def run(self, instruction, environment, context):
         # The official runtime obtains the original messages from the task image.
+        env = {k: os.environ[k] for k in ENV} if "AE_PIER_CREDENTIAL_FILE" in os.environ else ENV
+        limit = int(env["AE_ACCEPTANCE_MAX_REQUESTS"])
+        output = int(env["AE_ACCEPTANCE_MAX_OUTPUT_TOKENS"])
         config = {
-            "model": MODEL,
-            "base_url": BASE,
+            "model": env["AE_ACCEPTANCE_MODEL"],
+            "base_url": env["AE_ACCEPTANCE_API_BASE"],
             "sampling_args": {
-                "max_tokens": OUTPUT,
+                "max_tokens": output,
                 "extra_body": {
-                    "max_tokens": OUTPUT,
+                    "max_tokens": output,
                     "thinking": {"type": "enabled"},
-                    "reasoning_effort": ENV["AE_ACCEPTANCE_EFFORT"],
+                    "reasoning_effort": env["AE_ACCEPTANCE_EFFORT"],
                 },
             },
         }
@@ -148,17 +163,20 @@ class AutomationBenchOfficialAgent(BaseAgent):
             ]
         )
         try:
-            # Consume a single private pipe. Never put the credential in CLI args,
-            # the Pier job configuration, the shared task volume or an exec command.
-            with os.fdopen(int(os.environ.pop("AE_PIER_KEY_FD")), "rb") as pipe:
-                key = pipe.read(1024).strip()
-            if not key or len(key) == 1024:
+            # Only the controller sees the platform's private credential file.
+            # The standalone CLI accepts a one-shot pipe instead.
+            if credential := os.environ.get("AE_PIER_CREDENTIAL_FILE"):
+                key = json.loads(Path(credential).read_bytes())["value"].encode().strip()
+            else:
+                with os.fdopen(int(os.environ.pop("AE_PIER_KEY_FD")), "rb") as pipe:
+                    key = pipe.read(1024).strip()
+            if not key or len(key) >= 1024:
                 raise ValueError("Missing or invalid one-shot input")
             with tempfile.NamedTemporaryFile(dir="/tmp") as source:
                 source.write(key)
                 source.flush()
                 await environment.upload_file(Path(source.name), target)
-            result = await environment.exec(command, env=ENV)
+            result = await environment.exec(command, env=env)
             if result.return_code:
                 raise RuntimeError("Official worker did not complete")
         finally:
@@ -175,4 +193,6 @@ class AutomationBenchOfficialAgent(BaseAgent):
                 raise
             if stopped.return_code:
                 raise RuntimeError("Worker shutdown not confirmed")
-        context.n_input_tokens, context.n_output_tokens = usage(self.logs_dir, trial_id)
+        context.n_input_tokens, context.n_output_tokens = usage(
+            self.logs_dir, trial_id, config["model"], limit
+        )

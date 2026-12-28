@@ -30,7 +30,7 @@ def repository_environment(
     legacy = set()
     for resource_id in body.resource_ids or registered:
         node = config.get(str(resource_id), {})
-        if "datasets" in node:
+        if "datasets" in node and family != "pier":
             if body.execution != "docker" or dataset not in node["datasets"]:
                 continue
             image = SharedImage.model_validate(config["aisbench_runtime"])
@@ -53,6 +53,8 @@ def repository_environment(
     bindings = []
     matched_ids = set()
     for saved in history:
+        if saved["config"].get("subcommand", default_subcommand) != subcommand:
+            continue
         runtime = saved.get("runtime_config") or {}
         ids = set(runtime.get("resource_ids", []))
         if ids & legacy:
@@ -121,7 +123,9 @@ def repository_environment(
             raise ValueError("候选资源登记了多个数据目录，请选择资源或在配置详情指定目录")
         if not root and len(roots) > 1:
             raise ValueError("候选资源使用不同的 AISBench 源码目录，请选择资源或指定目录")
-    if body.resource_ids and not (root or roots) and not deployed:
+    if body.resource_ids and not deployed and (
+        not legacy if family == "pier" else not (root or roots)
+    ):
         label = {"harbor": "Harbor", "pier": "Pier"}.get(family, "AISBench")
         raise ValueError(
             f"所选服务器没有登记 {dataset} 的 {label} 执行模板或源码目录；"
@@ -134,4 +138,5 @@ def repository_environment(
     }
     if using_legacy and not body.resource_ids:
         updates["resource_ids"] = sorted(matched_ids)
-    return type(body).model_validate({**body.model_dump(), **updates})
+    # Preserve omitted fields, especially the adapter chosen by repository_body.
+    return type(body).model_validate({**body.model_dump(exclude_unset=True), **updates})

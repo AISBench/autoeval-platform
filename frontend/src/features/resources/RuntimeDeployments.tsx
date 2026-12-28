@@ -131,7 +131,7 @@ type LogRow = {
 const SCENARIOS = [
   { value: "all", label: "全部场景" },
   { value: "harbor_agent", label: "Harbor Agent（离线 agent-deps）" },
-  { value: "pier_agent", label: "Pier Agent（内置 mini-swe-agent）" },
+  { value: "pier_agent", label: "Pier Agent（按数据集选择 Agent）" },
   { value: "llm_accuracy", label: "LLM 精度（GPQA / MMMU-Pro）" },
 ];
 

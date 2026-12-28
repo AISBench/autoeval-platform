@@ -1,4 +1,4 @@
-"""Offline checks of the acceptance-only bridge. No Pier install or API access."""
+"""Offline checks of the Pier bridge. No Pier install or API access."""
 
 import hashlib
 import json
@@ -17,9 +17,7 @@ import pytest
 @pytest.fixture
 def bridge(monkeypatch):
     monkeypatch.setitem(sys.modules, "pier.agents.base", SimpleNamespace(BaseAgent=object))
-    script = (
-        Path(__file__).resolve().parents[3] / "deploy/langfuse/acceptance/pier/automation_pier.py"
-    )
+    script = Path(__file__).resolve().parents[2] / "src/autoeval_runtime/automation_pier.py"
     return runpy.run_path(str(script))
 
 
@@ -109,4 +107,128 @@ async def test_pier_worker_one_shot(bridge, tmp_path, monkeypatch, failure):
     config = json.loads(args[-1])
     assert config["base_url"] == "https://api.deepseek.com"
     assert config["sampling_args"]["extra_body"]["max_tokens"] == 8192
+    assert not env.upload_file.await_args.args[0].exists()
+
+
+def _official_params(tmp_path):
+    return {
+        "api_base": "https://api.example.org/v1",
+        "model_names": ["flash"],
+        "agent_env": {
+            "AE_AUTOMATION_MAX_REQUESTS": "28",
+            "AE_AUTOMATION_MAX_OUTPUT_TOKENS": "8192",
+        },
+        "task_names": ["sample"],
+        "path": str(tmp_path),
+    }
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"max_retries": 1},
+        {"n_attempts": 2},
+        {"api_base": "http://example.org"},
+        {"api_base": "https://user@example.org"},
+        {"environment_env": {"PYTHONPATH": "/other"}},
+        {"agent_env": {"AE_AUTOMATION_MAX_OUTPUT_TOKENS": "8193"}},
+        {"agent_env": {"AE_AUTOMATION_MAX_REQUESTS": "0"}},
+        {"agent_env": {"OPENAI_API_BASE": "https://other.example.org"}},
+    ],
+)
+def test_official_config_rejects_untrusted_overrides(tmp_path, override):
+    from autoeval_runtime import planning_runtime as rt
+
+    with pytest.raises(rt.AutomationSamplingMismatch):
+        rt.automation_pier_settings({**_official_params(tmp_path), **override})
+
+
+def test_official_runtime_freezes_selection_and_reuses_image(tmp_path, monkeypatch):
+    from autoeval.planning.planning_transport import runtime_files
+    from autoeval_runtime import planning_runtime as rt
+
+    assert "automation_pier.py" in runtime_files()
+    params = _official_params(tmp_path)
+    folder = tmp_path / "sample"
+    folder.mkdir()
+    toml = '[task]\nname = "automationbench/sample"\n[environment]\ncpus = 1\n'
+    (folder / "task.toml").write_text(toml)
+    for file in (
+        "tests/test.sh",
+        "tests/evaluation_input.json",
+        "environment/runtime_input.json",
+        "environment/official_record.json",
+    ):
+        path = folder / file
+        path.parent.mkdir(exist_ok=True)
+        path.touch()
+    dockerfile = folder / "environment/Dockerfile"
+    dockerfile.write_text(
+        "FROM worker:local\nCOPY runtime_input.json official_record.json /opt/task/\nWORKDIR /opt/task\n"
+    )
+    with pytest.raises(ValueError, match="selection"):
+        rt.automation_pier_tasks(params, ["other"])
+    monkeypatch.setenv("AE_PIER_TASK_IMAGE", "unexpected:tag")
+    with pytest.raises(ValueError, match="frozen template"):
+        rt.automation_pier_tasks(params, ["sample"])
+    monkeypatch.setenv("AE_PIER_TASK_IMAGE", "worker:local")
+    calls = []
+    monkeypatch.setattr(rt.subprocess, "run", lambda cmd, **kwargs: calls.append(cmd))
+    env = {}
+    command = rt.configure_automation_pier(
+        params,
+        {"case_ids": ["sample"]},
+        tmp_path / "secret",
+        env,
+        tmp_path,
+        ["autoeval-adaptor", "--config", "private", "--local", "--python", "/pier/python"],
+    )
+    assert "AutomationBenchOfficialAgent" in command[2]
+    assert command[3:] == ["--config", "private", "--local", "--python", "/pier/python"]
+    assert calls == [["docker", "image", "inspect", "worker:local"]]
+    assert env["AE_ACCEPTANCE_MAX_REQUESTS"] == "28"
+    assert env["AE_ACCEPTANCE_MODEL"] == "flash"
+    assert env["AE_ACCEPTANCE_API_BASE"] == "https://api.example.org/v1"
+    assert "bind_trial" in (tmp_path / "sitecustomize.py").read_text()
+    assert (folder / "task.toml").read_text() == toml
+    assert (
+        'docker_image = "worker:local"' in (Path(params["path"]) / "sample/task.toml").read_text()
+    )
+    dockerfile.write_text("FROM other\nRUN false\n")
+    with pytest.raises(ValueError, match="image"):
+        rt.automation_pier_tasks(_official_params(tmp_path), ["sample"])
+
+
+async def test_official_web_worker_private_input(bridge, tmp_path, monkeypatch):
+    agent = bridge["AutomationBenchOfficialAgent"]()
+    agent.logs_dir = tmp_path
+    agent.trial_id = str(uuid4())
+    agent._parsed_model_name = "deepseek-flash"
+    seal(tmp_path, agent.trial_id)
+    secret = tmp_path / "private.json"
+    secret.write_text(json.dumps({"value": "offline-placeholder"}))
+    for name, value in bridge["ENV"].items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("AE_PIER_CREDENTIAL_FILE", str(secret))
+    monkeypatch.setenv("AE_ACCEPTANCE_API_BASE", "https://api.example.org/v1")
+    monkeypatch.setenv("AE_ACCEPTANCE_MAX_REQUESTS", "28")
+    temp = bridge["tempfile"]
+    create = temp.NamedTemporaryFile
+    monkeypatch.setattr(temp, "NamedTemporaryFile", lambda **kw: create(dir=tmp_path))
+    env = SimpleNamespace(
+        environment_dir=tmp_path,
+        capabilities=SimpleNamespace(mounted=True),
+        upload_file=AsyncMock(),
+        exec=AsyncMock(return_value=SimpleNamespace(return_code=0)),
+    )
+    await agent.setup(env)
+    await agent.run("unused", env, SimpleNamespace())
+    assert [c.args[1] for c in env.upload_file.await_args_list[:2]] == [
+        "/opt/task/runtime_input.json",
+        "/opt/task/official_record.json",
+    ]
+    start = env.exec.await_args_list[-2]
+    assert "offline-placeholder" not in str(env.exec.await_args_list)
+    assert start.kwargs["env"]["AE_ACCEPTANCE_MAX_REQUESTS"] == "28"
+    assert "https://api.example.org/v1" in start.args[0]
     assert not env.upload_file.await_args.args[0].exists()

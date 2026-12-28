@@ -249,6 +249,7 @@ def runtime_files():
         "mini_events.py": RUNTIME.with_name("mini_events.py").read_bytes(),
         "automation_events.py": RUNTIME.with_name("automation_events.py").read_bytes(),
         "process_counts.py": RUNTIME.with_name("process_counts.py").read_bytes(),
+        "automation_pier.py": RUNTIME.with_name("automation_pier.py").read_bytes(),
         "process_observer.py": RUNTIME.with_name("process_observer.py").read_bytes(),
         "sample_dispatch.py": RUNTIME.with_name("sample_dispatch.py").read_bytes(),
     }
@@ -998,6 +999,8 @@ else:
                     elif helper := self.template.get("rootless_docker_helper"):
                         if self.template["family"] == "pier":
                             argv += ["--env", "AE_PIER_ROOTLESS=1"]
+                            if image := self.template.get("case_image"):
+                                argv += ["--env", f"AE_PIER_TASK_IMAGE={image['tag']}"]
                         # A cold daemon also imports and verifies the probe and sidecar images.
                         socket = self.control.command(
                             client, [helper, "ensure", self.owner], timeout=120
