@@ -118,6 +118,79 @@ def test_legacy_multi_subtask_report_splits_sections_and_configs():
     assert badcases.config_view(sections[1]["context"])["temperature"] == 1.0
 
 
+def test_legacy_multi_subtask_repeat_index_without_repeat_count_matches_summary():
+    first, second = task("GPQA", repeat_index=1), task("GPQA", repeat_index=2)
+    first.pop("repeat_count", None)
+    second.pop("repeat_count", None)
+    frozen = {
+        "schema_version": "planned-run.v1",
+        "remote_model": "deepseek-flash",
+        "target_id": "target-1",
+        "inputs": {"tasks": [first, second]},
+    }
+    legacy_report = report(
+        summary={
+            "dataset_results": [
+                {
+                    "dataset_key": "GPQA",
+                    "repeat_index": 1,
+                    "summary": {"accuracy": 100.0, "validity": "complete"},
+                },
+                {
+                    "dataset_key": "GPQA",
+                    "repeat_index": 2,
+                    "summary": {"accuracy": 0.0, "validity": "partial"},
+                },
+            ]
+        }
+    )
+    sections = badcases.report_sections(
+        legacy_report, NS(canonical_body=frozen), {"schema_version": "planned-report.v1"}
+    )
+    assert [
+        (
+            section["dataset_key"],
+            (badcases.section_task(section["context"]) or {}).get("repeat_index"),
+            section["summary"]["accuracy"],
+        )
+        for section in sections
+    ] == [("GPQA-Diamond", 1, 100.0), ("GPQA-Diamond", 2, 0.0)]
+    assert [section["validity"] for section in sections] == ["complete", "partial"]
+
+
+def test_legacy_task_context_only_copies_task_and_reuses_dataset_key(monkeypatch):
+    first, second = task("GPQA"), task("MMMU-Pro")
+    frozen = {
+        "schema_version": "planned-run.v1",
+        "remote_model": "deepseek-flash",
+        "target_id": "target-1",
+        "inputs": {"tasks": [first, second]},
+        "shared": {"marker": ["x"]},
+    }
+    first_context = badcases.legacy_task_context(frozen, first)
+    assert first_context["shared"] is frozen["shared"]
+    assert first_context["inputs"] is not frozen["inputs"]
+    assert first_context["inputs"]["tasks"][0] is not first
+    assert len(frozen["inputs"]["tasks"]) == 2
+
+    legacy_report = report(
+        summary={
+            "dataset_results": [
+                {"dataset_key": "GPQA", "summary": {"accuracy": 100.0, "validity": "complete"}},
+            ]
+        }
+    )
+
+    def fail_projection(*args, **kwargs):
+        raise AssertionError("已传入 dataset_key 时不应再次投影整份快照")
+
+    monkeypatch.setattr(badcases, "legacy_task_context", fail_projection)
+    summary = badcases.legacy_task_summary(
+        legacy_report, frozen, first, "GPQA-Diamond"
+    )
+    assert summary["accuracy"] == 100.0
+
+
 def test_legacy_single_subtask_without_dataset_key_identifies_dataset():
     mmmu = task("MMMU-Pro")
     frozen = {

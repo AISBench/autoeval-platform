@@ -97,6 +97,13 @@ export type Report = {
   }[];
 };
 
+type ReviewSubtask = NonNullable<Report["subtask_reviews"]>[number];
+type ReviewResult = {
+  review_status: string;
+  subtask?: ReviewSubtask;
+  subtask_reviews?: Report["subtask_reviews"];
+};
+
 const analysisLabels: Record<string, string> = {
   not_enabled: "未启用",
   not_queued: "待排队",
@@ -194,6 +201,46 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
 
   if (report.task_type === "performance") return <PerformanceReport report={report} back={() => go("reports")} />;
 
+  const applyReviewResult = (result: ReviewResult) => {
+    setReport((current) => {
+      if (!current) return current;
+      const updated: Report = {
+        ...current,
+        review_status: result.review_status,
+        subtask_reviews: result.subtask_reviews ?? current.subtask_reviews,
+      };
+      if (result.subtask) {
+        const subtask = result.subtask;
+        const merge = <
+          T extends {
+            dataset_key: string;
+            repeat_index?: number;
+          },
+        >(
+          rows: T[] | undefined,
+        ): T[] | undefined => {
+          if (!rows) return rows;
+          const next = [...rows];
+          const index = next.findIndex(
+            (entry) =>
+              entry.dataset_key === subtask.dataset_key &&
+              (entry.repeat_index ?? 1) === (subtask.repeat_index ?? 1),
+          );
+          const merged = {
+            ...(index >= 0 ? next[index] : {}),
+            ...subtask,
+          } as unknown as T;
+          if (index >= 0) next[index] = merged;
+          else next.push(merged);
+          return next;
+        };
+        updated.subtask_reviews = merge(current.subtask_reviews);
+        updated.subtask_review_targets = merge(current.subtask_review_targets);
+      }
+      return updated;
+    });
+  };
+
   const review = async (
     decision: "approve" | "revoke",
     datasetKey?: string,
@@ -202,60 +249,13 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
     setReviewing(true);
     setReviewError("");
     try {
-      const result = await apiPost<{
-        review_status: string;
-        subtask?: {
-          dataset_key: string;
-          repeat_index: number;
-          review_status: string;
-          reviewed_by?: string | null;
-          reviewed_at?: string | null;
-          review_note?: string | null;
-        };
-        subtask_reviews?: Report["subtask_reviews"];
-      }>(
+      const result = await apiPost<ReviewResult>(
         `/reports/${report.id}/review`,
         datasetKey
           ? { decision, dataset_key: datasetKey, repeat_index: repeatIndex ?? 1 }
           : { decision },
       );
-      setReport((current) => {
-        if (!current) return current;
-        const updated: Report = {
-          ...current,
-          review_status: result.review_status,
-          subtask_reviews: result.subtask_reviews ?? current.subtask_reviews,
-        };
-        if (result.subtask) {
-          const merge = <
-            T extends {
-              dataset_key: string;
-              repeat_index?: number;
-            },
-          >(
-            rows: T[] | undefined,
-          ): T[] | undefined => {
-            if (!rows) return rows;
-            const next = [...rows];
-            const index = next.findIndex(
-              (entry) =>
-                entry.dataset_key === result.subtask?.dataset_key &&
-                (entry.repeat_index ?? 1) ===
-                  (result.subtask?.repeat_index ?? 1),
-            );
-            const merged = {
-              ...(index >= 0 ? next[index] : {}),
-              ...result.subtask,
-            } as T;
-            if (index >= 0) next[index] = merged;
-            else next.push(merged);
-            return next;
-          };
-          updated.subtask_reviews = merge(current.subtask_reviews);
-          updated.subtask_review_targets = merge(current.subtask_review_targets);
-        }
-        return updated;
-      });
+      applyReviewResult(result);
     } catch (error) {
       setReviewError(error instanceof Error ? error.message : "审核状态更新失败");
     } finally {
@@ -507,7 +507,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
           <AnalysisPanel reportId={report.id} status={report.analysis_status} executionOrigin={report.execution_origin} onStatus={(state) => setReport((current) => current ? { ...current, analysis_status: state } : current)} />
         </section>}
         {view === "Badcase 分析" && <section className="report-badcase-view">
-          <BadcaseComparison key={report.id} reportId={report.id} runId={report.run_id} go={go} embedded reportReviewStatus={report.review_status} subtaskReviews={report.subtask_reviews} />
+          <BadcaseComparison key={report.id} reportId={report.id} runId={report.run_id} go={go} embedded reportReviewStatus={report.review_status} subtaskReviews={report.subtask_reviews} onReviewed={applyReviewResult} />
         </section>}
       </section>}
 

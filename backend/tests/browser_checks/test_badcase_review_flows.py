@@ -336,3 +336,194 @@ def test_multi_subtask_report_offers_revoke_without_readable_archive(browser_pag
     expect(rows.nth(0)).to_contain_text("已排除历史")
     expect(rows.nth(0).get_by_role("button", name="恢复参与历史")).to_be_disabled()
     expect(rows.nth(1)).to_contain_text("已审核有效历史")
+
+
+def test_embedded_subtask_card_review_syncs_report_header(browser_page):
+    page, url, _ = browser_page
+    targets = [
+        {
+            "dataset_key": "GPQA-Diamond",
+            "repeat_index": 1,
+            "repeat_count": 1,
+            "review_status": "pending",
+            "reviewed_by": None,
+            "reviewed_at": None,
+            "review_note": None,
+            "source": "report",
+        },
+        {
+            "dataset_key": "DeepSWE",
+            "repeat_index": 1,
+            "repeat_count": 1,
+            "review_status": "pending",
+            "reviewed_by": None,
+            "reviewed_at": None,
+            "review_note": None,
+            "source": "report",
+        },
+    ]
+    report = base_report(
+        dataset_key="多个数据集",
+        dataset_results=None,
+        summary={
+            "expected_samples": 2,
+            "executed_attempts": 2,
+            "successful_samples": 2,
+            "failed_samples": 0,
+            "missing_samples": 0,
+            "accuracy": None,
+            "subset_scope": "lite",
+            "dataset_samples": 2,
+            "metric_scope": "selected_manifest",
+            "scoring_status": "succeeded",
+            "dataset_results": [
+                {"dataset_key": "GPQA-Diamond", "summary": {"validity": "complete"}},
+                {"dataset_key": "DeepSWE", "summary": {"validity": "complete"}},
+            ],
+        },
+        subtask_review_targets=targets,
+    )
+
+    def dataset(dataset_key: str):
+        return {
+            "dataset_key": dataset_key,
+            "config": {"manifest_sha256": "a" * 64, "tool_revision": "tool"},
+            "review": {"review_status": "pending", "source": "report"},
+            "report_summary": {"accuracy": 100, "validity": "complete"},
+            "history_coverage": 0,
+            "history": {
+                "approved_reports": 0,
+                "pending_reports": 0,
+                "total_reports": 0,
+                "report_ids": [],
+            },
+            "summary": {"total": 1, "high": 0, "low": 0, "non_badcase": 1, "missing": 0},
+            "cases": [
+                {
+                    "sample_id": f"{dataset_key}-1",
+                    "current": {
+                        "score": 1,
+                        "state": "succeeded",
+                        "attempt_no": 1,
+                        "error_code": None,
+                        "has_evidence": True,
+                        "evidence_status": "available",
+                        "score_status": "scored",
+                        "trace_status": "unsupported",
+                    },
+                    "history": {"n": 0, "k": 0, "mean": None, "scores": []},
+                    "delta": None,
+                    "verdict": {
+                        "is_badcase": False,
+                        "band": "non_badcase",
+                        "suspicion": 0,
+                        "method": "pass",
+                        "confidence": "pass",
+                        "p_hat": None,
+                        "hard_signals": [],
+                        "soft_signals": [],
+                        "multiplier": 1,
+                        "why_not_badcase": None,
+                        "reasons": ["本次通过"],
+                    },
+                }
+            ],
+        }
+
+    comparison = {
+        "run_id": "fixture-run",
+        "report_id": "chart-fixture",
+        "generated_at": "2026-12-25T00:00:00Z",
+        "report": {
+            "validity": "complete",
+            "evidence_status": "verified",
+            "review_status": "pending",
+            "subtask_reviews": [],
+            "remote_model": "测试模型",
+            "created_at": "2026-12-25T00:00:00Z",
+        },
+        "algorithm": {"name": "beta-binomial-t1"},
+        "history_policy": {"review_statuses": ["approved", "pending"]},
+        "datasets": [dataset("GPQA-Diamond"), dataset("DeepSWE")],
+    }
+    writes = []
+
+    def mock(route):
+        request = route.request
+        path = urlsplit(request.url).path
+        if path.endswith("/auth/me"):
+            route.fulfill(
+                json={
+                    "data": {
+                        "id": "fixture-user",
+                        "provider": "local",
+                        "login": "fixture",
+                        "display_name": "演示用户",
+                        "role": "superadmin",
+                    }
+                }
+            )
+            return
+        if path.endswith("/capabilities"):
+            route.fulfill(json={"data": {"evaluation_enabled": True}})
+            return
+        if request.method == "POST" and path.endswith("/reports/chart-fixture/review"):
+            payload = request.post_data_json
+            writes.append(payload)
+            subtask = {
+                "dataset_key": payload["dataset_key"],
+                "repeat_index": payload["repeat_index"],
+                "review_status": "approved",
+                "reviewed_by": "local:fixture",
+                "reviewed_at": "2026-12-25T00:00:00Z",
+                "review_note": None,
+            }
+            route.fulfill(
+                json={
+                    "data": {
+                        **report,
+                        "review_status": "pending",
+                        "subtask_reviews": [
+                            subtask,
+                            {
+                                "dataset_key": "DeepSWE",
+                                "repeat_index": 1,
+                                "review_status": "pending",
+                                "reviewed_by": None,
+                                "reviewed_at": None,
+                                "review_note": None,
+                            },
+                        ],
+                        "subtask": subtask,
+                    }
+                }
+            )
+            return
+        if path.endswith("/runs/fixture-run/badcase-comparison"):
+            route.fulfill(json={"data": comparison})
+            return
+        if path.endswith("/reports/chart-fixture"):
+            route.fulfill(json={"data": report})
+            return
+        route.fulfill(json={"data": None})
+
+    page.route("**/api/autoeval/v1/**", mock)
+    page.goto(url + "/#report/chart-fixture")
+    expect(page.get_by_test_id("real-report-detail")).to_be_visible()
+    page.locator(".subtask-review-menu summary").click()
+    rows = page.locator(".subtask-review-row")
+    expect(rows.nth(0)).to_contain_text("GPQA-Diamond")
+    expect(rows.nth(0)).to_contain_text("待审核")
+    page.get_by_role("tab", name="Badcase 分析").click()
+    expect(page.get_by_test_id("badcase-comparison")).to_be_visible()
+    card = page.locator(".badcase-subtask-card").filter(has_text="GPQA-Diamond")
+    card.get_by_role("button", name="确认有效历史").click()
+    page.wait_for_function("() => true")
+    assert writes == [
+        {"decision": "approve", "dataset_key": "GPQA-Diamond", "repeat_index": 1}
+    ]
+    expect(rows.nth(0)).to_contain_text("已审核有效历史")
+    expect(rows.nth(0)).not_to_contain_text("待审核")
+    expect(rows.nth(0).get_by_role("button", name="撤销有效历史")).to_be_visible()
+    expect(rows.nth(0).get_by_role("button", name="排除历史对比")).to_have_count(0)
+    expect(rows.nth(1)).to_contain_text("待审核")

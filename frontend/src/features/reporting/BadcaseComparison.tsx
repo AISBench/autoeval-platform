@@ -133,6 +133,21 @@ type Comparison = {
   datasets: Dataset[];
 };
 
+type SubtaskReview = {
+  dataset_key: string;
+  repeat_index: number;
+  review_status: string;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  review_note?: string | null;
+};
+
+type ReviewResult = {
+  review_status: string;
+  subtask?: SubtaskReview;
+  subtask_reviews?: SubtaskReview[];
+};
+
 const BANDS: Record<Band, { label: string; tone: string }> = {
   high: { label: "可疑度较高", tone: "orange" },
   low: { label: "可疑度较低", tone: "blue" },
@@ -192,20 +207,15 @@ export function BadcaseComparison({
   embedded = false,
   reportReviewStatus,
   subtaskReviews,
+  onReviewed,
 }: {
   runId: string;
   reportId?: string;
   go: (path: string) => void;
   embedded?: boolean;
   reportReviewStatus?: string;
-  subtaskReviews?: {
-    dataset_key: string;
-    repeat_index: number;
-    review_status: string;
-    reviewed_by?: string | null;
-    reviewed_at?: string | null;
-    review_note?: string | null;
-  }[];
+  subtaskReviews?: SubtaskReview[];
+  onReviewed?: (result: ReviewResult) => void;
 }) {
   const [data, setData] = useState<Comparison | null>(null);
   const [loading, setLoading] = useState(true);
@@ -254,7 +264,8 @@ export function BadcaseComparison({
       setDetail(null);
       setDetailMessage("");
       return;
-    }    const split = expanded.indexOf("|");
+    }
+    const split = expanded.indexOf("|");
     const current = data?.datasets.find(item => measurementLabel(item) === expanded.slice(0, split));
     if (!current || !data) return;
     const datasetKey = current.dataset_key;
@@ -445,17 +456,7 @@ export function BadcaseComparison({
     setReviewing(true);
     setMessage("");
     try {
-      const result = await apiPost<{
-        review_status: string;
-        subtask?: {
-          dataset_key: string;
-          repeat_index: number;
-          review_status: string;
-          reviewed_by?: string | null;
-          reviewed_at?: string | null;
-          review_note?: string | null;
-        };
-      }>(`/reports/${data.report_id}/review`, {
+      const result = await apiPost<ReviewResult>(`/reports/${data.report_id}/review`, {
         decision,
         ...(item
           ? {
@@ -495,6 +496,7 @@ export function BadcaseComparison({
           }),
         };
       });
+      onReviewed?.(result);
       const subject = item ? `「${measurementLabel(item)}」` : "该报告";
       setMessage(
         targetStatus === "approved"

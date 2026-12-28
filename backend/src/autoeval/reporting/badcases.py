@@ -490,32 +490,35 @@ def sort_cases(cases):
 
 def legacy_task_context(frozen, task):
     """把历史 planned-run.v1 快照中的单个子任务投影为独立上下文。"""
-    value = copy.deepcopy(frozen)
+    value = dict(frozen)
+    copied_task = copy.deepcopy(task)
     inputs = value.get("inputs") if isinstance(value.get("inputs"), dict) else {}
-    value["inputs"] = {**inputs, "tasks": [copy.deepcopy(task)]}
-    value["dataset_key"] = task.get("dataset")
-    value["samples"] = task.get("samples") or []
-    value["manifest_id"] = task.get("manifest_id")
-    value["manifest_sha256"] = task.get("manifest_sha256")
-    value["config_version_id"] = task.get("compilation_id")
-    value["tool"] = task.get("tool")
+    value["inputs"] = {**inputs, "tasks": [copied_task]}
+    value["dataset_key"] = copied_task.get("dataset")
+    value["samples"] = copied_task.get("samples") or []
+    value["manifest_id"] = copied_task.get("manifest_id")
+    value["manifest_sha256"] = copied_task.get("manifest_sha256")
+    value["config_version_id"] = copied_task.get("compilation_id")
+    value["tool"] = copied_task.get("tool")
     return value
 
 
-def legacy_task_summary(report, frozen, task):
+def legacy_task_summary(report, frozen, task, dataset_key=None):
     summary = report.summary if isinstance(report.summary, dict) else {}
     results = summary.get("dataset_results")
     if isinstance(results, list) and results:
-        dataset_key = canonical_dataset(legacy_task_context(frozen, task))
-        repeat_index = task.get("repeat_index", 1)
-        repeat_count = task.get("repeat_count", 1)
+        if dataset_key is None:
+            dataset_key = canonical_dataset(legacy_task_context(frozen, task))
+        else:
+            dataset_key = canonical_dataset_name(dataset_key)
+        task_repeat = section_repeat(task)
         for item in results:
             if not isinstance(item, dict):
                 continue
             item_dataset = CANONICAL_DATASETS.get(str(item.get("dataset_key")), None)
             if item_dataset != dataset_key:
                 continue
-            if repeat_count > 1 and item.get("repeat_index", 1) != repeat_index:
+            if section_repeat(item) != task_repeat:
                 continue
             inner = item.get("summary")
             if isinstance(inner, dict):
@@ -543,10 +546,11 @@ def report_sections(report, snapshot, body):
             if not isinstance(task, dict):
                 continue
             task_context = legacy_task_context(context, task)
-            summary = legacy_task_summary(report, context, task)
+            section_dataset = canonical_dataset(task_context)
+            summary = legacy_task_summary(report, context, task, section_dataset)
             sections.append(
                 {
-                    "dataset_key": canonical_dataset(task_context),
+                    "dataset_key": section_dataset,
                     **repetition_fields(task),
                     "summary": summary,
                     "validity": (summary or {}).get("validity") or report.validity,
