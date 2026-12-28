@@ -4,7 +4,7 @@
 
 ### 已部署模型服务版本的数据库
 
-从 `0055_target_versions` 升级时，保留原迁移记录。新版本通过 `0061_merge_site_targets` 汇合模型服务版本与运行时、数据集重复测评两条迁移线。请先在隔离副本运行 `alembic current`、`alembic heads`、`alembic upgrade head`，确认升级后只有一个目标版本。不要通过手动 stamp 跳过迁移。核对旧模型服务 ID、历史任务中的绑定和报告摘要，确认旧样本的 `repeat_index` 为 1。旧快照没有 `target_version_id` 时按原 `target_id` 解析，编辑服务后的新任务会固定新版本。
+从 `0055_target_versions` 升级时，保留原迁移记录。新版本通过 `0061_merge_site_targets` 汇合模型服务版本与运行时、数据集重复测评两条迁移线。再由 `0062_merge_reviews_targets` 汇合子任务审核分支。已应用任一 0061 迁移的环境仍需执行升级。请先在隔离副本运行 `alembic current`、`alembic heads`、`alembic upgrade head`，确认升级后只有一个目标版本。不要通过手动 stamp 跳过迁移。核对旧模型服务 ID、历史任务中的绑定和报告摘要，确认旧样本的 `repeat_index` 为 1。旧快照没有 `target_version_id` 时按原 `target_id` 解析，编辑服务后的新任务会固定新版本。
 
 ## 一、构建平台包
 

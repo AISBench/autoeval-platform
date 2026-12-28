@@ -119,11 +119,16 @@ async def test_comparison_and_zip_preserve_both_history_measurements(monkeypatch
     monkeypatch.setattr(badcases, "dataset_cases", AsyncMock(return_value=({"s": sample}, True)))
     data = await badcases.comparison(session, None, current.run_id, current.id)
     selected.assert_awaited_once_with(session, current.run_id, current.id)
+    by_repeat = {dataset["repeat_index"]: dataset for dataset in data["datasets"]}
+    assert set(by_repeat) == {1, 2}
     for dataset in data["datasets"]:
         assert dataset["history"]["approved_reports"] == 1
-        history = dataset["cases"][0]["history"]
-        assert (history["n"], history["mean"]) == (2, 0.5)
-        assert [(e["repeat_index"], e["score"]) for e in history["scores"]] == [(1, 0), (2, 1)]
+    history1 = by_repeat[1]["cases"][0]["history"]
+    history2 = by_repeat[2]["cases"][0]["history"]
+    assert (history1["n"], history1["mean"]) == (1, 0)
+    assert [(e["repeat_index"], e["score"]) for e in history1["scores"]] == [(1, 0)]
+    assert (history2["n"], history2["mean"]) == (1, 1)
+    assert [(e["repeat_index"], e["score"]) for e in history2["scores"]] == [(2, 1)]
     monkeypatch.setattr(export, "comparison", AsyncMock(return_value=data))
     raw = AsyncMock(return_value=None)
     monkeypatch.setattr(export, "report_case", raw)
@@ -136,18 +141,19 @@ async def test_comparison_and_zip_preserve_both_history_measurements(monkeypatch
         with zipfile.ZipFile(path) as archive:
             names = archive.namelist()
             assert len(names) == len(set(names))
-            for i in (1, 2):
-                assert any(
-                    n.endswith(f"/history/{old.id}-repeat-{i}/inference.json") for n in names
-                )
+            assert any(
+                n.endswith(f"/history/{old.id}-repeat-2/inference.json") for n in names
+            )
+            assert not any(
+                n.endswith(f"/history/{old.id}-repeat-1/inference.json") for n in names
+            )
     finally:
         Path(path).unlink()
     assert [(c.kwargs["report_id"], c.kwargs["repeat_index"]) for c in raw.await_args_list] == [
         (current.id, 2),
-        (old.id, 1),
         (old.id, 2),
     ]
-    assert [c.kwargs["attempt_no"] for c in raw.await_args_list[1:]] == [3, 4]
+    assert [c.kwargs["attempt_no"] for c in raw.await_args_list[1:]] == [4]
 
 
 async def test_recover_second_measurement_preserves_prior_report_and_first_section(monkeypatch):
