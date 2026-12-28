@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -134,24 +135,21 @@ def import_source(
     )
 
     if info.kind == AIS_BENCH_RUN:
-        datasets = _read_ais_bench_run(
-            info.path, summary, observed_concurrency, decode_tps
-        )
+        datasets = _read_ais_bench_run(info.path, summary, observed_concurrency, decode_tps)
     elif info.kind == AIS_BENCH_PREDICTIONS:
-        datasets = _read_predictions_file(
-            info.path, summary, observed_concurrency, decode_tps
-        )
+        datasets = _read_predictions_file(info.path, summary, observed_concurrency, decode_tps)
     elif info.kind == HARBOR_RUN:
-        datasets = _read_harbor_run(
-            info.path, summary, observed_concurrency, decode_tps
-        )
+        datasets = _read_harbor_run(info.path, summary, observed_concurrency, decode_tps)
     else:
-        datasets = _read_unified_result(
-            info.path, summary, alias, observed_concurrency, decode_tps
-        )
+        datasets = _read_unified_result(info.path, summary, alias, observed_concurrency, decode_tps)
 
+    # 所有读取路径统一剔除空数据集：没有有效 case 的目录或分支不登记 run/dataset/alias，
+    # 避免覆盖已有别名或留下空数据集。
+    datasets = {key: cases for key, cases in datasets.items() if cases}
     if not datasets:
-        raise LibraryError(f"{info.path} 中未解析到任何 case")
+        details = "；".join(summary.warnings)
+        suffix = f"（{details}）" if details else ""
+        raise LibraryError(f"{info.path} 中未解析到任何 case{suffix}")
     if dataset_key:
         if len(datasets) > 1:
             raise LibraryError("指定 --dataset-key 时，导入来源只能包含一个数据集")
@@ -223,9 +221,7 @@ def _read_ais_bench_run(
 
     datasets: dict[str, list[CaseRecord]] = {}
     for path in files:
-        parsed = _parse_predictions_file(
-            path, summary, observed_concurrency, decode_tps
-        )
+        parsed = _parse_predictions_file(path, summary, observed_concurrency, decode_tps)
         for dataset_key, cases in parsed.items():
             datasets.setdefault(dataset_key, []).extend(cases)
     return datasets
@@ -277,9 +273,7 @@ def _parse_predictions_file(
                 )
                 if mismatch:
                     timezone_mismatch += 1
-                overhead = _overhead_sec(
-                    duration, output_tokens, observed_concurrency, decode_tps
-                )
+                overhead = _overhead_sec(duration, output_tokens, observed_concurrency, decode_tps)
                 case_id = str(row["id"]) if row.get("id") is not None else f"case_{index}"
                 status = "success" if row.get("success", True) else "failed"
 
@@ -343,9 +337,7 @@ def _read_harbor_run(
                 missing += 1
                 continue
 
-            case_id = str(
-                payload.get("task_name") or payload.get("task_id") or trial_dir.name
-            )
+            case_id = str(payload.get("task_name") or payload.get("task_id") or trial_dir.name)
             attempt = attempts.get(case_id, 0) + 1
             attempts[case_id] = attempt
 
@@ -422,32 +414,41 @@ def _read_unified_result(
 ) -> dict[str, list[CaseRecord]]:
     payload = _read_json(path)
     dataset_key = str(
-        alias
-        or payload.get("dataset_abbr")
-        or payload.get("dataset_key")
-        or path.parent.name
+        alias or payload.get("dataset_abbr") or payload.get("dataset_key") or path.parent.name
     )
     cases: list[CaseRecord] = []
+    skipped = 0
+    invalid_duration = 0
     for index, item in enumerate(payload.get("cases") or []):
         if not isinstance(item, dict):
+            skipped += 1
             continue
+        # 缺失 token 字段沿用 0；存在但非法（负数、N/A、布尔等）的记录计入 skipped。
+        input_tokens = _parse_token_value(item.get("input_tokens"))
+        output_tokens = _parse_token_value(item.get("output_tokens"))
+        attempt = _parse_attempt(item.get("attempt"))
+        if input_tokens is None or output_tokens is None or attempt is None:
+            skipped += 1
+            continue
+        duration, duration_valid = _parse_duration(item.get("duration_sec"))
+        if not duration_valid:
+            invalid_duration += 1
         case_id_value = item.get("case_id")
         if case_id_value is None:
             case_id_value = item.get("trial_name")
         if case_id_value is None:
             case_id_value = f"case_{index}"
         case_id = str(case_id_value)
-        duration = item.get("duration_sec")
         cases.append(
             CaseRecord(
                 case_id=case_id,
-                attempt=int(item.get("attempt") or 1),
-                input_tokens=int(item.get("input_tokens") or 0),
-                output_tokens=int(item.get("output_tokens") or 0),
-                duration_sec=float(duration) if duration is not None else None,
+                attempt=attempt,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                duration_sec=duration,
                 overhead_sec=_overhead_sec(
-                    float(duration) if duration is not None else None,
-                    int(item.get("output_tokens") or 0),
+                    duration,
+                    output_tokens,
                     observed_concurrency,
                     decode_tps,
                 ),
@@ -455,6 +456,12 @@ def _read_unified_result(
                 finished_at=_iso_or_none(item.get("finished_at")),
                 status=str(item.get("status") or "other"),
             )
+        )
+    if skipped:
+        summary.warnings.append(f"{path.name}: 跳过 {skipped} 条无效 token/attempt 的记录")
+    if invalid_duration:
+        summary.warnings.append(
+            f"{path.name}: {invalid_duration} 条记录的耗时无效，已按缺失时长处理"
         )
     if not cases:
         summary.warnings.append(f"{path} 的 cases 为空")
@@ -528,14 +535,56 @@ def _parse_token_value(value: object) -> int | None:
     return None
 
 
+def _parse_attempt(value: object) -> int | None:
+    """统一结果 attempt：缺失按 1；存在时必须为正整数。"""
+    if value is None or value == "":
+        return 1
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 1 else None
+    if isinstance(value, float):
+        return int(value) if value.is_integer() and value >= 1 else None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return 1
+        if text.isascii() and text.isdigit():
+            parsed = int(text)
+            return parsed if parsed >= 1 else None
+        return None
+    return None
+
+
+def _parse_duration(value: object) -> tuple[float | None, bool]:
+    """统一结果 duration_sec：缺失按 None；存在时必须是非负有限数值。"""
+    if value is None or value == "":
+        return None, True
+    if isinstance(value, bool):
+        return None, False
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None, True
+        try:
+            number = float(value)
+        except ValueError:
+            return None, False
+    elif isinstance(value, (int, float)):
+        number = float(value)
+    else:
+        return None, False
+    if not math.isfinite(number) or number < 0:
+        return None, False
+    return number, True
+
+
 def _duration_sec(start: object, end: object) -> float | None:
     duration, _ = _duration_with_timezone_mismatch(start, end)
     return duration
 
 
-def _duration_with_timezone_mismatch(
-    start: object, end: object
-) -> tuple[float | None, bool]:
+def _duration_with_timezone_mismatch(start: object, end: object) -> tuple[float | None, bool]:
     start_dt = _parse_time(start)
     end_dt = _parse_time(end)
     if start_dt is None or end_dt is None:

@@ -81,8 +81,13 @@ async def matching_preflight_jobs(session, inputs, states=None, *, since=None):
         select(PlanningJob)
         .where(PlanningJob.kind == "preflight")
         .order_by(PlanningJob.created_at.desc())
-        .limit(20)
     )
+    # 先把可下推的环境身份条件下推到 SQL，再在 Python 中做完整 selection_identity 比较；
+    # 不再先截断最近 20 条，避免其它节点/选择的历史预检挤掉正在等待的匹配预检。
+    for field in ("resource_id", "resource_kind", "target_id"):
+        expected = inputs.get(field)
+        column = PlanningJob.payload[field].astext
+        query = query.where(column.is_(None) if expected is None else column == str(expected))
     if states:
         query = query.where(PlanningJob.state.in_(list(states)))
     if since is not None:

@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect
 
 
-def _setup(page, *, with_curve=True, probe_mode="success"):
+def _setup(page, *, with_curve=True, probe_mode="success", plan_gate=None):
     target = {
         "id": "target",
         "remote_model": "demo-model",
@@ -28,7 +28,7 @@ def _setup(page, *, with_curve=True, probe_mode="success"):
         "dataset": "GPQA",
         "sha256": "b" * 64,
         "input_ready": True,
-        "config": {"subcommand": "llm_accuracy", "params": {}},
+        "config": {"subcommand": "llm_accuracy", "params": {"batch_size": 2}},
         "runtime_config": {"manifest_ids": ["gpqa-lite"], "resource_ids": ["node"]},
         "adaptor_revision": "955089ab32ef696c231d628f5ad0d9da28f430c4",
     }
@@ -166,15 +166,26 @@ def _setup(page, *, with_curve=True, probe_mode="success"):
                         "cancel_requested": False,
                     }
             elif path == f"/planning/probes/{plan_id}":
-                data = {
-                    "id": plan_id,
-                    "kind": "plan",
-                    "state": "completed",
-                    "result": {"report": report},
-                    "created_at": "2026-12-20T00:00:00Z",
-                    "updated_at": "2026-12-20T00:00:00Z",
-                    "cancel_requested": False,
-                }
+                if plan_gate is not None and not plan_gate["ready"]:
+                    data = {
+                        "id": plan_id,
+                        "kind": "plan",
+                        "state": "pending",
+                        "result": None,
+                        "created_at": "2026-12-20T00:00:00Z",
+                        "updated_at": "2026-12-20T00:00:00Z",
+                        "cancel_requested": False,
+                    }
+                else:
+                    data = {
+                        "id": plan_id,
+                        "kind": "plan",
+                        "state": "completed",
+                        "result": {"report": report},
+                        "created_at": "2026-12-20T00:00:00Z",
+                        "updated_at": "2026-12-20T00:00:00Z",
+                        "cancel_requested": False,
+                    }
             else:
                 data = []
         else:
@@ -229,9 +240,7 @@ def test_environment_check_starts_and_applies_optimal_repeat_plan(browser_page):
     writes = _setup(page, with_curve=True)
     _prepare_console(page, url, with_curve=True)
     page.get_by_role("button", name="环境检查", exact=True).click()
-    expect(page.get_by_text("最优 task plan 已自动应用", exact=False)).to_be_visible(
-        timeout=15000
-    )
+    expect(page.get_by_text("最优 task plan 已自动应用", exact=False)).to_be_visible(timeout=15000)
     plans = [body for path, body in writes if path == "/planning/plans"]
     assert len(plans) == 1
     assert plans[0]["recommend"] is True
@@ -250,9 +259,7 @@ def test_environment_check_without_curve_auto_probes_and_applies_plan(browser_pa
     writes = _setup(page, with_curve=False)
     _prepare_console(page, url, with_curve=False)
     page.get_by_role("button", name="环境检查", exact=True).click()
-    expect(page.get_by_text("最优 task plan 已自动应用", exact=False)).to_be_visible(
-        timeout=15000
-    )
+    expect(page.get_by_text("最优 task plan 已自动应用", exact=False)).to_be_visible(timeout=15000)
     probes = [body for path, body in writes if path == "/planning/probes"]
     plans = [body for path, body in writes if path == "/planning/plans"]
     assert len(probes) == 1
@@ -290,3 +297,21 @@ def test_auto_probe_start_error_alerts_user(browser_page):
     expect(page.get_by_text("探测执行器未启用或暂不可用", exact=False)).to_be_visible()
     assert not [path for path, _ in writes if path == "/planning/plans"]
     page.screenshot(path=artifacts / "auto-probe-start-error.png", full_page=True)
+
+
+def test_manual_edit_during_auto_plan_wait_is_preserved(browser_page):
+    page, url, artifacts = browser_page
+    gate = {"ready": False}
+    writes = _setup(page, with_curve=True, plan_gate=gate)
+    _prepare_console(page, url, with_curve=True)
+    page.get_by_role("button", name="环境检查", exact=True).click()
+    expect(page.get_by_text("正在自动计算最优 task plan", exact=False)).to_be_visible(timeout=15000)
+    assert len([body for path, body in writes if path == "/planning/plans"]) == 1
+    # 等待方案返回期间用户手动修改样本并发，方案返回后不得覆盖并应标注已手动调整。
+    page.get_by_label("GPQA case 并发", exact=True).fill("7")
+    gate["ready"] = True
+    expect(page.get_by_text("已保留当前设置", exact=False)).to_be_visible(timeout=15000)
+    expect(page.get_by_text("最优 task plan 已自动应用（已手动调整）", exact=False)).to_be_visible()
+    assert page.get_by_label("GPQA case 并发", exact=True).input_value() == "7"
+    assert page.get_by_label("数据集同时运行数", exact=True).input_value() == "2"
+    page.screenshot(path=artifacts / "auto-task-plan-manual-edit.png", full_page=True)

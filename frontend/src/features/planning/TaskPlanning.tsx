@@ -301,9 +301,10 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const [autoPlanAdjusted, setAutoPlanAdjusted] = useState(false);
   const [autoPlanMessage, setAutoPlanMessage] = useState("");
   const autoPlanJobRef = useRef<Job | null>(null);
-  const autoPlanMetaRef = useRef<{ fingerprint: string; preflightId: string } | null>(null);
+  const autoPlanMetaRef = useRef<{ fingerprint: string; preflightId: string; editVersion: number } | null>(null);
   const autoPlanAttemptedRef = useRef<string | null>(null);
   const autoPlanAppliedRef = useRef(false);
+  const manualEditVersionRef = useRef(0);
   const autoPlanIntentRef = useRef<{ body: string; key: string } | null>(null);
   const [autoProbeMessage, setAutoProbeMessage] = useState("");
   const [autoProbeFailed, setAutoProbeFailed] = useState(false);
@@ -715,7 +716,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     const fp = current.fingerprint;
     if (autoPlanAttemptedRef.current === fp) return;
     autoPlanAttemptedRef.current = fp;
-    autoPlanMetaRef.current = { fingerprint: fp, preflightId: preflight?.id || "" };
+    autoPlanMetaRef.current = { fingerprint: fp, preflightId: preflight?.id || "", editVersion: manualEditVersionRef.current };
     const body = { ...current.payload, recommend: true };
     const serialized = JSON.stringify(body);
     if (autoPlanIntentRef.current?.body !== serialized) {
@@ -756,7 +757,17 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       proposed[task.dataset] = value;
     }
     if (autoPlanAppliedRef.current) return true;
+    // 等待方案期间用户已手动调整顺序/作业并行/样本并发：保留用户设置并标注已手动调整。
+    const adjustedDuringWait = autoPlanMetaRef.current?.editVersion !== manualEditVersionRef.current;
     autoPlanAppliedRef.current = true;
+    if (adjustedDuringWait) {
+      setAutoPlanReport(autoReport);
+      setAutoPlanApplied(true);
+      setAutoPlanAdjusted(true);
+      setAutoPlanMessage("自动寻优完成前已手动调整参数，已保留当前设置。");
+      setStaleEstimate(false);
+      return true;
+    }
     setEnabled(ordered as string[]);
     setParallel(dc);
     setConcurrency(previous => ({ ...previous, ...proposed }));
@@ -769,6 +780,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   }
 
   function markAutoPlanAdjusted() {
+    manualEditVersionRef.current += 1;
     if (autoPlanAppliedRef.current) setAutoPlanAdjusted(true);
   }
 
