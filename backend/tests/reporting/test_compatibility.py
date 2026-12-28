@@ -25,7 +25,7 @@ from autoeval_runtime import planning_runtime as rt
 from autoeval_runtime import process_observer as observer
 
 
-def test_one_head_includes_both_published_lineages():
+def test_one_head_includes_published_lineages_and_asset_scope():
     config = Config()
     config.set_main_option("script_location", "migrations")
     scripts = ScriptDirectory.from_config(config)
@@ -33,6 +33,7 @@ def test_one_head_includes_both_published_lineages():
     revisions = [r.revision for r in scripts.walk_revisions(head=head)]
     assert revisions.count("0055_target_versions") == 1
     assert {"0061_merge_runtime_custom", "0062_merge_reviews_targets"} <= set(revisions)
+    assert {"0063_merge_custom_reviews", "0061_asset_scope_targets"} <= set(revisions)
 
 
 def test_unknown_revision_does_not_patch():
