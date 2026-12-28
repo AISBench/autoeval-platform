@@ -22,16 +22,23 @@ from autoeval.infrastructure.models import EvaluationRun
 from autoeval.reporting.models import CaseExecutionRecord, UnifiedCollection
 from autoeval.reporting.result_identity import DEEPSWE_APPLY_FAILED, deepswe_apply_failed
 
+# Follow-up reports combine all selected attempts; DeepSWE evidence can
+# legitimately exceed the original single-result transport ceiling.
+MAX_UNIFIED_OUTPUT_BYTES = 64 * 1024 * 1024
+
 
 def read_raw_output(settings, artifact):
     client = storage(settings)
     try:
         response = client.get_object(Bucket=settings.s3_bucket, Key=artifact["object_key"])
         try:
-            raw = response["Body"].read(16 * 1024 * 1024 + 1)
+            raw = response["Body"].read(MAX_UNIFIED_OUTPUT_BYTES + 1)
         finally:
             response["Body"].close()
-        if len(raw) > 16 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != artifact["sha256"]:
+        if (
+            len(raw) > MAX_UNIFIED_OUTPUT_BYTES
+            or hashlib.sha256(raw).hexdigest() != artifact["sha256"]
+        ):
             raise ValueError("Unified output checksum mismatch")
         return raw
     finally:
@@ -68,8 +75,8 @@ def timestamp(value, issues, name):
 def parse_output(
     raw: bytes, expected: dict[str, list[str]], default_dataset=None, *, legacy_deepswe_scores=False
 ):
-    if len(raw) > 16 * 1024 * 1024:
-        raise ValueError("Unified result exceeds 16 MB")
+    if len(raw) > MAX_UNIFIED_OUTPUT_BYTES:
+        raise ValueError(f"Unified result exceeds {MAX_UNIFIED_OUTPUT_BYTES // (1024 * 1024)} MB")
 
     def pairs(items):
         result = {}
