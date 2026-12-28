@@ -174,12 +174,22 @@ def test_official_runtime_freezes_selection_and_reuses_image(tmp_path, monkeypat
     with pytest.raises(ValueError, match="frozen template"):
         rt.automation_pier_tasks(params, ["sample"])
     monkeypatch.setenv("AE_PIER_TASK_IMAGE", "worker:local")
+    import shutil
+
+    other = shutil.copytree(folder, tmp_path / "second")
+    (other / "task.toml").write_text(toml.replace("/sample", "/second"))
+    params["task_names"] = ["sample", "second"]
+    for ids in (["sample"], ["sample", "sample"], ["sample", "unknown"]):
+        with pytest.raises(ValueError, match="selection"):
+            rt.automation_pier_tasks(params, ids)
+    with pytest.raises(ValueError, match="selection"):
+        rt.automation_pier_tasks({**params, "task_names": ["sample"] * 2}, ["sample"] * 2)
     calls = []
     monkeypatch.setattr(rt.subprocess, "run", lambda cmd, **kwargs: calls.append(cmd))
     env = {}
     command = rt.configure_automation_pier(
         params,
-        {"case_ids": ["sample"]},
+        {"case_ids": ["second", "sample"]},
         tmp_path / "secret",
         env,
         tmp_path,
@@ -187,7 +197,8 @@ def test_official_runtime_freezes_selection_and_reuses_image(tmp_path, monkeypat
     )
     assert "AutomationBenchOfficialAgent" in command[2]
     assert command[3:] == ["--config", "private", "--local", "--python", "/pier/python"]
-    assert calls == [["docker", "image", "inspect", "worker:local"]]
+    assert params["task_names"] == ["second", "sample"]
+    assert calls == [["docker", "image", "inspect", "worker:local"]] * 2
     assert env["AE_ACCEPTANCE_MAX_REQUESTS"] == "28"
     assert env["AE_ACCEPTANCE_MODEL"] == "flash"
     assert env["AE_ACCEPTANCE_API_BASE"] == "https://api.example.org/v1"

@@ -403,12 +403,16 @@ def automation_pier_tasks(params, case_ids, destination=None):
     if (
         not isinstance(names, list)
         or not names
-        or names != case_ids
+        or not isinstance(case_ids, list)
+        or len(names) != len(case_ids)
+        or not all(isinstance(name, str) for name in names + case_ids)
         or len(set(names)) != len(names)
+        or set(names) != set(case_ids)
     ):
         raise ValueError("AutomationBench task selection mismatch")
+    # The compiler preserves user order, while dispatch freezes manifest order.
     root = Path(params["path"]).resolve(strict=True)
-    for name in names:
+    for name in case_ids:
         if not name or name in (".", "..") or Path(name).name != name:
             raise ValueError("Invalid task name")
         task = root / name
@@ -462,7 +466,11 @@ def configure_automation_pier(params, contract, secret_path, environment, compat
     # For a full manifest there may be no explicit tool-side filter.
     params.setdefault("task_names", contract["case_ids"])
     automation_pier_tasks(params, contract["case_ids"], destination)
-    params.update(path=str(destination), api_key="private-runtime-credential")
+    params.update(
+        path=str(destination),
+        task_names=list(contract["case_ids"]),
+        api_key="private-runtime-credential",
+    )
     environment["AE_PIER_CREDENTIAL_FILE"] = str(secret_path)
     with (compatibility / "sitecustomize.py").open("a", encoding="utf-8") as stream:
         stream.write(
