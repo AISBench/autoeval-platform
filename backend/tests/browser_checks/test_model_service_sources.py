@@ -71,5 +71,11 @@ def test_configure_service_by_source(browser_page, kind):
     assert writes == (
         ["/target-bindings"] if kind == "local" else ["/credentials", "/target-bindings"]
     )
+    manager.get_by_role("button", name="编辑服务").click()
+    edit = page.get_by_role("dialog", name="编辑服务")
+    expect(edit.get_by_text("新任务需重新编译执行配置",exact=False)).to_be_visible()
+    expect(edit.locator("code")).to_have_text("binding")
+    edit.screenshot(path=artifacts / f"edit-{kind}.png")
+    edit.get_by_role("button", name="关闭编辑服务").click()
     manager.get_by_role("button", name="用于测评", exact=True).click()
     expect(page.get_by_label("模型服务", exact=True)).to_have_value("binding")

@@ -20,8 +20,13 @@ WHEEL_SHA256 = "376851d22bcf9d650a5c3090bb83e6cf9e895fbf0595369fa4cd43c1f69b5f87
 
 
 def verified_wheel(path):
-    with Path(path).open("rb") as stream:
-        data = stream.read(4 * 1024 * 1024)
+    file = Path(path)
+    if not file.is_file():
+        raise ValueError("Executor tokenizer wheel is not a regular file")
+    with file.open("rb") as stream:
+        data = stream.read(64 * 1024 * 1024 + 1)
+    if len(data) > 64 * 1024 * 1024:
+        raise ValueError("Executor tokenizer wheel exceeds the transport limit")
     if hashlib.sha256(data).hexdigest() != WHEEL_SHA256:
         raise ValueError("Executor tokenizer wheel differs from uv.lock")
     return data

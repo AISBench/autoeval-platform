@@ -364,6 +364,7 @@ def prepare_automation_sampling(params):
     options = params.get("agent_kwargs") or {}
     guarded = bool(os.getenv("AE_ACCEPTANCE_MAX_REQUESTS"))
     allowed = os.getenv("AE_ACCEPTANCE_API_BASE", "https://api.deepseek.com/v1").rstrip("/")
+    # Only the registered top-level endpoint is trusted, including outside acceptance.
     target = urlsplit(base)
     if (
         not base
@@ -1585,7 +1586,9 @@ def job_outputs(folder, credential):
 
 
 def observe_process(revision, config):
-    return config.get("subcommand") in ("llm_accuracy","harbor_agent","pier_agent")
+    return revision in EXECUTION_ADAPTORS and config.get("subcommand") in (
+        "llm_accuracy", "harbor_agent", "pier_agent"
+    )
 
 
 def attach_harbor_evidence(output, result, budget, credential=None, *, include_trajectories=True, legacy_counts=False):

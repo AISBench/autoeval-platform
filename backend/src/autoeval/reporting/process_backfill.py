@@ -18,6 +18,7 @@ from autoeval.catalog.datasets import canonical_manifest, read_manifest, storage
 from autoeval.catalog.tokenizers import POINTER, load_frozen
 from autoeval.evaluation.models import EvaluationReport
 from autoeval.evaluation.repetitions import section_key
+from autoeval.evaluation.tool_dispatch import AGENT_SUBCOMMANDS
 from autoeval.infrastructure.config import Settings
 from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
@@ -165,14 +166,14 @@ def build(store, row, records, artifacts=(), *, tokenizer=None, existing=False, 
             raw = dict(raw, cases=[_pinned_case(c, expected) for c in raw["cases"]])
             history = [_pinned_history(_pinned_case(c, expected), expected) for c in history]
         proofs = []
-        if task["dataset"] == "AutomationBench" and raw["subcommand"] == "harbor_agent":
+        if task["dataset"] == "AutomationBench" and raw["subcommand"] in AGENT_SUBCOMMANDS:
             if matches is None:
                 matches = trial_files(row[0], jobs, read)
             raw = dict(
                 raw, cases=[enrich(store, c, matches, proofs, tokenizer) for c in raw["cases"]]
             )
             history = [enrich(store, c, matches, proofs, tokenizer) for c in history]
-        elif raw["subcommand"] in ("harbor_agent", "pier_agent"):
+        elif raw["subcommand"] in AGENT_SUBCOMMANDS:
             if minis is None:
                 minis = trial_index(row[0], jobs, read)
             restore = partial(

@@ -35,14 +35,23 @@ class ReportQuality(BaseModel):
 def report_quality(report, body):
     result = []
     for section in body.get("datasets", []):
-        metrics = (section.get("process_metrics") or {}).get("metrics", {})
+        process = section.get("process_metrics")
+        if not isinstance(process, dict) or not isinstance(process.get("metrics"), dict):
+            continue
+        metrics = process["metrics"]
         counts = {}
         for key in QUALITY:
-            if key in metrics:
-                item = metrics[key]
-                counts[key] = CountCoverage(
-                    hits=item["numerator"], observed=item["observed"], expected=item["expected"]
-                )
+            item = metrics.get(key)
+            if not isinstance(item, dict) or "numerator" not in item:
+                continue
+            hits, observed, expected = item["numerator"], item.get("observed"), item.get("expected")
+            if (
+                type(observed) is int
+                and type(expected) is int
+                and 0 <= observed <= expected
+                and (hits is None or type(hits) is int and 0 <= hits <= observed)
+            ):
+                counts[key] = CountCoverage(hits=hits, observed=observed, expected=expected)
         if counts:
             result.append(
                 ReportQuality(

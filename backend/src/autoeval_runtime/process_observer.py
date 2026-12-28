@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import inspect
 import json
 import time
 from contextlib import suppress
@@ -92,49 +93,77 @@ def _finish_split(parts, state, binding, output):
         state["split"] = proc
 
 
+def _signature(cls, name, *required, asynchronous=False):
+    """Leave unfamiliar methods untouched, including descriptors and generators."""
+    method = inspect.getattr_static(cls, name, None)
+    if not inspect.isfunction(method) or inspect.iscoroutinefunction(method) != asynchronous:
+        return None
+    if inspect.isasyncgenfunction(method) or inspect.isgeneratorfunction(method):
+        return None
+    with suppress(TypeError, ValueError):
+        signature = inspect.signature(method)
+        if all(key in signature.parameters for key in required):
+            return signature
+    return None
+
+
 def observe_predictions(model, handler, api):
+    parse_sig = _signature(model, "_parse_usage", "output", asynchronous=True)
+    generate_sig = _signature(api, "generate", "output", asynchronous=True)
+    project_sig = _signature(handler, "get_prediction_result", "output")
+    if not (parse_sig and generate_sig and project_sig):
+        return
+    payload = next((k for k in ("json_content", "data") if k in parse_sig.parameters), None)
+    if not payload:
+        return
     parse = model._parse_usage
     prediction = handler.get_prediction_result
     generate = api.generate
 
     @wraps(parse)
-    async def usage(self, json_content, output):
-        result = await parse(self, json_content, output)
+    async def usage(*args, **kwargs):
+        result = await parse(*args, **kwargs)
         with suppress(Exception):
-            _response(output, json_content)
-            _fragment(json_content, output)
+            values = parse_sig.bind(*args, **kwargs).arguments
+            _response(values["output"], values[payload])
+            _fragment(values[payload], values["output"])
         return result
 
     @wraps(generate)
-    async def timed(self, input_data, max_out_len, output, *args, **kwargs):
-        if __package__:
-            from .automation_events import configured_tokenizer
-        else:
-            from automation_events import configured_tokenizer
-        binding = configured_tokenizer()
-        parts = {"model": binding[0], "output": output, "size": 0} if binding else None
+    async def timed(*args, **kwargs):
+        parts = output = None
+        with suppress(Exception):
+            output = generate_sig.bind(*args, **kwargs).arguments["output"]
+            if __package__:
+                from .automation_events import configured_tokenizer
+            else:
+                from automation_events import configured_tokenizer
+            binding = configured_tokenizer()
+            if binding:
+                parts = {"model": binding[0], "output": output, "size": 0}
         reset = _stream.set(parts)
         started_at = datetime.now(UTC).isoformat()
         start = time.perf_counter()
         try:
-            return await generate(self, input_data, max_out_len, output, *args, **kwargs)
+            return await generate(*args, **kwargs)
         finally:
+            _stream.reset(reset)
             with suppress(Exception):
                 output._ae_inference = time.perf_counter() - start
                 output._ae_window = {
                     "started_at": started_at,
                     "finished_at": datetime.now(UTC).isoformat(),
                 }
-            _stream.reset(reset)
             if parts:
                 with suppress(Exception):
                     _finish_split(parts, output._ae_response, binding, output)
                 parts.clear()
 
     @wraps(prediction)
-    def project(self, output, *args, **kwargs):
-        row = prediction(self, output, *args, **kwargs)
+    def project(*args, **kwargs):
+        row = prediction(*args, **kwargs)
         with suppress(Exception):
+            output = project_sig.bind(*args, **kwargs).arguments["output"]
             if hasattr(output, "_ae_inference"):
                 row["inference_seconds"] = output._ae_inference
                 if hasattr(output, "_ae_window"):
@@ -177,7 +206,7 @@ def install_predictions():
 
 def _write(folder, key, data):
     # Optional observations may fail without interrupting, retrying or rescoring a task.
-    with suppress(OSError, ValueError):
+    with suppress(Exception):
         root = Path(folder) / "phase-progress"
         root.mkdir(exist_ok=True, mode=0o700)
         with NamedTemporaryFile(dir=root, mode="w", delete=False) as file:
@@ -197,20 +226,26 @@ def _failure(error):
 
 
 def observe_evaluator(evaluator, folder, count):
+    signature = _signature(evaluator, "evaluate", "k", "n", "original_dataset")
+    if not signature:
+        return
     original = evaluator.evaluate
 
     @wraps(original)
-    def evaluate(self, k, n, original_dataset, **kwargs):
+    def evaluate(*args, **kwargs):
         matched = False
         with suppress(Exception):
-            matched = n == 1 and len(original_dataset) == count == len(kwargs["predictions"])
+            fields = signature.bind(*args, **kwargs).arguments
+            matched = fields["n"] == 1 and len(fields["original_dataset"]) == count == len(
+                kwargs["predictions"]
+            )
         if not matched:
-            return original(self, k, n, original_dataset, **kwargs)
+            return original(*args, **kwargs)
         event = {"started_at": datetime.now(UTC).isoformat()}
         _write(folder, "evaluation", dict(event, status="running"))
         start = time.perf_counter()
         try:
-            result = original(self, k, n, original_dataset, **kwargs)
+            result = original(*args, **kwargs)
         except BaseException as exc:
             _write(
                 folder,
@@ -248,46 +283,49 @@ def observe_harbor(trial, folder, aliases, *, pier=False):
 
     def wrap(original, phase):
         @wraps(original)
-        async def observe(self, *args, **kwargs):
-            task = getattr(self, "_task" if pier else "task", None)
-            case = aliases.get(getattr(task, "name", None))
-            name = self.config.trial_name
-            if (
-                case is None
-                or kwargs.get("step_cfg") is not None
-                or not name
-                or (pier and getattr(task, "has_steps", False))
-            ):
-                return await original(self, *args, **kwargs)
-            key = hashlib.sha256(json.dumps([phase, case, name]).encode()).hexdigest()
-            event = {
-                "phase": phase,
-                "started_at": datetime.now(UTC).isoformat(),
-                "sample_id": case,
-                "trial": hashlib.sha256(name.encode()).hexdigest(),
-                "judge": getattr(getattr(self.config, "verifier", None), "disable", None) is False,
-            }
-            _write(folder, key, dict(event, status="running"))
+        async def observe(*args, **kwargs):
+            event = None
+            with suppress(Exception):
+                task = getattr(args[0], "_task" if pier else "task", None)
+                case = aliases.get(getattr(task, "name", None))
+                config = getattr(args[0], "config", None)
+                name = getattr(config, "trial_name", None)
+                if (
+                    case is not None
+                    and name
+                    and kwargs.get("step_cfg") is None
+                    and not (pier and getattr(task, "has_steps", False))
+                ):
+                    key = hashlib.sha256(json.dumps([phase, case, name]).encode()).hexdigest()
+                    event = {
+                        "phase": phase,
+                        "started_at": datetime.now(UTC).isoformat(),
+                        "sample_id": case,
+                        "trial": hashlib.sha256(name.encode()).hexdigest(),
+                        "judge": getattr(getattr(config, "verifier", None), "disable", None)
+                        is False,
+                    }
+                    _write(folder, key, dict(event, status="running"))
+            if event is None:
+                return await original(*args, **kwargs)
+            status = "succeeded"
             try:
-                result = await original(self, *args, **kwargs)
+                return await original(*args, **kwargs)
             except BaseException as exc:
-                _write(
-                    folder,
-                    key,
-                    dict(event, status=_failure(exc), finished_at=datetime.now(UTC).isoformat()),
-                )
+                status = _failure(exc)
                 raise
-            _write(
-                folder,
-                key,
-                dict(event, status="succeeded", finished_at=datetime.now(UTC).isoformat()),
-            )
-            return result
+            finally:
+                with suppress(Exception):
+                    _write(
+                        folder,
+                        key,
+                        dict(event, status=status, finished_at=datetime.now(UTC).isoformat()),
+                    )
 
         return observe
 
     for attr, phase in phases.items():
-        if hasattr(trial, attr):
+        if _signature(trial, attr, asynchronous=True):
             setattr(trial, attr, wrap(getattr(trial, attr), phase))
 
 

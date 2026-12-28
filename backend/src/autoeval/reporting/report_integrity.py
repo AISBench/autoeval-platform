@@ -121,7 +121,7 @@ def verify_follow_up_cases(read, dataset, task, combined, *, deep=True):
             "attempt": record["attempt_no"],
         }
 
-    if not deep and "best_of_n" not in combined:
+    if not deep and combined.get("best_of_n") in (None, {}):
         # Fast path for read-only dashboards: the immutable dataset archive itself is
         # checksum-verified above. Verify its case index structure and counts without
         # re-downloading every case-evidence object on each page view.

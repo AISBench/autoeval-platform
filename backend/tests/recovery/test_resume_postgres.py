@@ -647,6 +647,7 @@ async def test_cancelled_scope_and_conflicting_confirmations(
                 detail = (await client.get(metrics_path)).json()["data"]
                 dataset = detail["dataset_results"][0]
                 assert "process_cases" not in dataset and "process_archives" not in dataset
+                assert dataset["case_index"] == original_index
                 assert dataset["process_metrics"]["metrics"]["accuracy"]["value"] == 10
                 cases_url = f"{metrics_path}/process-metrics/cases?dataset_key=GPQA&limit=2"
                 page = (await client.get(cases_url)).json()["data"]

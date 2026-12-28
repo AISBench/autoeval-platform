@@ -3,6 +3,8 @@
 import asyncio
 import hashlib
 import uuid
+from contextlib import suppress
+from copy import deepcopy
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Request
@@ -667,35 +669,47 @@ async def latest(run_id: uuid.UUID, request: Request):
                 )
             )
             frozen = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
-            quality, stages = await asyncio.to_thread(
-                terminal_counts, request.app.state.settings, report, run, frozen, artifact
-            )
-            if quality:
-                projection["quality"] = quality
-            if frozen and any(b.identity.get("child_id") for b in dataset_bindings):
+            # Supplemental evidence may be missing or use a different schema. Keep
+            # the persisted monitor, and commit each optional projection atomically.
+            with suppress(Exception):
+                quality, stages = await asyncio.to_thread(
+                    terminal_counts, request.app.state.settings, report, run, frozen, artifact
+                )
+                if quality:
+                    projection["quality"] = [ReportQuality.model_validate(q) for q in quality]
+                identity = (frozen.canonical_body.get("monitor_identity") or {}) if frozen else {}
+                target = identity.get("task_name")
+                if stages and isinstance(target, str) and target:
+                    for stage in stages.values():
+                        StageObservation.model_validate(stage)
+                    for job in [projection, *projection["datasets"]]:
+                        if job.get("task_name") == target:
+                            job["stages"] = {**(job.get("stages") or {}), **stages}
+            with suppress(Exception):
                 from autoeval.evaluation.models import DatasetExecution
                 from autoeval.reporting.task_reports import checksum
 
-                if checksum(frozen.canonical_body) == frozen.sha256:
+                if (
+                    frozen
+                    and any(b.identity.get("child_id") for b in dataset_bindings)
+                    and checksum(frozen.canonical_body) == frozen.sha256
+                ):
                     jobs = await session.scalars(
                         select(DatasetExecution).where(
                             DatasetExecution.run_id == run_id,
                             DatasetExecution.workspace_sha256.is_not(None),
                         )
                     )
+                    candidate = deepcopy(projection)
                     await asyncio.to_thread(
                         supplement_stages,
                         request.app.state.settings,
                         list(jobs),
                         [b for b in dataset_bindings if b.latest],
-                        projection,
+                        candidate,
                     )
-            if stages:
-                # Merge only into the matching legacy job, never rewrite stored snapshots.
-                target = frozen.canonical_body["monitor_identity"]["task_name"]
-                for job in [projection, *projection["datasets"]]:
-                    if job.get("task_name") == target:
-                        job["stages"] = {**(job.get("stages") or {}), **stages}
+                    RunMonitorView.model_validate(candidate)
+                    projection = candidate
         projection.setdefault("log", None)
         return {"data": projection, "request_id": request.state.request_id}
 

@@ -301,7 +301,10 @@ def test_pier_progress_published_before_first_tool_result(tmp_path, monkeypatch,
             tmp_path,
             {
                 "kind": "evaluation",
-                "compilation": {"config": {"subcommand": "pier_agent", "params": {}}},
+                "compilation": {
+                    "adaptor_revision": runtime.PIER_ADAPTOR,
+                    "config": {"subcommand": "pier_agent", "params": {}},
+                },
                 "harbor_dispatch_contract": {"aliases": {"x": "x"}, "case_ids": ["x"]},
             },
         )

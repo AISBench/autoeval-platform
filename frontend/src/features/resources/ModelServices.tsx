@@ -70,7 +70,10 @@ export function ModelServices({ onUse }: { onUse?: (id: string) => void }) {
         } finally {
           setBusy(false);
         }
-      }}><label>服务名称<input name="name" required maxLength={128} defaultValue={row.service_name} /></label><label>服务来源<select name="kind" defaultValue={row.service_kind || ""}>{!row.service_kind && <option value="">待确认</option>}<option value="local">{serviceLabels.local}</option><option value="official">{serviceLabels.official}</option></select></label>
+      }}>
+        <p className="muted">修改服务来源、地址、远程模型或密钥会生成新版本。新任务需重新编译执行配置并重新探测吞吐，旧任务仍使用原版本。仅修改名称不受影响。</p>
+        <p className="muted">服务 ID（脚本和配置使用此固定 ID）<br /><code>{row.id}</code></p>
+        <label>服务名称<input name="name" required maxLength={128} defaultValue={row.service_name} /></label><label>服务来源<select name="kind" defaultValue={row.service_kind || ""}>{!row.service_kind && <option value="">待确认</option>}<option value="local">{serviceLabels.local}</option><option value="official">{serviceLabels.official}</option></select></label>
         <label>API Base URL<input name="url" type="url" required maxLength={2048} defaultValue={row.base_url} /></label>
         <label>远程模型名<input name="model" required maxLength={128} defaultValue={row.remote_model} /></label>
         <label>访问密钥<input name="key" type="password" autoComplete="new-password" placeholder={row.credential_configured ? "已配置，留空沿用原密钥" : "未配置"} /></label>

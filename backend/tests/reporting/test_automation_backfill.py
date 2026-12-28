@@ -341,12 +341,16 @@ def test_wrong_tokenizer_hash_rejected_before_reading_reports(tmp_path):
 
 
 @pytest.mark.parametrize("redacted", [True, False])
-def test_build_supplement_only_for_missing_metrics(sample, monkeypatch, redacted):
+@pytest.mark.parametrize("command", ["harbor_agent", "pier_agent"])
+def test_build_supplement_only_for_missing_metrics(sample, monkeypatch, redacted, command):
     sample.case["attempt"] = 1
+    if command == "pier_agent":
+        # Only the legacy Harbor exporter used zero for missing counters.
+        sample.case.update(input_tokens=None, output_tokens=None)
     task = {"dataset": DATASET, "samples": [{"sample_id": "case"}]}
     frozen = {"inputs": {"tasks": [task]}}
     snapshot = NS(canonical_body=frozen, sha256=process_backfill.checksum(frozen))
-    raw = canonical_manifest({"cases": [sample.case], "subcommand": "harbor_agent"})
+    raw = canonical_manifest({"cases": [sample.case], "subcommand": command})
     sample.store.client["cases"] = raw
     dataset = {
         "dataset_key": DATASET,
@@ -453,7 +457,8 @@ def test_executor_enriches_before_preview_redaction(sample, tmp_path, monkeypatc
 
 @pytest.mark.parametrize("redacted", [False, True])
 @pytest.mark.parametrize("prior", ["none", "verified", "conflict"])
-async def test_automatic_publication_without_backfill(sample, redacted, prior, monkeypatch):
+@pytest.mark.parametrize("command", ["harbor_agent", "pier_agent"])
+async def test_automatic_publication_without_backfill(sample, redacted, prior, monkeypatch, command):
     from datetime import UTC, datetime
     from unittest.mock import AsyncMock
 
@@ -466,13 +471,15 @@ async def test_automatic_publication_without_backfill(sample, redacted, prior, m
     monkeypatch.setattr(ap, "storage", lambda settings: store)
     monkeypatch.setattr(ap, "configured_tokenizer", lambda: BINDING)
     case = sample.case
+    if command == "pier_agent":
+        case.update(input_tokens=None, output_tokens=None)
     if prior != "none":
         case, _ = recover(sample, [archive(sample)], binding=None)
         case["process"]["inference_seconds"] = 10
         if prior == "conflict":
             case["process"]["events_sha256"] = "0" * 64
     session = NS(scalars=AsyncMock(return_value=[item]))
-    body = {"cases": [case], "subcommand": "harbor_agent"}
+    body = {"cases": [case], "subcommand": command}
     original = deepcopy(body)
     task = {"dataset": DATASET, "samples": [{"sample_id": "case"}]}
     group = await ap.project_for_report(

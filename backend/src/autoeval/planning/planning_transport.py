@@ -8,6 +8,7 @@ import hashlib
 import importlib.metadata
 import ipaddress
 import json
+import logging
 import os
 import re
 import shlex
@@ -205,7 +206,14 @@ print(json.dumps(payload))
 
 def runtime_files():
     """Ship exact calculation and validation source without importing the API in containers."""
-    wheel = os.getenv("AE_EXECUTOR_TOKENIZERS_WHEEL")
+    dependencies = {}
+    if wheel := os.getenv("AE_EXECUTOR_TOKENIZERS_WHEEL"):
+        try:
+            dependencies[WHEEL] = verified_wheel(wheel)
+        except (OSError, ValueError):
+            logging.getLogger(__name__).warning(
+                "Executor tokenizer wheel unavailable or unverified, skipping optional dependency"
+            )
     source = (PACKAGE_ROOT / "catalog" / "standard_compilation.py").read_text(encoding="utf-8")
     names = {"COMMON", "ACCURACY", "AGENT", "digest", "leaves", "validate_config", "reject_secrets"}
     pieces = []
@@ -224,7 +232,7 @@ def runtime_files():
         .replace("from autoeval.evaluation.repetitions import", "from repetitions import")
     )
     return {
-        **({WHEEL: verified_wheel(wheel)} if wheel else {}),
+        **dependencies,
         "planning_runtime.py": RUNTIME.read_bytes(),
         "debug_files.py": RUNTIME.with_name("debug_files.py").read_bytes(),
         "performance_model.py": RUNTIME.with_name("performance_model.py").read_bytes(),

@@ -934,6 +934,8 @@ def test_automation_explicit_gateway_never_uses_agent_default(monkeypatch):
     assert params["agent_kwargs"] == {
         "base_url": "https://example.org/v1", "sampling_args": {"max_tokens": 32}
     }
+    with pytest.raises(planning_runtime.AutomationSamplingMismatch):
+        planning_runtime.prepare_automation_sampling(dict(params, api_base=None, agent_kwargs={}))
     for base in (None, "https://api.deepseek.com/v1"):
         with pytest.raises(planning_runtime.AutomationSamplingMismatch):
             planning_runtime.prepare_automation_sampling(dict(params, api_base=base))

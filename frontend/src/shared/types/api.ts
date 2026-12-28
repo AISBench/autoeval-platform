@@ -3038,6 +3038,10 @@ export interface components {
         DatasetReport: {
             /** Dataset Key */
             dataset_key: string;
+            /** Case Index */
+            case_index?: {
+                [key: string]: unknown;
+            }[] | null;
             process_metrics?: components["schemas"]["ProcessMetrics"] | null;
         } & {
             [key: string]: unknown;

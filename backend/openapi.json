@@ -10202,6 +10202,21 @@
             "type": "string",
             "title": "Dataset Key"
           },
+          "case_index": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Index"
+          },
           "process_metrics": {
             "anyOf": [
               {

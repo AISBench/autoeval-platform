@@ -107,10 +107,13 @@ def _cached(settings, sha, size):
         if key in _cache:
             _cache.move_to_end(key)
             return _cache[key]
-        with closing(storage(settings)) as client:
-            raw = _read(client, settings.s3_bucket, sha, size)
-        tokenizer = tokenizer_from_bytes(sha, raw)
-        _cache[key] = tokenizer
+    with closing(storage(settings)) as client:
+        raw = _read(client, settings.s3_bucket, sha, size)
+    tokenizer = tokenizer_from_bytes(sha, raw)
+    with _cache_lock:
+        # A concurrent reader may have installed the same immutable version.
+        tokenizer = _cache.setdefault(key, tokenizer)
+        _cache.move_to_end(key)
         if len(_cache) > 4:
             _cache.popitem(last=False)
         return tokenizer

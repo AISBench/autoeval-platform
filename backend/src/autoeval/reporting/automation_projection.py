@@ -11,6 +11,7 @@ from sqlalchemy import select
 from autoeval.catalog.adaptor_versions import DEEPSWE_ADAPTOR, PROCESS_ADAPTORS
 from autoeval.catalog.datasets import read_manifest, storage
 from autoeval.catalog.tokenizers import POINTER, load_frozen
+from autoeval.evaluation.tool_dispatch import AGENT_SUBCOMMANDS
 from autoeval.reporting.automation_backfill import INVALID, enrich, trial_files
 from autoeval.reporting.legacy_process import archived_attempt, legacy_harbor
 from autoeval.reporting.models import UnifiedArtifact
@@ -20,7 +21,7 @@ from autoeval.reporting.native_observations import (
     prediction_index,
     trial_index,
 )
-from autoeval.reporting.process_metrics import SPLITS, project
+from autoeval.reporting.process_metrics import SPLITS, archived_observation, project
 from autoeval_runtime.automation_events import configured_tokenizer
 from autoeval_runtime.process_counts import harbor_counts
 
@@ -50,7 +51,7 @@ def _collect(settings, cutoff, jobs, cases, history, records, binding, frozen, t
         store = SimpleNamespace(settings=settings, client=client)
         read = partial(read_manifest, settings, client=client)
         predictions = command == "llm_accuracy"
-        automation = task["dataset"] == "AutomationBench" and command == "harbor_agent"
+        automation = task["dataset"] == "AutomationBench" and command in AGENT_SUBCOMMANDS
         if predictions:
             matches = prediction_index(jobs, read, binding, (frozen or {}).get("remote_model"))
         elif automation:
@@ -120,12 +121,10 @@ def _pinned_case(case, expected):
 
 
 def _pinned_history(row, expected):
-    prior = row.get("archived_trial") or {}
-    if (
-        not isinstance(prior, dict)
-        or not prior.get("tokenizer_version")
-        or prior["tokenizer_version"] == expected
-    ):
+    prior = archived_observation(row)
+    if prior is None:
+        return {k: v for k, v in row.items() if k != "archived_trial"}
+    if not prior.get("tokenizer_version") or prior["tokenizer_version"] == expected:
         return row
     usage = dict(prior["usage"])
     for name in SPLITS:
@@ -161,7 +160,7 @@ async def project_for_report(
     if (
         session is None
         or (settings is None and task["dataset"] != "AutomationBench")
-        or body.get("subcommand") not in ("harbor_agent", "pier_agent", "llm_accuracy")
+        or body.get("subcommand") not in (*AGENT_SUBCOMMANDS, "llm_accuracy")
         or (not frozen and task["dataset"] != "AutomationBench")
     ):
         return project(task, summary, body, history)

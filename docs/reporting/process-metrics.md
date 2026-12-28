@@ -35,7 +35,7 @@
 
 原生均分只在本版全部选中尝试来自同一份原生归档、该归档覆盖完整冻结清单且逐条内容匹配时复用。按原任务重新核验原生汇总，保留源文件摘要和评分来源。跨轮次混合、旧尝试缺来源或缺少可回读归档时，不沿用旧总分。等权分数完整时按选中记录复算，否则显示未采集。该核验只影响过程指标，不修改续跑正式成绩与有效性。
 
-- `GET /api/autoeval/v1/reports/{report_id}` 在已核验的数据集结果中返回可选 `process_metrics`。共同指标在 metrics 下，用量指标及分布按 selected 和 cumulative 隔离。版本列表由 versions 提供。
+- `GET /api/autoeval/v1/reports/{report_id}` 在已核验的数据集结果中返回可选 `process_metrics`。原归档含 `case_index` 时，数据集仍返回选中尝试索引，兼容原有导出。内部过程分块和查找索引不随详情返回。共同指标在 metrics 下，用量指标及分布按 selected 和 cumulative 隔离。版本列表由 versions 提供。
 - `GET /api/autoeval/v1/reports/{report_id}/process-metrics/cases?dataset_key=GPQA&repeat_index=1&scope=selected&dimension=total&lower=0&upper=20000&order=desc&offset=0&limit=20` 返回 items、total。每行的可选字段 `score` 来自本版核验时读取的选中样本。普通问答取选中尝试的得分，Harbor 多试次取完整成功组的算术平均。合法零分保留，失败、缺分或试次不全时留空。切换累计用量不会改变得分。最多每页 100 条。未设区间时保留缺值样本并置尾。分项和估算字段以对应范围的分布键为准。
 - 报告 ID 绑定不可变摘要和 S3 对象摘要。逐例记录独立分块，详情接口按需读回、校验后筛选分页。明细不可用时返回错误，禁止用最新收集替代。极端单例超过分块预算时保留各项合计并标记 detail_unavailable。
 - `GET /api/autoeval/v1/runs/{run_id}/monitor` 的数据集观测可含 stages。推理和判分各自提供 status、finish_count、total_count、failed_count、timeout_count、cancelled_count、source 和 observed_at。保留原 snapshot_kind、stale 及样本归档进度。

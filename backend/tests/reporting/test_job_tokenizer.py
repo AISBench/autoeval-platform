@@ -40,7 +40,9 @@ def test_offline_worker_dependency_is_pinned_and_scoped(tmp_path, monkeypatch):
     raw = buf.getvalue()
     wheel.write_bytes(raw)
     with pytest.raises(ValueError, match="uv.lock"):
-        runtime_files()
+        job.verified_wheel(wheel)
+    assert job.WHEEL not in runtime_files()
+    assert PlanningDocker("docker", "test", "image").remote_dir == original_dir
     monkeypatch.setattr(job, "WHEEL_SHA256", hashlib.sha256(raw).hexdigest())
     docker = PlanningDocker("docker", "test", "image")
     assert docker.files[job.WHEEL] == raw and docker.remote_dir != original_dir

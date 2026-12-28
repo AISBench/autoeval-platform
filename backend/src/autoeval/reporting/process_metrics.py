@@ -372,6 +372,35 @@ def native_mean(body, summary, n):
     return None
 
 
+def archived_observation(row):
+    """Validate optional attempt metadata before pinning or accumulating historical usage."""
+    prior = row.get("archived_trial")
+    if not isinstance(prior, dict):
+        return None
+    usage = prior.get("usage")
+    rounds = prior.get("rounds")
+    if (
+        ("attempt" in row and prior.get("attempt") != row["attempt"])
+        or not isinstance(usage, dict)
+        or not isinstance(rounds, list)
+        or not isinstance(prior.get("sources", {}), dict)
+        or prior.get("source") not in ("native", "estimated")
+        or "first_prompt" not in prior
+    ):
+        return None
+
+    def valid(item, keys):
+        return isinstance(item, dict) and all(
+            k in item and (item[k] is None or number(item[k]) is not None) for k in keys
+        )
+
+    if not valid(usage, DIMENSIONS) or not all(
+        valid(step, ("output", "reasoning", "content")) for step in rounds
+    ):
+        return None
+    return prior
+
+
 def project(task, summary, body, history=()):
     if "cases" not in body or not task.get("samples"):
         return {}
@@ -381,7 +410,7 @@ def project(task, summary, body, history=()):
     selected = defaultdict(dict)
     consumed = defaultdict(dict)
     for raw in history:
-        consumed[raw["case_id"]][raw["attempt"]] = raw.get("archived_trial") or trial(raw, dataset)
+        consumed[raw["case_id"]][raw["attempt"]] = archived_observation(raw) or trial(raw, dataset)
     for raw in body["cases"]:
         sample = raw["case_id"]
         t = trial(raw, dataset)

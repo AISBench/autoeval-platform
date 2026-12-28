@@ -56,6 +56,7 @@ USER_GUARD = Depends(require_user)
 
 class DatasetReport(BaseModel, extra="allow"):
     dataset_key: str
+    case_index: list[dict] | None = Field(default=None, exclude_if=lambda v: v is None)
     process_metrics: ProcessMetrics | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
@@ -731,7 +732,7 @@ def attach_datasets(data, body, baselines, *, summary_only=False):
             **{
                 k: v
                 for k, v in d.items()
-                if k not in ("process_archives", "process_lookup") and (k != "case_index" or "process_metrics" not in d)
+                if k not in ("process_archives", "process_lookup")
             },
             "evidence_status": "verified" if d["archive"] else "missing",
             "baseline_comparison": compare_baseline(d["summary"], d["context"], baselines),
