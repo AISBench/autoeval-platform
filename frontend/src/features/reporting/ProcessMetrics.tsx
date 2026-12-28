@@ -6,7 +6,7 @@ import type { Report } from "./ReportView";
 import type { DatasetChartResult } from "./ReportCharts";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { CaseHistory } from "./CaseHistory";
-import { caseCoverage, roundSplit, scopeCoverage, splitReason, splits,
+import { caseCoverage, reasons, roundSplit, scopeCoverage, splitReason, splits,
   type Counts, type Coverage, type Round, type Split } from "./verifiedUsage";
 import "./process.css";
 
@@ -69,9 +69,27 @@ function initialOutcome(params: URLSearchParams): Outcome {
   return key && Object.hasOwn(outcomes, key) ? key as Outcome : "all";
 }
 
+function observationNote(key: string, metric: Metric) {
+  const code = metric.missing_reason;
+  if (code && code !== "not_collected" && explanations[code]) return explanations[code];
+  if (metric.observed === metric.expected && metric.value != null) return "";
+  // Historical summaries only supplied a generic missing code.
+  const fallback: Record<string, string> = {
+    case_failure_rate: "缺少样本执行终态", case_timeout_rate: "缺少超时判定依据",
+    attempt_error_rate: "缺少尝试执行终态", mean_score: "缺少可核验评分",
+    mean_content_tokens_per_iteration: "缺少原生正文计数",
+    mean_think_tokens_per_attempt: "缺少完整思考计数",
+    mean_inference_seconds: "缺少模型请求计时", mean_judging_seconds: "缺少判分计时",
+    mean_case_truncation_rate: "缺少完整的生成结束原因", truncated_case_rate: "缺少完整的生成结束原因",
+  };
+  return fallback[key] ?? (key.includes("iterations_per_case") ? "缺少完整轮次记录" :
+    key.includes("tokens") ? "缺少完整用量记录" : "缺少有效观测");
+}
+
 function Cards({ keys, metrics, pending, drill }: {drill?: Drill; keys: string[]; metrics?: Metrics; pending?: string}) {
   return <div className="process-cards" data-count={keys.length}>{keys.map(key => {
     const m = metrics?.[key];
+    const note = m && observationNote(key, m);
     const target = outcomeTargets[key];
     const dimension = tokenTargets[key];
     const unit = !m || m.unit === "Token" ? "" : m.unit === "%" ? "%" : " " + m.unit;
@@ -86,9 +104,7 @@ function Cards({ keys, metrics, pending, drill }: {drill?: Drill; keys: string[]
       </button>}
       {m && <small>{m.unit === "%" && m.value != null && m.numerator != null && key !== "mean_case_truncation_rate" && <>{key === "accuracy" || key === "best_of_n_accuracy" ? "正确" : "命中"} {m.numerator}/{m.denominator} · </>}
         覆盖 {m.observed}/{m.expected}{key.includes("per_iteration") && " 轮"}
-        {m.missing_reason && explanations[m.missing_reason] && <> · {explanations[m.missing_reason]}</>}
-        {m.value == null && key === "mean_content_tokens_per_iteration" && " · 缺少原生正文计数"}
-        {m.value == null && key === "mean_think_tokens_per_attempt" && " · 缺少完整思考计数"}
+        {note && <> · {note}</>}
         {m.source === "estimated" && m.observed > 0 && " · 分词器估算"}</small>}</div>;
   })}</div>;
 }
@@ -139,6 +155,7 @@ export function TaskMetrics({ report, generated, fallback, jobs, showCases }: { 
         {report?.versions?.map(v => <option key={v.id} value={v.id}>V{v.version}</option>)}</select>}
       <select aria-label="数据集与测评序号" value={selected ? measurementLabel(selected) : label} onChange={e => setLabel(e.target.value)}>
         {items.map(item => <option key={measurementLabel(item)}>{measurementLabel(item)}</option>)}</select>
+      {selected?.summary.gate_status === "PENDING" && <span role="status">本项门禁待定 · 判分证据不足</span>}
       {selected && (selected.validity !== "complete" || !!data?.metrics.case_failure_rate?.value) && <span>执行异常或归档不完整</span>}
       <ScopeSelect scope={scope} set={setScope} />
       {!generated && jobs.length > 0 && <button className="link" onClick={() => showCases(label || measurementLabel(jobs[0]))}>查看样本</button>}
@@ -216,6 +233,10 @@ function Composition({ values, coverage }: {values: Record<string, Distribution>
 }
 
 const explanations: Record<string,string> = {
+  ...reasons, missing_terminal_status: "缺少执行终态", missing_timeout_status: "缺少超时判定依据",
+  missing_score: "缺少可核验评分", incomplete_iterations: "缺少完整轮次记录",
+  not_collected: "缺少有效观测", unavailable: "原生证据不可用", unverified: "评分证据不足",
+  not_applicable: "当前任务不适用", incomplete_selection: "缺少完整候选或原生选择记录",
   no_request_timing: "缺少模型请求计时", no_judging_timing: "缺少判分计时",
   missing_finish_reason: "缺少完整的生成结束原因",
 };
@@ -444,6 +465,7 @@ export function ProcessPanel({ entry, report, selected, select, showSamples, sam
         {report.dataset_results?.filter(d => d.process_metrics).map(d => <option key={measurementLabel(d)}>{measurementLabel(d)}</option>)}</select>
       <ScopeSelect scope={scope} set={setScope} />
     </Overview>
+    {selected.summary.gate_status === "PENDING" && <div role="status" className="notice">本项门禁待定 · 必测样本缺少有效判分，请核对失败记录和判分证据。</div>}
     {report.process_tokenizer && data.tokenizer_status && <div className="notice process-tokenizer">
       <strong>任务分词器 · {report.process_tokenizer.version}</strong> · 绑定修订 {report.process_tokenizer.revision} · {({
         used: "已使用匹配的分词器估算正文，原生用量优先",

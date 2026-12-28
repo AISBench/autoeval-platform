@@ -24,7 +24,6 @@ from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.reporting.automation_backfill import enrich, trial_files
 from autoeval.reporting.legacy_process import (
     archived_attempt,
-    legacy_harbor,
     legacy_section,
     llm_timings,
     prediction_timings,
@@ -39,7 +38,12 @@ from autoeval.reporting.native_observations import (
 from autoeval.reporting.process_metrics import project
 from autoeval.reporting.process_supplements import LEGACY, reference
 from autoeval.reporting.report_integrity import verify_report_body_sync
-from autoeval.reporting.task_reports import attach_selected_scores, checksum, process_chunks
+from autoeval.reporting.task_reports import (
+    attach_selected_scores,
+    checksum,
+    lookup_chunks,
+    process_chunks,
+)
 from autoeval_runtime.automation_events import tokenizer_for
 
 
@@ -78,6 +82,16 @@ def historical_attempts(task, raw, records, read):
     last = {}
     for sample, attempt in selected:
         last[sample] = max(last.get(sample, 0), attempt)
+    # evidence() already limits both creation and finish to the report cutoff.
+    # A retry with no returned case clears selection, not its earlier consumption.
+    unselected = {s["sample_id"] for s in task["samples"]} - last.keys()
+    for a in records:
+        if (
+            a.dataset_key == task["dataset"]
+            and a.repeat_index == task.get("repeat_index", 1)
+            and a.sample_id in unselected
+        ):
+            last[a.sample_id] = max(last.get(a.sample_id, 0), a.attempt_no)
     seen = set(selected)
     history = []
     for a in records:
@@ -95,7 +109,8 @@ def historical_attempts(task, raw, records, read):
 
 def sections(frozen, body, records, read, *, existing=False):
     if body["schema_version"] in LEGACY:
-        yield from legacy_section(frozen, body, records, read)
+        if existing or not body.get("process_section"):
+            yield from legacy_section(frozen, body, records, read)
         return
     tasks = {section_key(t): t for t in frozen["inputs"]["tasks"]}
     for d in body["datasets"]:
@@ -103,14 +118,16 @@ def sections(frozen, body, records, read, *, existing=False):
             continue
         task = tasks[section_key(d)]
         raw = read(SimpleNamespace(**d["archive"]))
-        if not raw["cases"]:
-            continue
         history = []
         if d["archive"].get("kind") == "follow_up":
             history = historical_attempts(task, raw, records, read)
-        if raw["subcommand"] in ("harbor_agent", "pier_agent"):
-            raw = dict(raw, cases=[legacy_harbor(c, task["dataset"]) for c in raw["cases"]])
-            history = [legacy_harbor(c, task["dataset"]) for c in history]
+        if not raw["cases"] and not history:
+            continue
+        if raw["subcommand"] == "harbor_agent":
+            from autoeval.reporting.automation_projection import normalize_harbor
+
+            raw = dict(raw, cases=[normalize_harbor(c, task) for c in raw["cases"]])
+            history = [normalize_harbor(c, task) for c in history]
         yield task, d["summary"], raw, history
 
 
@@ -191,11 +208,14 @@ def build(store, row, records, artifacts=(), *, tokenizer=None, existing=False, 
         cases = data.pop("process_cases")
         if body["schema_version"] in LEGACY:
             attach_selected_scores(cases, raw)
+        chunks = list(process_chunks(cases))
         entries[key] = dict(
             data,
             dataset_key=dataset,
-            process_archives=[store.save(chunk) for chunk in process_chunks(cases)],
+            process_archives=[store.save(chunk) for chunk in chunks],
         )
+        if len(chunks) > 1:
+            entries[key]["process_lookup"] = [store.save(chunk) for chunk in lookup_chunks(chunks)]
         if proofs:
             entries[key][
                 "automation_evidence" if dataset == "AutomationBench" else "agent_evidence"

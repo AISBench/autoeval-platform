@@ -17,7 +17,8 @@ from autoeval.evaluation.models import DatasetExecution, EvaluationReport
 from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.reporting.process_backfill import Supplements, build, evidence
-from autoeval.reporting.process_supplements import LEGACY, _attach, reference
+from autoeval.reporting.process_metrics import split_error
+from autoeval.reporting.process_supplements import LEGACY, _attach, embedded_sections, reference
 from autoeval.reporting.report_integrity import verify_report_body_sync
 from autoeval_runtime.automation_events import tokenizer_for
 
@@ -201,12 +202,12 @@ async def inspect_report(session, store, row, index, options, tokens, audit):
         if not options.enrich_existing:
             sections = {
                 f"{s.get('repeat_index', 1)}:{s['dataset_key']}": s
-                for s in body.get("datasets", [])
+                for s in embedded_sections(body)
                 if s.get("dataset_key")
             }
             for key, entry in prior.items():
                 section = sections.get(key)
-                if body["schema_version"] in LEGACY:
+                if body["schema_version"] in LEGACY and not body.get("process_section"):
                     section = {"dataset_key": entry["dataset_key"], "summary": body["summary"]}
                 if not section or _attach(section, prior) is section:
                     return "身份不匹配"
@@ -216,7 +217,7 @@ async def inspect_report(session, store, row, index, options, tokens, audit):
             return "无需变更"
     embedded = {
         f"{s.get('repeat_index', 1)}:{s['dataset_key']}": s
-        for s in body.get("datasets", [])
+        for s in embedded_sections(body)
         if s.get("process_metrics")
     }
     records, artifacts = await evidence(session, report)
@@ -274,14 +275,7 @@ async def inspect_report(session, store, row, index, options, tokens, audit):
         for sample in store.rows(entry).values():
             for attempt in sample["selected"]["attempts"]:
                 for step in attempt["rounds"]:
-                    counts[
-                        step.get("split_reason")
-                        or (
-                            "verified"
-                            if step.get("think_verified") is not None
-                            else "missing_channel"
-                        )
-                    ] += 1
+                    counts[split_error(step) or "verified"] += 1
         if counts.get("verified"):
             note = f"拆分覆盖 {counts['verified']}/{sum(counts.values())} 轮，脱敏 {counts['redacted']} 轮，分词不一致 {counts['token_mismatch']} 轮"
         elif entry["process_metrics"]["agent"]:

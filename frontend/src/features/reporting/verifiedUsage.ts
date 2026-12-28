@@ -15,10 +15,12 @@ export type Coverage = {
   reason: string; unknownAttempts?: number; totals?: Totals; estimated?: Set<Split>;
 };
 
-const reasons: Record<string,string> = {
+export const reasons: Record<string,string> = {
   redacted: "脱敏影响分词", token_mismatch: "分词结果与原生计数不一致",
   missing_channel: "缺少可核验的回复边界", model_mismatch: "模型与分词器不匹配",
   no_tokenizer: "未绑定分词器", tokenizer_error: "分词器不可用",
+  conflicting_round: "同一轮次存在冲突记录", inconsistent_total: "总量与输入输出之和不一致",
+  no_attempts: "无尝试记录", missing_native_count: "缺少原生计数",
   missing_split: "缺少完整分项证据", mismatch: "分项与输出不一致",
 };
 
@@ -36,7 +38,7 @@ export function roundSplit(r: Round) {
   const content = r.content_estimated ?? r.content;
   const other = r.other_estimated ?? r.other;
   const available = count(think) && count(content) && count(other);
-  const reason = r.split_reason || (!available ? "missing_split" :
+  const reason = r.split_reason || (!available || !count(r.output) ? "missing_split" :
     r.output != null && think + content + other !== r.output ? "mismatch" : undefined);
   return { think, content, other, reason, complete: !reason };
 }
@@ -74,7 +76,7 @@ export function caseCoverage(usage: Counts & { attempts: Attempt[]; detail_unava
   if (!expected) return { observed, expected, unit,
     reason: usage.detail_unavailable ? "明细超过归档限制" : "无尝试记录" };
   const complete = splits.every(k => count(usage[k]));
-  if (complete && (!byRound || observed !== expected)) {
+  if (complete && !byRound && observed === expected) {
     return { observed: attempts.length, expected: attempts.length, unit: "次尝试", reason: "" };
   }
   if (byRound && archived && (archived.observed !== observed || archived.expected !== expected)) {

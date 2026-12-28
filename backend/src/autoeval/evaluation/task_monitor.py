@@ -180,12 +180,14 @@ def stage_counts(task, samples, aliases=None):
             continue
         plan = stage.get("planned_ids")
         expected = samples if name == "inference" else None
+        declared = None
         if isinstance(plan, list) and all(isinstance(v, str) for v in plan):
-            declared = {aliases.get(key,key) for key in plan}
-            if declared <= samples:
+            declared = {aliases.get(key, key) for key in plan}
+            if name == "judging" and declared <= samples:
                 expected = declared
         events = stage.get("events")
         done = {}
+        conflicts = set()
         for event in events if isinstance(events, list) else []:
             if not isinstance(event, dict):
                 continue
@@ -198,9 +200,20 @@ def stage_counts(task, samples, aliases=None):
                 and key in (expected if expected is not None else samples)
                 and isinstance(status, str)
                 and status in terminal
+                and done.setdefault(key, status) != status
             ):
-                done[key] = status
+                conflicts.add(key)
+        for key in conflicts:
+            done.pop(key)
         status = stage.get("status")
+        if conflicts or (
+            status == "succeeded" and (
+                any(value != "succeeded" for value in done.values())
+                or (name == "inference" and plan is not None and declared != samples
+                    and len(done) != len(samples))
+            )
+        ):
+            status = None
         result[name] = {
             "status": status if isinstance(status, str) and status in allowed else None,
             "finish_count": len(done) if isinstance(events, list) else None,
@@ -442,6 +455,25 @@ async def save_observation(sessions, settings, binding_id, task, source, observe
                 if section_key(job) == section_key(binding.identity)
                 for s in job["samples"]
             ]
+            child_id = binding.identity.get("child_id")
+            if child_id and planned:
+                from autoeval.evaluation.models import DatasetExecution
+
+                try:
+                    child_key = uuid.UUID(str(child_id))
+                except ValueError:
+                    child_key = None
+                child = await session.get(DatasetExecution, child_key) if child_key else None
+                if (
+                    not child or child.run_id != binding.run_id
+                    or section_key(child.payload) != section_key(binding.identity)
+                ):
+                    planned = []
+                else:
+                    dispatched = {s["sample_id"] for s in child.payload["samples"]}
+                    planned = [s for s in planned if s["sample_id"] in dispatched]
+                    if len(dispatched) != len(planned):
+                        planned = []
             if planned:
                 aliases = {s.get("tool_case_id", s["sample_id"]): s["sample_id"] for s in planned}
                 projection["stages"] = stage_counts(

@@ -134,3 +134,7 @@ uv run --frozen python -m autoeval.entrypoints.worker planning-execution
 ```
 
 验收时打开新报告「过程指标 → 查看详情」，检查试次、首轮输入、输出分项、事件摘要和截断分母。查看重试版时切换本版与累计范围。缺少响应、存在冲突或首轮消耗未知时，相关维度保留缺失。参见[自动采集复验](../acceptance/issue-14-automation-live.md)。
+
+## 过程证据与续跑兼容
+
+`pier_agent` 首次、续跑及取消恢复的统一输出均使用 `tool=pier`。旧 Harbor 适配器的零用量须由相同任务、试次和完成时间的 `result.json` 或完整轨迹佐证。执行器在合并 Mini-SWE-Agent 轨迹前清理无证据占位零，当前过程适配器的原生零值保留。历史补充和在线报告采用同一校验。轮次冲突、总量冲突和分项超出输出分别报告 `conflicting_round`、`inconsistent_total`、`mismatch`。参见[过程指标和门禁](../reporting/process-metrics.md)。

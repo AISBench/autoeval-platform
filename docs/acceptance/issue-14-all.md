@@ -2,9 +2,9 @@
 
 ## 28 项指标核对
 
-**v1.5.2 · 2026-12-26**　[RFC #14](https://github.com/AISBench/autoeval-platform/issues/14) 的 28 项指标中，27 项至少有一个远端观测。第 6 项的远端原生选优未通过。主表每个场景取 1 例，另用两个 3 例任务核对实时进度，结果用于验证采集链路，不代表整套数据集精度。
+**v1.5.3 · 2026-12-28 复核**　[RFC #14](https://github.com/AISBench/autoeval-platform/issues/14) 的 28 项指标中，27 项至少有一个远端观测。第 6 项的远端原生选优未通过。主表每个场景取 1 例，另用两个 3 例任务核对实时进度，结果用于验证采集链路，不代表整套数据集精度。
 
-本地验收库、登记的 SSH 节点、火山网关 `volcengine/deepseek-v4.1-flash`，串行运行。GPQA、MMMU-Pro 和 AutomationBench 取 Lite 首例，DeepSWE 两个工具均取 `abs-module-cache-flags`。保留原任务、报告和正式成绩。各项用量单位为 Token，时延单位为秒。
+主表来自此前的远端测评。本地验收库、登记的 SSH 节点、火山网关 `volcengine/deepseek-v4.1-flash`，串行运行。GPQA、MMMU-Pro 和 AutomationBench 取 Lite 首例，DeepSWE 两个工具均取 `abs-module-cache-flags`。保留原任务、报告和正式成绩。各项用量单位为 Token，时延单位为秒。
 
 | RFC | 指标 | GPQA | MMMU-Pro | DeepSWE Harbor | DeepSWE Pier | AutomationBench |
 |---:|---|---:|---:|---:|---:|---:|
@@ -37,6 +37,26 @@
 | 27 | 单例最小轮次 | 不适用 | 不适用 | 86 | 80 | 19 |
 | 28 | 逐例分布有效维度 | 7/7 | 7/7 | 4/7 | 7/7 | 7/7 |
 
+## v1.5.3 检视整改验收
+
+| 项目 | 复验方法与结果 |
+|---|---|
+| P1 旧 Harbor 用量 | 带占位零运行 Mini 轨迹采集，缺失不入均值，原生零保留。真实 [Harbor 样本](issue-14/v153-harbor-filter.png)保留完整输入、输出及部分分项。 |
+| P1 Pier 续跑与恢复 | 使用固定试次走取消恢复、续跑和正式解析，工具标识均为 `pier`。选中 150、累计 330。另核对[真实 Pier 归档](issue-14/v153-pier-rounds.png)。 |
+| P1 重试无结果 | 两例各消耗 180，清空部分或全部选择后累计仍为 360。其他测评序号和截止后的尝试不计入。 |
+| P1 冲突与覆盖 | 交换冲突轮次的输入顺序，均只留下一个未观测位置。100 + 80 与上报 500 冲突时排除总量。原生 50 + 28 + 2 覆盖 1/1。[真实拆分失败轮次](issue-14/v153-harbor-rounds.png)保留推理计数。 |
+| P2 阶段监控 | 冻结两例且事件仅声明一例时仍保留两例分母，冲突终态不计完成。真实 [GPQA](issue-14/v153-gpqa-stage-final.png) 和 [MMMU-Pro](issue-14/v153-mmmu-stage-final.png) 均完成 3/3。 |
+| P2 旧版补充 | `planned-report.v1` 已有分组按标记增量补充，改动准确率的补充被拒绝，原分组保持不变。 |
+| P2 分页 | 1,024 例回归验证区间、偏移和读取块数。额外用 10,000 条合成记录模拟对象读取，按累计总量降序取前 20，读取 5 个索引块和 2 个明细块，全读对照为 79 块。结果一致。此项未测真实 S3 延迟。 |
+| P2 原因展示 | 核对[金黄色概览](issue-14/v153-reason.png)和[部分选优证据](issue-14/v153-partial-selection.png)，两图为模拟接口。真实部分覆盖可下钻到失败原因。 |
+| P2 必测项门禁 | 模拟判分超时触发 [PENDING](issue-14/v153-gate.png)，恢复有效判分或合法零分解除待定，正式计分字段一致。 |
+
+**真实归档**　在现有 PostgreSQL 与持久化 S3 上只读扫描全部 63 份报告。30 份无需变更，2 份可完整补充，9 份可部分补充，10 份未执行或无可核验尝试，2 份原对象缺失，5 份性能、5 份模拟或来源未核验。预览索引覆盖 41 份。未执行 `--apply`，未切换生效索引。全表逐行序列化的 SHA-256 扫描前后均为 `7051775fc741aa57bb9f0c663920ee61f71b0cbfefaced3b95e12ebf4c526459`。另用本地只读 API 检查主表五份、多例两份及历史 DeepSWE `e2d9ea23`，覆盖选中、累计和分布查询。
+
+**新增真实调用**　本机直连 DeepSeek 官方 `deepseek-flash`，两道自建算术题各一次，没有重试。第一题输出上限 128，正确返回 42，结束原因 `stop`，输入 17、输出 1。第二题上限 1，返回 `length`，输入 31、输出 1，未计分。将原生计数和结束原因送入平台聚合，截断占比和逐例截断比例均值均为 50%，均值 25 Token。仅保留统计结果。未提交新测评任务，未重跑远端或生成原生选优候选。
+
+**工程回归**　Ruff 通过。后端默认 pytest 560 通过、71 跳过。临时 PostgreSQL 完成 Alembic 升级，开启核心测试后 574 通过、57 跳过。跳过项需显式启用浏览器或外部基础设施。前端边界检查和构建通过，Vite 提示主包超过 500 kB。另跑 Chrome 21 项通过，含双主题模拟接口 19 项和只读归档 2 项。使用 `AE_PROCESS_CAPTURE=1` 可随 `test_archived_process.py` 保存区间、阶段和轮次截图。实时运行中截图沿用此前远端实测，终态和报告页面使用本版重拍。两次最终预览索引摘要相同，均为 `c5b7bcb767e978882498f629bcd915a72f9ed3140721c98dcab1170600d2975b`。
+
 ## 真实模型与验收边界
 
 | 场景 | 报告 | 得分 | 总 Token | 推理 / 判分（秒） | 逐轮拆分 |
@@ -49,7 +69,7 @@
 
 - **阶段状态**　三个 Agent 均在 Chrome 捕获推理执行中、判分执行中和完成。普通问答多例任务核验推理和判分起止时间，MMMU-Pro 捕获推理中。批次判分只持续约 1～2 毫秒，未捕获执行中。未用真实任务制造取消、超时或失败切换。
 - **用量与计时**　逐轮模型请求耗时之和与报告一致。Harbor 第 30 轮分词结果与原生计数不一致，保留原生推理和 85 轮可核验分项，不生成整例思考、正文、其他分布。第 17 项使用可核验轮次，正文与其他为估算。选中与累计用量分别复算覆盖、分桶和分位数。非零异常见固定产物，远端没有截断正例。
-- **原生选优**　标准输入可冻结 N 和选择器版本。[配置截图](issue-14/v150-selection.png)来自模拟接口。独立的 GPQA 远端探测指定 `n=2`，HTTP 200 只返回一个候选，没有可核验的选择器和选中记录。选优准确率留空。未将重复请求或平台重试拼成候选。[本地 CPU 原生选优回放](../../backend/tests/reporting/test_process_cpu_replay.py)正确 1/2。通过[选优错误样本下钻](issue-14/v151-native-selection.png)核验选择器、选中 ID 和排名分，使用真实 CPU 归档和模拟浏览器接口。移除一例选优记录后的[部分覆盖回放](issue-14/v152-partial-selection.png)显示覆盖 1/2，仍可查看已核验样本，整组选优准确率留空。
+- **原生选优**　标准输入可冻结 N 和选择器版本。[配置截图](issue-14/v150-selection.png)来自模拟接口。独立的 GPQA 远端探测指定 `n=2`，HTTP 200 只返回一个候选，没有可核验的选择器和选中记录。选优准确率留空。未将重复请求或平台重试拼成候选。[本地 CPU 原生选优回放](../../backend/tests/reporting/test_process_cpu_replay.py)正确 1/2。通过[选优错误样本下钻](issue-14/v153-native-selection.png)核验选择器、选中 ID 和排名分，使用真实 CPU 归档和模拟浏览器接口。移除一例选优记录后的[部分覆盖回放](issue-14/v153-partial-selection.png)显示覆盖 1/2，仍可查看已核验样本，整组选优准确率留空。
 - **环境**　已恢复本地原执行模板，未变更共享站点。依赖登记见[集成说明](../integrations/unified-output-integration.md#mini-swe-agent-请求计时)。
 
 ## 原生选优执行器离线验收
@@ -69,17 +89,17 @@
 
 | 数据集与报告 | 正确数 | 总 Token | 平均推理（秒） | 浏览器证据 |
 |---|---:|---:|---:|---|
-| GPQA · `46ac5621` | 3/3 | 5,015 | 10.461475 | [阶段终态](issue-14/v151-gpqa-stage-final.png) |
-| MMMU-Pro · `4ba9d7ae` | 1/3 | 11,952 | 27.102342 | [推理中 1/3](issue-14/v151-mmmu-stage-running.png) · [阶段终态](issue-14/v151-mmmu-stage-final.png) |
+| GPQA · `46ac5621` | 3/3 | 5,015 | 10.461475 | [阶段终态](issue-14/v153-gpqa-stage-final.png) |
+| MMMU-Pro · `4ba9d7ae` | 1/3 | 11,952 | 27.102342 | [推理中 1/3](issue-14/v151-mmmu-stage-running.png) · [阶段终态](issue-14/v153-mmmu-stage-final.png) |
 
 ## RFC 原型功能验收
 
 | 功能 | Chrome 验收结果 | 截图 |
 |---|---|---|
-| 任务概览 | GPQA 从累计用量下钻到本版已评分样本，任务和报告均为 546 Token。 | [任务概览](issue-14/v151-overview.png) · [报告总览](issue-14/v151-report-overview.png) · [已评分](issue-14/v150-filtered.png) |
-| 推理和判分 | 推理与判分独立计数，已归档样本进度另列。 | [GPQA 终态](issue-14/v150-stage.png) · [Harbor 推理](issue-14/v150-harbor-running.png) · [Pier 判分](issue-14/v150-pier-judging.png) · [AutomationBench 判分](issue-14/v150-automation-judging.png) |
-| Token 区间 | GPQA 固定产物模拟接口回放命中 155/198 例，区间为 [0, 20000)。AutomationBench 的真实报告筛选至少 100 万 Token，命中 1 例。 | [GPQA](issue-14/rfc-gpqa-filter.png) · [MMMU-Pro](issue-14/v150-mmmu-filter.png) · [AutomationBench](issue-14/v150-automation-filter.png) |
-| 样本明细 | 切换页签保留本版筛选和用量范围，历次执行单列。逐轮查看计时、拆分和缺失原因。 | [联动](issue-14/v150-linked.png) · [Harbor](issue-14/v150-harbor-rounds.png) · [Pier](issue-14/v150-pier-rounds.png) · [AutomationBench](issue-14/v150-automation-rounds.png) |
+| 任务概览 | GPQA 从累计用量下钻到本版已评分样本，任务和报告均为 546 Token。 | [任务概览](issue-14/v153-overview.png) · [报告总览](issue-14/v153-report-overview.png) · [已评分](issue-14/v153-filtered.png) |
+| 推理和判分 | 推理与判分独立计数，已归档样本进度另列。 | [GPQA 终态](issue-14/v153-stage.png) · [Harbor 推理](issue-14/v150-harbor-running.png) · [Pier 判分](issue-14/v150-pier-judging.png) · [AutomationBench 判分](issue-14/v150-automation-judging.png) |
+| Token 区间 | GPQA 固定产物模拟接口回放命中 155/198 例，区间为 [0, 20000)。AutomationBench 的真实报告筛选至少 100 万 Token，命中 1 例。 | [GPQA](issue-14/rfc-gpqa-filter.png) · [MMMU-Pro](issue-14/v153-mmmu-filter.png) · [AutomationBench](issue-14/v153-automation-filter.png) |
+| 样本明细 | 切换页签保留本版筛选和用量范围，历次执行单列。逐轮查看计时、拆分和缺失原因。 | [联动](issue-14/v153-linked.png) · [Harbor](issue-14/v153-harbor-rounds.png) · [Pier](issue-14/v153-pier-rounds.png) · [AutomationBench](issue-14/v153-automation-rounds.png) |
 
 <details>
 <summary>历史验收与回填记录（保留各次独立任务、环境及版本，当前结果以上表为准）</summary>

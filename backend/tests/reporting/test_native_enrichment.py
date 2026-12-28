@@ -531,7 +531,14 @@ def test_mini_counts_survive_preview_masking(tmp_path, command, monkeypatch):
     mini.write_text(json.dumps(data))
     case = {"case_id": "x", "trial_dir": "trial", "score": 1}
     result = {"cases": [case], "subcommand": command}
-    planning_runtime.attach_harbor_evidence(tmp_path, result, 100000, "abc")
+    if command == "harbor_agent":
+        case.update(input_tokens=0, output_tokens=0, finished_at="t")
+    planning_runtime.attach_harbor_evidence(
+        tmp_path, result, 100000, "abc", legacy_counts=command == "harbor_agent"
+    )
+    if command == "harbor_agent":
+        assert case["input_tokens"] is None and case["output_tokens"] is None
+        assert case["process"]["iterations"]
     (cancelled,) = planning_runtime.collect_terminal_harbor_trials(tmp_path, "abc")
     assert cancelled["process"] == case["process"]
     task = {

@@ -103,3 +103,7 @@ uv run --frozen uvicorn autoeval.entrypoints.api:app --host 127.0.0.1 --port 800
 - 只从原生预测记录的样本身份、时间、用量和成功状态一致的唯一匹配读取推理耗时。旧 CLI 的原生文件可能在报告发布后才封存，不能由它新增尝试。Harbor 校验试次身份后读取原生计数与判分计时。完整轨迹按 Agent 步骤计算，推理 Token 优先使用完整逐轮之和。旧工具导出的零用量需要原生计数佐证。缺失不补零。
 - 补充对象包含样本标识、计数、状态、得分和诊断元数据，不复制提示、回答、思考原文或轨迹文件。API 只在核验原报告后读取指定索引。索引、报告关联或摘要无效时保留原展示，逐例对象损坏时逐例查询返回证据不可用。常规模式跳过内置指标。只有通过显式增量核验的分组会在读取时覆盖展示。
 - [专项测试](../../backend/tests/reporting/test_process_backfill.py) 可用 `uv run --frozen pytest -q tests/reporting/test_process_backfill.py` 执行。真实数据核验范围见[验收记录](../acceptance/issue-14-process-metrics.md#历史报告回填复验)。
+
+## 已内嵌过程指标的单数据集报告
+
+`planned-report.v1` 可能已有 `process_section`。使用 `--scan-all --enrich-existing` 时，以原分组和已有补充索引共同校验。只读预览不会发布对象。新补充必须明确声明 `enrich_existing`，匹配原报告摘要、任务、数据集、测评序号、正式准确率和样本总数。未启用、校验失败或回退索引时，继续显示原有分组。重试后即使本次没有选中结果，仍按本报告时间上限复算此前消耗。未执行、无证据和真实零值分开处理。

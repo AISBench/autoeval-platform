@@ -3,6 +3,7 @@
 from autoeval.catalog.benchmarks import compare_baseline
 from autoeval.catalog.dataset_identity import report_dataset
 from autoeval.identity.guards import owner_login
+from autoeval.reporting.gates import report_gate
 
 ACCURACY_DATASETS = {"GPQA", "GPQA_Diamond", "gpqa-diamond", "DeepSWE", "AutomationBench", "MMMU-Pro"}
 
@@ -122,7 +123,7 @@ def report_data(
             **tool_identity_conditions(snapshot.canonical_body, row.summary),
         },
         "execution_origin": row.execution_origin,
-        "gate_status": "not_applicable",
+        "gate_status": report_gate(row.summary, snapshot.canonical_body),
         "analysis_status": analysis_status,
         "analysis_id": str(analysis_id) if analysis_id else None,
         "baseline_comparison": comparison,

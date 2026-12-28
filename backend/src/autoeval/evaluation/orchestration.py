@@ -804,6 +804,7 @@ async def archive_terminal_child(
                     {child.payload["dataset"]: [s["sample_id"] for s in child.payload["samples"]]},
                     child.payload["dataset"],
                     adaptor_revision=child.payload["compilation"].get("adaptor_revision", CURRENT_ADAPTOR),
+                    **({"gate_task": child.payload} if child.payload.get("required_for_gate") else {}),
                     append_attempts=round_id is not None,
                     repeat_index=child.payload.get("repeat_index", 1),
                 ),
@@ -1002,7 +1003,10 @@ async def finish(sessions, settings, run_id, frozen, children, cancelled, *, rou
             ).total_seconds()
             if any(c.started_at for c in children)
             else None,
-            "gate_status": "not_applicable",
+            "gate_status": "PENDING" if any(
+                child.payload.get("required_for_gate") and (child.summary or {}).get("gate_status") != "not_applicable"
+                for child in children
+            ) else "not_applicable",
             "execution_origin": frozen["execution_origin"],
         }
         single_gpqa = (
@@ -1017,7 +1021,8 @@ async def finish(sessions, settings, run_id, frozen, children, cancelled, *, rou
 
             result.update(
                 snapshot_sha256=digest(frozen),
-                summary=datasets[0]["summary"] or {},
+                summary={**(datasets[0]["summary"] or {}), "gate_status": result["gate_status"]}
+                if children[0].payload.get("required_for_gate") else datasets[0]["summary"] or {},
                 validity="complete"
                 if children[0].state == "succeeded"
                 and (children[0].summary or {}).get("validity") == "complete"

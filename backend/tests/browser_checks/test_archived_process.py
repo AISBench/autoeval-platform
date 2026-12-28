@@ -79,7 +79,7 @@ def check_cases(get, path, dataset):
 
 
 def test_archived_process_reports(live_page):
-    page, url, _ = live_page
+    page, url, artifacts = live_page
     ids = os.environ.get("AE_PROCESS_REPORT_IDS")
     if not ids:
         pytest.skip("Specify archived report UUIDs in AE_PROCESS_REPORT_IDS")
@@ -120,8 +120,24 @@ def test_archived_process_reports(live_page):
                 expect(page.get_by_role("heading", name="Agent 迭代")).to_be_visible()
             else:
                 expect(page.get_by_role("heading", name="Agent 迭代")).to_have_count(0)
+            capture = os.environ.get("AE_PROCESS_CAPTURE") == "1"
+            label_id = str(report["id"])[:8]
+            if capture:
+                page.set_viewport_size({"width": 1800, "height": 1080})
+                page.locator(".process-bins button:enabled").first.click()
+                expect(page.get_by_role("button", name="清除区间")).to_be_visible()
+                expect(page.locator(".process-table tbody tr").first).to_be_visible()
+                block = page.locator(".process-block").filter(has=page.locator(".process-table"))
+                block.screenshot(path=artifacts / f"{label_id}-filter.png")
             page.locator(".process-table").get_by_role("button", name="查看详情").first.click()
             expect(page.get_by_role("dialog")).to_be_visible()
+            if capture and process["agent"]:
+                rounds = page.locator(".process-rounds").first
+                expect(rounds).to_be_visible()
+                if "100%" not in rounds.inner_text():
+                    rounds.get_by_label("筛选轮次").select_option("split")
+                    expect(rounds.locator("tbody tr").first).to_be_visible()
+                rounds.screenshot(path=artifacts / f"{label_id}-rounds.png")
             if os.environ.get("AE_PROCESS_CHECK_STAGES") == "1":
                 run = report["run_id"]
                 monitor = get(f"runs/{run}/monitor")
@@ -137,6 +153,10 @@ def test_archived_process_reports(live_page):
                     )
                     if stage.get("source") == "workspace-native-v1":
                         expect(line).to_contain_text("（作业归档）")
+                if capture:
+                    page.locator(".task-progress-panel").screenshot(
+                        path=artifacts / f"{label_id}-stage.png"
+                    )
 
 
 def test_report_drilldown_live(live_page):

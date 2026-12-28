@@ -4865,6 +4865,12 @@ export interface components {
         /** TaskInput */
         TaskInput: {
             /**
+             * Required For Gate
+             * @description 必测项，未完成判分时门禁待定
+             * @default false
+             */
+            required_for_gate: boolean;
+            /**
              * Repeat Count
              * @description 完整测评次数
              * @default 1
@@ -4946,6 +4952,12 @@ export interface components {
         };
         /** TaskSelection */
         TaskSelection: {
+            /**
+             * Required For Gate
+             * @description 必测项，未完成判分时门禁待定
+             * @default false
+             */
+            required_for_gate: boolean;
             /**
              * Repeat Count
              * @description 完整测评次数

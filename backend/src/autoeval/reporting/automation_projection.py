@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import select
 
+from autoeval.catalog.adaptor_versions import DEEPSWE_ADAPTOR, PROCESS_ADAPTORS
 from autoeval.catalog.datasets import read_manifest, storage
 from autoeval.catalog.tokenizers import POINTER, load_frozen
 from autoeval.reporting.automation_backfill import INVALID, enrich, trial_files
@@ -21,6 +22,7 @@ from autoeval.reporting.native_observations import (
 )
 from autoeval.reporting.process_metrics import SPLITS, project
 from autoeval_runtime.automation_events import configured_tokenizer
+from autoeval_runtime.process_counts import harbor_counts
 
 
 def _missing(proc, binding):
@@ -31,11 +33,16 @@ def _missing(proc, binding):
     )
 
 
-def _normalize(case):
-    try:
-        return legacy_harbor(case, "AutomationBench")
-    except INVALID:
+def normalize_harbor(case, task):
+    revision = task.get("compilation", {}).get("adaptor_revision")
+    if revision in PROCESS_ADAPTORS or case.get("archived_trial"):
         return case
+    if case.get("process") and revision == DEEPSWE_ADAPTOR:
+        return harbor_counts(case, task["dataset"])
+    try:
+        return legacy_harbor(case, task["dataset"])
+    except INVALID:
+        return harbor_counts(case, task["dataset"])
 
 
 def _collect(settings, cutoff, jobs, cases, history, records, binding, frozen, task, command):
@@ -54,13 +61,15 @@ def _collect(settings, cutoff, jobs, cases, history, records, binding, frozen, t
         def observe(case):
             if predictions:
                 return prediction_case(task, case, matches)
+            if command == "harbor_agent":
+                case = normalize_harbor(case, task)
             prior = case.get("process") or {}
             if not _missing(prior, binding):
                 return case
             if not automation:
                 return mini_case(store, case, matches, [], binding)
             try:
-                return enrich(store, _normalize(case), matches, [], binding)
+                return enrich(store, case, matches, [], binding)
             except INVALID:
                 return case
 
@@ -146,6 +155,9 @@ def mark_tokenizer_status(data, expected, binding):
 async def project_for_report(
     session, settings, run_id, task, summary, body, history=(), records=(), *, frozen=None
 ):
+    if body.get("subcommand") == "harbor_agent":
+        body = dict(body, cases=[normalize_harbor(c, task) for c in body.get("cases", [])])
+        history = [normalize_harbor(c, task) for c in history]
     if (
         session is None
         or (settings is None and task["dataset"] != "AutomationBench")
@@ -184,11 +196,8 @@ async def project_for_report(
             )
         )
     )
-    if not jobs:
-        return publish(
-            [_normalize(c) for c in cases] if task["dataset"] == "AutomationBench" else cases,
-            history,
-        )
+    if not jobs and not (records and history):
+        return publish(cases, history)
     scoped = [
         r
         for r in records

@@ -16,6 +16,7 @@ import { BadcaseComparison } from "./BadcaseComparison";
 import { apiGet, apiPost } from "../../shared/api";
 
 type Summary = {
+  gate_status?: string;
   token_coverage?: {
     input_tokens_known_sum: number | null;
     output_tokens_known_sum: number | null;
@@ -256,6 +257,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
           <h1>测评报告</h1>
           <button className="report-id" aria-label={`报告标识与校验值 · ${report.id.slice(0, 8)}`}
             onClick={() => setIdentifiersOpen(true)}>{report.id.slice(0, 8)}</button>
+          {report.gate_status === "PENDING" && <span role="status" className="report-validity-badge partial">门禁待定 · 必测项判分证据不足</span>}
           <span className={`report-validity-badge ${report.validity === "complete" ? "complete" : report.validity === "partial" ? "partial" : "error"}`}>{validityLabels[report.validity] || "待确认"}</span>
           {report.execution_origin === "simulation" && <span className="badge orange">模拟报告 · 不参与榜单</span>}
         </div>

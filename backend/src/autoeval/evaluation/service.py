@@ -181,6 +181,7 @@ async def evaluation_run_detail(sessions, settings, run_id):
 
     from autoeval.evaluation.models import EvaluationReport
     from autoeval.infrastructure.cleanup import ExecutionCleanup, cleanup_view
+    from autoeval.reporting.gates import report_gate
 
     try:
         async with sessions() as session:
@@ -260,7 +261,7 @@ async def evaluation_run_detail(sessions, settings, run_id):
                 }
                 if snapshot
                 else None,
-                "gate_status": "not_applicable",
+                "gate_status": report_gate(report.summary, snapshot.canonical_body) if report and snapshot else "not_applicable",
                 "cleanup": cleanup_view(
                     cleanup,
                     required=bool(

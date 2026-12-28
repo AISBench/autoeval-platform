@@ -4,7 +4,7 @@ import hashlib
 import json
 from datetime import datetime
 
-from autoeval.reporting.process_metrics import complete, number
+from autoeval_runtime.process_counts import complete, harbor_counts, harbor_result, number
 
 
 def _trajectory(trajectory):
@@ -48,35 +48,11 @@ def legacy_harbor(case, dataset):
     """Old Harbor exporters summed missing counters to zero. Require native corroboration."""
     if case.get("process"):
         return case
-    result = dict(case)
-    for key in ("input_tokens", "output_tokens"):
-        if result.get(key) == 0:
-            result[key] = None
-    artifact = case.get("harbor_artifact") or {}
-    files = artifact.get("files") or {}
-    if not files.get("result.json"):
+    result = harbor_counts(case, dataset)
+    native = harbor_result(case, dataset)
+    if native is None:
         return result
-    native = json.loads(files["result.json"])
-    trial = case.get("trial_name") or case.get("trial_dir")
-    sample = case["case_id"]
-    prefix = {"DeepSWE": "datacurve/", "AutomationBench": "automationbench/"}.get(dataset, "")
-    if (
-        not trial
-        or native.get("trial_name") != trial
-        or artifact.get("trial_name", trial) != trial
-        or native.get("task_name") not in {sample, prefix + sample}
-        or native.get("finished_at") != case.get("finished_at")
-    ):
-        return result
-    contexts = [
-        v["agent_result"]
-        for v in [native, *(native.get("step_results") or [])]
-        if isinstance(v.get("agent_result"), dict)
-    ]
-    for key in ("input_tokens", "output_tokens"):
-        count = complete(number(c.get("n_" + key)) for c in contexts)
-        if count is not None:
-            result[key] = count if result.get(key) in (None, count) else None
+    files = case["harbor_artifact"]["files"]
     proc = {}
     timing = native.get("verifier") or {}
     if timing.get("started_at") and timing.get("finished_at"):

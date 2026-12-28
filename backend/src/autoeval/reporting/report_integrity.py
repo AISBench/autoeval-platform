@@ -182,7 +182,7 @@ def verify_report_body_sync(
     verify_case_evidence=True, use_cache=True, include_scores=False
 ):
     cache_key = None
-    if client is None and use_cache and not include_scores:
+    if client is None and use_cache:
         cache_key = _report_body_cache_key(
             settings,
             report,
@@ -192,6 +192,8 @@ def verify_report_body_sync(
             verify_case_evidence=verify_case_evidence,
         )
         if cache_key is not None:
+            if include_scores:
+                cache_key = (*cache_key, "verified-case-scores")
             with _REPORT_BODY_CACHE_LOCK:
                 cached = _REPORT_BODY_CACHE.get(cache_key)
                 if cached is not None:
@@ -254,7 +256,7 @@ def verify_report_body_sync(
             tasks = snapshot.canonical_body["inputs"]["tasks"]
             datasets = body.get("datasets", [])
             if include_scores:
-                # Case scores belong to this view only, never to the cached report.
+                # Keep verified scores isolated from ordinary report views.
                 datasets = [dict(section) for section in datasets]
                 body = dict(body, datasets=datasets)
             if len(tasks) != len(datasets) or len({section_key(d) for d in datasets}) != len(

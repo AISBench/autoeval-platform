@@ -15347,6 +15347,12 @@
       },
       "TaskInput": {
         "properties": {
+          "required_for_gate": {
+            "type": "boolean",
+            "title": "Required For Gate",
+            "description": "必测项，未完成判分时门禁待定",
+            "default": false
+          },
           "repeat_count": {
             "type": "integer",
             "maximum": 10.0,
@@ -15575,6 +15581,12 @@
       },
       "TaskSelection": {
         "properties": {
+          "required_for_gate": {
+            "type": "boolean",
+            "title": "Required For Gate",
+            "description": "必测项，未完成判分时门禁待定",
+            "default": false
+          },
           "repeat_count": {
             "type": "integer",
             "maximum": 10.0,

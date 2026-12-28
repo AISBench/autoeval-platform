@@ -238,14 +238,11 @@ def recover_cancelled_harbor_cases(task, trials, dispatch=None):
             cases.extend(scored)
     if not cases:
         return None
+    pier = task.get("compilation", {}).get("config", {}).get("subcommand") == "pier_agent"
     return {
         "schema_version": 1,
-        "tool": "ais_bench",
-        "subcommand": (
-            "pier_agent"
-            if task.get("compilation", {}).get("config", {}).get("subcommand") == "pier_agent"
-            else "harbor_agent"
-        ),
+        "tool": "pier" if pier else "ais_bench",
+        "subcommand": "pier_agent" if pier else "harbor_agent",
         "case_count": len(cases),
         "cases": cases,
         "score_source": (

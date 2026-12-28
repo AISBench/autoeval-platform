@@ -247,10 +247,15 @@ async def archive_output(
     repeat_index=1,
     adaptor_revision=CURRENT_ADAPTOR,
     existing_session=None,
+    gate_task=None,
 ):
     try:
         cases, summary = parse_output(raw, expected, default_dataset)
         summary["adaptor_revision"] = adaptor_revision
+        if gate_task:
+            from autoeval.reporting.gates import scoring_gate
+
+            summary["gate_status"] = scoring_gate(gate_task, cases)
     except ValueError as exc:
         raise InvalidUnifiedOutput(str(exc)) from exc
     sha = hashlib.sha256(raw).hexdigest()

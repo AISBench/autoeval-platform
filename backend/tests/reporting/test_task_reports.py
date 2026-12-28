@@ -1239,6 +1239,14 @@ async def test_single_dataset_metric_scope_follow_up_keeps_exact_accuracy(monkey
     )
     assert status == "verified"
     assert scored["datasets"][0]["_case_scores"] == {f"s{i}": float(i == 0) for i in range(7)}
+
+    def no_repeat(*args, **kwargs):
+        raise AssertionError("Page change repeated original evidence verification")
+
+    monkeypatch.setattr(report_integrity, "read_manifest", no_repeat)
+    assert await report_integrity.verified_report_body(
+        settings, report, run, snap, include_scores=True
+    ) == ("verified", scored)
     cached = report_integrity.cached_verified_report_body(settings, report, run, snap)
     assert "_case_scores" not in cached["datasets"][0]
     assert tr.checksum(body) == report.sha256

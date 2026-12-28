@@ -69,18 +69,32 @@ def _attach(section, entries):
                 or dist.expected != section["summary"]["expected_samples"]
             ):
                 raise ValueError("Invalid distribution")
-    return dict(section, process_metrics=entry["process_metrics"], process_archives=refs)
+    result = dict(section, process_metrics=entry["process_metrics"], process_archives=refs)
+    result.pop("process_lookup", None)
+    lookup = entry.get("process_lookup")
+    if lookup:
+        if any(ref != reference(ref["sha256"]) for ref in lookup):
+            raise ValueError("Invalid process lookup")
+        result["process_lookup"] = lookup
+    return result
+
+
+def embedded_sections(body):
+    if body.get("schema_version") == "planned-report.v1" and body.get("process_section"):
+        return [
+            dict(
+                body["process_section"],
+                summary=body["summary"],
+                validity=body["validity"],
+                evidence_status="verified",
+            )
+        ]
+    return body.get("datasets", [])
 
 
 def with_backfill(settings, report, body):
     if body and body.get("schema_version") == "planned-report.v1" and body.get("process_section"):
-        section = dict(
-            body["process_section"],
-            summary=body["summary"],
-            validity=body["validity"],
-            evidence_status="verified",
-        )
-        body = dict(body, supplemental=True, datasets=[section])
+        body = dict(body, supplemental=True, datasets=embedded_sections(body))
     digest = getattr(settings, "process_backfill_sha256", None)
     if not digest or settings.environment not in {"development", "test"} or not body:
         return body
@@ -108,7 +122,9 @@ def with_backfill(settings, report, body):
                 body,
                 datasets=[_attach(d, entries) if d.get("archive") else d for d in body["datasets"]],
             )
-        if len(entries) == 1 and not body.get("process_section"):
+        if len(entries) == 1 and body.get("process_section"):
+            return dict(body, datasets=[_attach(body["datasets"][0], entries)])
+        if len(entries) == 1:
             entry = next(iter(entries.values()))
             section = _attach(
                 {

@@ -257,6 +257,10 @@ def scored_summary(
         task["dataset"],
         legacy_deepswe_scores=legacy_deepswe_scores,
     )
+    if task.get("required_for_gate") is True:
+        from autoeval.reporting.gates import scoring_gate
+
+        summary["gate_status"] = scoring_gate(task, cases)
     latest = {}
     for case in cases:
         if (
@@ -534,6 +538,10 @@ def process_chunks(rows):
     """Keep optional diagnostic objects below read_manifest's 16 MiB limit."""
     if not rows:
         return
+    if len(rows) > 128:
+        for start in range(0, len(rows), 128):
+            yield from process_chunks(rows[start : start + 128])
+        return
     raw = canonical_manifest({"cases": rows})
     if len(raw) <= 12 * 1024 * 1024:
         yield raw
@@ -550,21 +558,43 @@ def process_chunks(rows):
         yield canonical_manifest({"cases": [compact]})
 
 
+def lookup_chunks(chunks):
+    """Sort/filter projections contain no trial trajectories. Link each to its exact chunk."""
+    if len(chunks) <= 1:
+        return
+    rows = []
+    for page, raw in enumerate(chunks):
+        for case in json.loads(raw)["cases"]:
+            row = {k: v for k, v in case.items() if k not in ("selected", "cumulative")}
+            for scope in ("selected", "cumulative"):
+                row[scope] = {k: v for k, v in case[scope].items() if k != "attempts"}
+            rows.append(dict(row, page=page))
+            if len(rows) == 2048:
+                yield canonical_manifest({"cases": rows})
+                rows = []
+    if rows:
+        yield canonical_manifest({"cases": rows})
+
+
 async def archive_process_cases(settings, run_id, sections):
     for section in sections:
         rows = section.pop("process_cases", None)
         if rows is None:
             continue
-        refs = []
-        for raw in process_chunks(rows):
+
+        async def save(raw):
             digest = hashlib.sha256(raw).hexdigest()
             key = f"reports/{run_id}/process/{digest}.json"
             await asyncio.to_thread(write_manifest, settings, key, raw)
             await asyncio.to_thread(
                 read_manifest, settings, SimpleNamespace(object_key=key, sha256=digest)
             )
-            refs.append({"object_key": key, "sha256": digest})
-        section["process_archives"] = refs
+            return {"object_key": key, "sha256": digest}
+
+        chunks = list(process_chunks(rows))
+        section["process_archives"] = [await save(raw) for raw in chunks]
+        if len(chunks) > 1:
+            section["process_lookup"] = [await save(raw) for raw in lookup_chunks(chunks)]
 
 
 def attach_selected_scores(cases, raw):
@@ -698,7 +728,7 @@ async def publish_task_report(
             # Idempotent publication must not re-read late events or changed tokenizer assets.
             prior_section = prior_sections[section_key(task)]
             projection = {
-                k: prior_section[k] for k in ("process_metrics", "process_archives") if k in prior_section
+                k: prior_section[k] for k in ("process_metrics", "process_archives", "process_lookup") if k in prior_section
             }
         datasets.append(
             {

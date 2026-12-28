@@ -1588,7 +1588,7 @@ def observe_process(revision, config):
     return config.get("subcommand") in ("llm_accuracy","harbor_agent","pier_agent")
 
 
-def attach_harbor_evidence(output, result, budget, credential=None, *, include_trajectories=True):
+def attach_harbor_evidence(output, result, budget, credential=None, *, include_trajectories=True, legacy_counts=False):
     """Keep scoring for every case before spending the remainder on trajectories."""
     root = output.resolve()
     directories = {}
@@ -1645,7 +1645,14 @@ def attach_harbor_evidence(output, result, budget, credential=None, *, include_t
         else:
             from automation_events import configured_tokenizer, live_fields
             from mini_events import live_mini
+        if legacy_counts:
+            if __package__:
+                from .process_counts import harbor_counts
+            else:
+                from process_counts import harbor_counts
         for case, directory, text in trials:
+            if legacy_counts and not case.get("process") and case.get("case_id"):
+                case.update(harbor_counts(case, "DeepSWE"))
             fields = live_mini(directory, case, configured_tokenizer())
             if not fields and result.get("subcommand") != "pier_agent":
                 fields = live_fields(directory, case, text)
@@ -2379,7 +2386,10 @@ def execute(folder, spec):
             except (KeyError, TypeError, OSError, ValueError, AttributeError):
                 pass
         if config.get("subcommand") in {"harbor_agent", "pier_agent"}:
-            attach_harbor_evidence(output, result, max(0, 12 * 1024 * 1024 - size), key)
+            attach_harbor_evidence(
+                output, result, max(0, 12 * 1024 * 1024 - size), key,
+                legacy_counts=spec["compilation"].get("adaptor_revision") == DEEPSWE_ADAPTOR,
+            )
             if observe:
                 try:
                     process_observer.attach_timings(folder,result)

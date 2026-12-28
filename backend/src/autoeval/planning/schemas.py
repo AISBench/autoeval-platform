@@ -32,6 +32,7 @@ class ProbeInput(ResourceRef):
 
 
 class TaskInput(Strict):
+    required_for_gate: bool = Field(default=False, strict=True, description="必测项，未完成判分时门禁待定")
     repeat_count: int = Field(default=1, ge=1, le=10, strict=True, description="完整测评次数")
     concurrency: int | None = Field(default=None, ge=1, le=256)
     # Optional per-task switch; the platform never enables detection by default.
@@ -49,6 +50,8 @@ class TaskInput(Strict):
             value.pop("repeat_count", None)
         if self.concurrency is None:
             value.pop("concurrency", None)
+        if not self.required_for_gate:
+            value.pop("required_for_gate", None)
         if not self.online_badcase:
             value.pop("online_badcase", None)
         return value

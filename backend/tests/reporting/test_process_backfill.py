@@ -426,3 +426,31 @@ def test_incomplete_trajectory_cannot_produce_rounds():
     assert not _trajectory(
         {"steps": [step], "complete": False, "final_metrics": {"total_steps": 1}}
     )
+
+
+def test_planned_report_enrichment_replaces_only_projection(supplement):
+    settings, report, summary, extra = supplement
+    entry = extra["datasets"]["1:A"]
+    embedded = deepcopy(entry)
+    embedded["process_archives"] = [reference("e" * 64)]
+    original = {
+        "schema_version": "planned-report.v1",
+        "summary": summary,
+        "validity": "complete",
+        "process_section": embedded,
+        "datasets": [{"dataset": "A"}],
+    }
+    before = deepcopy(original)
+    assert (
+        with_backfill(settings, report, original)["datasets"][0]["process_archives"]
+        == embedded["process_archives"]
+    )
+    entry["enrich_existing"] = True
+    result = with_backfill(settings, report, original)
+    assert result["datasets"][0]["process_archives"] == entry["process_archives"]
+    assert original == before and result["summary"] == before["summary"]
+    entry["process_metrics"]["metrics"]["accuracy"]["value"] = 0
+    assert (
+        with_backfill(settings, report, original)["datasets"][0]["process_archives"]
+        == embedded["process_archives"]
+    )

@@ -276,6 +276,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   }, [target, catalogRefresh]);
   const [enabled, setEnabled] = useState<string[]>([]);
   const [curve, setCurve] = useState("");
+  const [requiredGates, setRequiredGates] = useState<Record<string, boolean>>({});
   const [onlineBadcase, setOnlineBadcase] = useState(false);
   const [requestedParallel, setParallel] = useState(2);
   const [job, setJob] = useState<Job | null>(null);
@@ -354,6 +355,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     resource_ids: resourceIds,
     throughput_profile_id: curve || null, dataset_concurrency: parallel, recommend: false,
     tasks: enabled.filter(d => datasets.includes(d) && selection[d]?.compilation && selection[d]?.manifest).map(d => ({
+      ...(requiredGates[d] && { required_for_gate: true }),
       ...(repeatCount(d) > 1 && { repeat_count: repeatCount(d) }),
       task_id: d.replaceAll("-", "_"), dataset: d, concurrency: concurrency[d] ?? null, compilation_id: selection[d].compilation, manifest_id: selection[d].manifest,
       // The switch is per task: only precision datasets may carry it.
@@ -750,6 +752,10 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
           <input type="number" aria-label={d + " 测评次数"} disabled={!active} min={1} max={10} step={1}
             value={repeats[d] ?? "1"} required
             onChange={event => setRepeats({ ...repeats, [d]: event.target.value })} />
+          <label className="inline" title="判分故障或判分证据不足时，该项门禁保持待定">
+            <input type="checkbox" aria-label={d + " 必测项"} disabled={!active || busy}
+              checked={!!requiredGates[d]} onChange={event => setRequiredGates({ ...requiredGates, [d]: event.target.checked })} />必测项
+          </label>
         </td>
         <td><span className="planning-row-state" title={complete ? `执行快照 · ${row.compilation.slice(0, 8)}` : undefined} data-tone={complete ? "ready" : generating ? "busy" : active ? "pending" : "off"}>{state}</span></td>
       </tr>;

@@ -12,7 +12,7 @@ from autoeval.reporting.process_metrics import project
 
 @pytest.mark.parametrize("theme", ["紫色", "金黄色"])
 def test_process_drilldown(browser_page, theme):
-    page, url, _ = browser_page
+    page, url, artifacts = browser_page
     sample = {
         "case_id": "one",
         "attempt": 2,
@@ -59,6 +59,8 @@ def test_process_drilldown(browser_page, theme):
           value:null,unit:"%",missing_reason:"not_collected",observed:0,expected:1
         };
         const report = window.chartReport;
+        report.gate_status = "PENDING";
+        report.validity = "partial";
         report.versions = [{id:report.id,version:2},{id:"prior",version:1}];
         report.summary={...report.summary,expected_samples:1,successful_samples:1,executed_attempts:1,accuracy:100};
         report.dataset_results = [{dataset_key:"GPQA", evidence_status:"verified",
@@ -102,6 +104,7 @@ def test_process_drilldown(browser_page, theme):
     expect(total).to_have_text("180")
     expect(overview).to_contain_text("未采集")
     expect(overview).not_to_contain_text("证据不可用")
+    expect(overview).to_contain_text("缺少超时判定依据")
     overview.get_by_label("Token 范围").select_option("cumulative")
     expect(total).to_have_text("360")
     overview.get_by_label("报告版本").select_option("prior")
@@ -114,6 +117,11 @@ def test_process_drilldown(browser_page, theme):
         "aria-pressed", "true"
     )
     expect(page.get_by_label("Token 范围")).to_have_value("cumulative")
+    expect(page.get_by_text("门禁待定 · 必测项判分证据不足")).to_be_visible()
+    page.locator(".precision-header").screenshot(path=artifacts / f"gate-{theme}.png")
+    page.locator(".process-block").filter(
+        has=page.get_by_role("heading", name="指标概览")
+    ).first.screenshot(path=artifacts / f"reason-{theme}.png")
     bar = page.locator(".process-bins button").first
     page.get_by_role("button", name="查看已评分样本").click()
     page.wait_for_function("window.caseUrl?.includes('outcome=scored')")

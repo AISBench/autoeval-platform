@@ -380,7 +380,7 @@ async def _detail(report_id, request, *, cases=False):
             if body and body.get("supplemental"):
                 data["dataset_results"] = [
                     {
-                        **{k: v for k, v in d.items() if k != "process_archives"},
+                        **{k: v for k, v in d.items() if k not in ("process_archives", "process_lookup")},
                         "baseline_comparison": data["baseline_comparison"],
                     }
                     for d in body["datasets"]
@@ -590,7 +590,7 @@ def attach_datasets(data, body, baselines, *, summary_only=False):
             **{
                 k: v
                 for k, v in d.items()
-                if k != "process_archives" and (k != "case_index" or "process_metrics" not in d)
+                if k not in ("process_archives", "process_lookup") and (k != "case_index" or "process_metrics" not in d)
             },
             "evidence_status": "verified" if d["archive"] else "missing",
             "baseline_comparison": compare_baseline(d["summary"], d["context"], baselines),
@@ -670,28 +670,51 @@ async def process_cases(
         raise HTTPException(404, "Process metrics unavailable")
     if lower is not None and upper is not None and lower >= upper:
         raise HTTPException(422, "Invalid token range")
-    records = []
     try:
-        for ref in section["process_archives"]:
-            chunk = await asyncio.to_thread(
-                read_manifest, request.app.state.settings, SimpleNamespace(**ref)
-            )
-            records.extend(chunk["cases"])
-        rows = case_page(
-            records, scope, dimension, order, lower, upper,
-            outcome=outcome, scores=section.get("_case_scores"),
+        page, total = await asyncio.to_thread(
+            read_case_page, request.app.state.settings, section, scope, dimension, order,
+            lower, upper, outcome, offset, limit,
         )
-    except (BotoCoreError, ClientError, ValueError, KeyError, TypeError) as exc:
+    except (BotoCoreError, ClientError, ValueError, KeyError, TypeError, IndexError) as exc:
         raise HTTPException(503, "Process evidence unavailable") from exc
-    page = rows[offset : offset + limit]
     return {
-        "data": {"items": page, "total": len(rows)},
+        "data": {"items": page, "total": total},
         "request_id": request.state.request_id,
     }
 
 
+def read_case_page(settings, section, scope, dimension, order, lower, upper, outcome, offset, limit):
+    """Read only matching detail chunks on indexed reports. Run all decoding off the event loop."""
+    detail = section["process_archives"]
+    lookup = section.get("process_lookup")
+
+    def load(ref):
+        return read_manifest(settings, SimpleNamespace(**ref))["cases"]
+
+    def select_rows(records):
+        return case_page(records, scope, dimension, order, lower, upper,
+                         outcome=outcome, scores=section.get("_case_scores"))
+
+    rows = select_rows(case for ref in (lookup or detail) for case in load(ref))
+    page = rows[offset : offset + limit]
+    if not lookup or not page:
+        return page, len(rows)
+    wanted = {x["sample_id"] for x in page}
+    pages = {x["page"] for x in page}
+    if any(type(i) is not int or not 0 <= i < len(detail) for i in pages):
+        raise ValueError("Invalid page")
+    result = select_rows(
+        case for i in pages for case in load(detail[i]) if case["sample_id"] in wanted
+    )
+    if [(x["sample_id"], x["value"]) for x in result] != [
+        (x["sample_id"], x["value"]) for x in page
+    ]:
+        raise ValueError("Inconsistent process lookup")
+    return result, len(rows)
+
+
 def case_page(records, scope, dimension, order, lower, upper, *, outcome="all", scores=None):
-    from autoeval.reporting.process_metrics import SPLITS, split_source
+    from autoeval.reporting.process_metrics import SPLITS, split_error, split_source
 
     field = dimension.removesuffix("_estimated")
     source = "estimated" if field != dimension else "native"
@@ -723,13 +746,7 @@ def case_page(records, scope, dimension, order, lower, upper, *, outcome="all", 
         if upper is not None and (value is None or value >= upper):
             continue
         rounds = [s for t in usage.get("attempts", []) for s in t.get("rounds", [])]
-        missing = Counter(
-            s.get("split_reason", "missing_channel")
-            for s in rounds
-            if any(
-                s.get(k) is None for k in ("content_estimated", "think_verified", "other_estimated")
-            )
-        )
+        missing = Counter(reason for s in rounds if (reason := split_error(s)))
         rows.append(
             {
                 **(

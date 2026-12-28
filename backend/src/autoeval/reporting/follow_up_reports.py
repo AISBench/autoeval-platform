@@ -139,7 +139,7 @@ async def build_follow_up_report(
                 index.append({"sample_id": sample_id, "attempts": refs})
             combined = {
                 "schema_version": 1,
-                "tool": "ais_bench",
+                "tool": "pier" if task["compilation"]["config"]["subcommand"] == "pier_agent" else "ais_bench",
                 "subcommand": task["compilation"]["config"]["subcommand"],
                 "cases": cases,
                 **selected_policy(choices),

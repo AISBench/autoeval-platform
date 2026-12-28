@@ -87,13 +87,44 @@ def verifier_seconds(raw, dataset):
         if (
             start.tzinfo
             and end.tzinfo
-            and datetime.fromisoformat(native["started_at"]) <= start <= end
+            and datetime.fromisoformat(native["started_at"])
+            <= start
+            <= end
             <= datetime.fromisoformat(native["finished_at"])
         ):
             return (end - start).total_seconds()
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError, RecursionError):
         pass
     return None
+
+
+PARTS = {"think": "think_verified", "content": "content_estimated", "other": "other_estimated"}
+
+
+def split_error(row):
+    """Accept native and estimated partitions under the same accounting rules."""
+    if row.get("split_reason"):
+        return row["split_reason"]
+    parts = []
+    for key, alternate in PARTS.items():
+        counters = {number(row.get(k)) for k in (key, alternate)} - {None}
+        if len(counters) > 1:
+            return "mismatch"
+        if counters:
+            parts.append(counters.pop())
+    output = number(row.get("output"))
+    if output is not None and (sum(parts) > output or (len(parts) == 3 and sum(parts) != output)):
+        return "mismatch"
+    if len(parts) < 3 or output is None:
+        return "missing_channel"
+    return None
+
+
+def invalidate_split(row, reason):
+    for key, alternate in PARTS.items():
+        row[key] = None
+        row.pop(alternate, None)
+    row["split_reason"] = reason
 
 
 def trial(raw, dataset):
@@ -121,10 +152,15 @@ def trial(raw, dataset):
             else None
         )
     rounds = {}
+    conflicts = set()
     entries = proc.get("iterations")
     valid_entries = isinstance(entries, list)
     for item in entries if isinstance(entries, list) else []:
-        if not isinstance(item, dict) or type(item.get("id")) not in (int, str):
+        if (
+            not isinstance(item, dict)
+            or type(item.get("id")) not in (int, str)
+            or not str(item["id"]).strip()
+        ):
             valid_entries = False
             continue
         key = str(item["id"])
@@ -151,7 +187,16 @@ def trial(raw, dataset):
             observation["split_reason"] = item["split_reason"]
         if rounds.setdefault(key, observation) != observation:
             valid_entries = False
+            conflicts.add(key)
+    for key in conflicts:
+        # Retain one unobserved slot in the coverage denominator, never the first writer.
+        rounds[key] = dict.fromkeys(DIMENSIONS[1:])
+        rounds[key]["split_reason"] = "conflicting_round"
     rows = list(rounds.values())
+    for row in rows:
+        reason = split_error(row)
+        if reason and (reason != "missing_channel" or row.get("split_reason")):
+            invalidate_split(row, reason)
     full = proc.get("iterations_complete") is True and bool(rows) and valid_entries
     usage = {}
     for key in DIMENSIONS:
@@ -162,8 +207,18 @@ def trial(raw, dataset):
             usage[key] = complete(r[key] for r in rows)
     if usage["reasoning"] is not None and proc.get("reasoning_is_thinking") is True:
         usage["think"] = usage["reasoning"]
+    calculated = complete([usage["input"], usage["output"]])
     if usage["total"] is None:
-        usage["total"] = complete([usage["input"], usage["output"]])
+        usage["total"] = calculated
+    elif calculated is not None and calculated != usage["total"]:
+        usage["total"] = None
+        usage["total_reason"] = "inconsistent_total"
+    if conflicts:
+        invalidate_split(usage, "conflicting_round")
+    elif split_error(usage) == "mismatch" or any(s.get("split_reason") == "mismatch" for s in rows):
+        invalidate_split(usage, "mismatch")
+    elif any(s.get("split_reason") for s in rows):
+        invalidate_split(usage, next(s["split_reason"] for s in rows if s.get("split_reason")))
     generations = proc.get("generations")
     events = {}
     consistent = isinstance(generations, list)
@@ -363,7 +418,7 @@ def project(task, summary, body, history=()):
         ):
             counts = {
                 k: complete(t["usage"][k] for t in attempts)
-                if valid or (scope == "cumulative" and not trials and attempts)
+                if valid or (scope == "cumulative" and attempts)
                 else None
                 for k in DIMENSIONS
             }
@@ -400,9 +455,7 @@ def project(task, summary, body, history=()):
             )
     metrics["accuracy"] = _accuracy_metric(summary, n)
     # A weighted score does not identify a count of correct cases.
-    if required == 1 and len(trials) == n and all(
-        t["status"] == "success" for t in trials
-    ):
+    if required == 1 and len(trials) == n and all(t["status"] == "success" for t in trials):
         binary = [c.get("score") for c in body["cases"]]
         if len(binary) == n and all(type(v) in (int, float) and v in (0, 1) for v in binary):
             correct = int(sum(binary))
@@ -453,13 +506,22 @@ def project(task, summary, body, history=()):
             observed.update(value=None, missing_reason="incomplete_selection")
         metrics["best_of_n_accuracy"] = observed
     for key, reason in (
+        ("case_failure_rate", "missing_terminal_status"),
+        ("case_timeout_rate", "missing_timeout_status"),
+        ("attempt_error_rate", "missing_terminal_status"),
+        ("mean_score", "missing_score"),
         ("mean_inference_seconds", "no_request_timing"),
         ("mean_judging_seconds", "no_judging_timing"),
         ("mean_case_truncation_rate", "missing_finish_reason"),
         ("truncated_case_rate", "missing_finish_reason"),
     ):
-        if not metrics[key]["observed"]:
-            metrics[key]["missing_reason"] = reason
+        if metrics[key]["observed"] < metrics[key]["expected"]:
+            metrics[key]["missing_reason"] = reason if trials else "no_attempts"
+    if agent:
+        for op in ("mean", "min", "max"):
+            metric = metrics[op + "_iterations_per_case"]
+            if metric["observed"] < n:
+                metric["missing_reason"] = "incomplete_iterations" if trials else "no_attempts"
     result = {"version": 2, "agent": agent, "metrics": metrics}
     for scope in ("selected", "cumulative"):
         attempts = [t for r in rows for t in r[scope]["attempts"]]
@@ -532,5 +594,36 @@ def project(task, summary, body, history=()):
             tokens[f"mean_{key}_tokens_per_case"] = {
                 k: v for k, v in distributions[key].items() if k != "bins"
             }
+        reasons = {x.get("split_reason") for x in rounds + [t["usage"] for t in attempts]}
+        reason = next(
+            (
+                k
+                for k in (
+                    "conflicting_round",
+                    "mismatch",
+                    "token_mismatch",
+                    "model_mismatch",
+                    "no_tokenizer",
+                    "tokenizer_error",
+                    "redacted",
+                    "missing_channel",
+                )
+                if k in reasons
+            ),
+            "missing_split",
+        )
+        for name, metric in tokens.items():
+            if metric["observed"] == metric["expected"] and metric["observed"]:
+                continue
+            if not attempts:
+                metric["missing_reason"] = "no_attempts"
+            elif any(f"_{k}_" in name for k in SPLITS):
+                metric["missing_reason"] = reason
+            elif "_total_" in name and any(t["usage"].get("total_reason") for t in attempts):
+                metric["missing_reason"] = "inconsistent_total"
+            elif "_iteration" in name and "conflicting_round" in reasons:
+                metric["missing_reason"] = "conflicting_round"
+            else:
+                metric["missing_reason"] = "missing_native_count"
         result[scope] = {"metrics": tokens, "case_token_distribution": distributions}
     return {"process_metrics": result, "process_cases": rows}
