@@ -8,10 +8,19 @@ import { ReportView, type Report } from "./ReportView";
 import { apiGetPage, apiPost } from "../../shared/api";
 
 const reviewLabels: Record<string, string> = {
-  pending: "未录入",
-  approved: "已录入有效历史",
-  revoked: "已撤销",
+  pending: "待审核",
+  approved: "已审核有效历史",
+  revoked: "已排除历史",
 };
+
+function historyEligible(row: Report) {
+  return (
+    row.task_type !== "performance" &&
+    row.execution_origin === "real" &&
+    row.validity === "complete" &&
+    ["verified", "not_checked"].includes(row.evidence_status)
+  );
+}
 
 function analysisLabel(value: string) {
   return ({
@@ -22,6 +31,9 @@ function analysisLabel(value: string) {
 }
 
 function reviewUnavailable(row: Report) {
+  if ((row.summary.dataset_results?.length ?? 1) > 1) {
+    return "多子任务报告请在报告详情按子任务审核。";
+  }
   if (row.task_type === "performance") return "性能报告不参与有效历史评审。";
   if (row.review_status === "approved") return "";
   if (row.execution_origin === "simulation") return "模拟报告不参与有效历史评审。";
@@ -34,7 +46,7 @@ function CatalogRow({ row, busy, open, review }: {
   row: Report;
   busy: boolean;
   open: (id: string) => void;
-  review: (row: Report) => void;
+  review: (row: Report, decision: "approve" | "revoke") => void;
 }) {
   const { summary } = row;
   const performance = row.task_type === "performance";
@@ -60,6 +72,28 @@ function CatalogRow({ row, busy, open, review }: {
   const reason = busy ? "正在更新审核状态。" : reviewUnavailable(row);
   const menuId = `report-actions-${row.id}`;
   const item = useRef<HTMLButtonElement>(null);
+  const multiSubtask = (summary.dataset_results?.length ?? 1) > 1;
+  const actions: { decision: "approve" | "revoke"; label: string }[] = reason
+    ? [
+        {
+          decision: row.review_status === "approved" ? "revoke" : "approve",
+          label: multiSubtask
+            ? "按子任务审核"
+            : row.review_status === "approved"
+              ? "撤销有效历史"
+              : row.review_status === "pending"
+                ? "确认有效历史"
+                : "恢复参与历史",
+        },
+      ]
+    : row.review_status === "approved"
+      ? [{ decision: "revoke", label: "撤销有效历史" }]
+      : row.review_status === "pending"
+        ? [
+            { decision: "approve", label: "确认有效历史" },
+            { decision: "revoke", label: "排除历史对比" },
+          ]
+        : [{ decision: "approve", label: "恢复参与历史" }];
 
   return (
     <tr>
@@ -80,10 +114,26 @@ function CatalogRow({ row, busy, open, review }: {
         {deferred ? <small>证据待校验</small> : row.evidence_status !== "verified" && <small>原始证据暂不可用，成绩不参与比较。</small>}
       </td>
       <td>
-        <span className={`badge ${row.review_status === "approved" ? "green" : row.review_status === "revoked" ? "orange" : "neutral"}`}>
-          {reviewLabels[row.review_status] || row.review_status}
-        </span>
-        {row.reviewed_at && <small>{new Date(row.reviewed_at).toLocaleString("zh-CN")}</small>}
+        {multiSubtask ? (
+          <>
+            <span className="badge neutral">按子任务审核</span>
+            <small>请在报告详情逐个录入历史</small>
+          </>
+        ) : (
+          <>
+            <span className={`badge ${row.review_status === "approved" ? "green" : row.review_status === "revoked" ? "orange" : "neutral"}`}>
+              {reviewLabels[row.review_status] || row.review_status}
+            </span>
+            {row.review_status === "pending" && (
+              <small>
+                {historyEligible(row)
+                  ? "完整真实报告 · 符合历史参与条件"
+                  : "当前不满足历史参与条件"}
+              </small>
+            )}
+            {row.reviewed_at && <small>{new Date(row.reviewed_at).toLocaleString("zh-CN")}</small>}
+          </>
+        )}
       </td>
       <td>{row.created_by_name || "—"}</td>
       <td><time dateTime={row.created_at}>{new Date(row.created_at).toLocaleString("zh-CN")}</time></td>
@@ -103,10 +153,20 @@ function CatalogRow({ row, busy, open, review }: {
               onClick={event => {
                 if (reason) return;
                 event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
-                review(row);
+                review(row, actions[0].decision);
               }}>
-              {row.review_status === "approved" ? "撤销有效历史" : "录入为有效历史"}
+              {actions[0].label}
             </button>
+            {actions.slice(1).map(action => (
+              <button key={action.decision} role="menuitem" aria-disabled={!!reason}
+                onClick={event => {
+                  if (reason) return;
+                  event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+                  review(row, action.decision);
+                }}>
+                {action.label}
+              </button>
+            ))}
             {reason && <small id={`${menuId}-reason`}>{reason}</small>}
           </div>
         </div>
@@ -189,8 +249,7 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
     );
   }
 
-  const review = async (row: Report) => {
-    const decision = row.review_status === "approved" ? "revoke" : "approve";
+  const review = async (row: Report, decision: "approve" | "revoke") => {
     setReviewing(row.id);
     setMessage("");
     try {
