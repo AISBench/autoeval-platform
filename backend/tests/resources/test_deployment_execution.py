@@ -1337,3 +1337,130 @@ def test_s3_source_downloads_from_dedicated_release_bucket(tmp_path, monkeypatch
     assert result.path.read_bytes() == payload
     assert captured["client_kwargs"]["endpoint_url"] == "https://obs.example"
     assert captured["client_kwargs"]["aws_access_key_id"] == "obs-ak"
+
+
+def test_dataset_component_batches_file_digest_checks():
+    class BatchFileNode(FakeNode):
+        def __init__(self):
+            super().__init__(
+                shas={
+                    f"{PRIMARY}/task.toml": FILE_SHA,
+                    f"{PRIMARY}/second.toml": FILE_SHA,
+                },
+                counts={PRIMARY: 113},
+                images={"registry/case:1": CASE_DIGEST},
+            )
+            self.file_batches: list[list[str]] = []
+
+        def remote_sha256_many(self, paths, *, chunk_size=256):
+            assert chunk_size == 256
+            self.file_batches.append(list(paths))
+            return {path: self.shas.get(path, self.sha) for path in paths}
+
+    spec = dataset_spec(
+        files=(
+            {"binding": "tasks", "path": "task.toml", "sha256": FILE_SHA, "size": 10},
+            {"binding": "tasks", "path": "second.toml", "sha256": FILE_SHA, "size": 10},
+        )
+    )
+    node = BatchFileNode()
+    result = execute_dataset_component(spec, node=node, log=lambda *_: None)
+    assert result["state"] == "succeeded"
+    assert node.file_batches == [[f"{PRIMARY}/task.toml", f"{PRIMARY}/second.toml"]]
+
+
+def test_remote_sha256_many_chunks_and_keeps_missing_as_none():
+    import contextlib
+
+    from autoeval.resources.deployment_execution import SSHNodeTransport
+
+    class DummyExecutor:
+        def connect(self):
+            return contextlib.nullcontext(object())
+
+    transport = object.__new__(SSHNodeTransport)
+    transport.executor = DummyExecutor()
+    calls: list[list[str]] = []
+
+    def fake_run(_client, argv, _timeout):
+        calls.append(list(argv))
+        chunk = argv[4:]
+        lines = [
+            f"{path}\t{(HEX_A if path.endswith('ok') else '')}\n" for path in chunk
+        ]
+        return 0, "".join(lines), ""
+
+    transport._run = fake_run
+    paths = ["/data/one/ok", "/data/two/missing", "/data/three/ok"]
+    result = transport.remote_sha256_many(paths, chunk_size=2)
+    assert [call[:4] for call in calls] == [
+        ["bash", "-c", calls[0][2], "_"],
+        ["bash", "-c", calls[1][2], "_"],
+    ]
+    assert [call[4:] for call in calls] == [paths[:2], paths[2:]]
+    assert result == {
+        "/data/one/ok": HEX_A,
+        "/data/two/missing": None,
+        "/data/three/ok": HEX_A,
+    }
+
+
+def test_dataset_component_cleanup_error_does_not_mask_original_failure():
+    import re
+
+    class CleanupFailNode(FakeNode):
+        def __init__(self):
+            super().__init__(
+                shas={f"{PRIMARY}/task.toml": FILE_SHA},
+                counts={PRIMARY: 113},
+                images={"registry/case:1": CASE_DIGEST},
+            )
+            self.sha = FILE_SHA
+            self.entries = {PRIMARY: "old-asset-content"}
+
+        def _norm(self, path):
+            return re.sub(r"\.autoeval-staging-[0-9a-f]+(?:/.*)?$", "", str(path))
+
+        def remote_sha256(self, path):
+            return super().remote_sha256(self._norm(path))
+
+        def count_entries(self, path):
+            return super().count_entries(self._norm(path))
+
+        def run(self, argv, *, timeout=300):
+            self.commands.append(list(argv))
+            if argv[:2] == ["test", "-e"]:
+                return 0 if argv[2] in self.entries else 1
+            if argv[:2] == ["rm", "-rf"]:
+                if ".autoeval-staging-" in argv[2]:
+                    raise RuntimeError("cleanup failed")
+                return ""
+            if argv[:1] == ["mv"]:
+                src, dst = argv[1], argv[2]
+                if src in self.entries:
+                    self.entries[dst] = self.entries.pop(src)
+                    return ""
+                if ".autoeval-staging-" in src:
+                    raise DeploymentStepError(
+                        "remote_command_failed", "模拟切换失败", {"argv": list(argv)}
+                    )
+            return ""
+
+    spec = dataset_spec(
+        archives=(
+            {
+                "binding": "tasks",
+                "object": "data.tar.zst",
+                "size": 32,
+                "sha256": FILE_SHA,
+            },
+        ),
+        asset_prefix="images/root/assets/x",
+        force=True,
+    )
+    with pytest.raises(DeploymentStepError) as excinfo:
+        execute_dataset_component(
+            spec, node=CleanupFailNode(), log=lambda *_: None, source=FakeSource(b"x" * 16)
+        )
+    assert excinfo.value.code == "remote_command_failed"
+    assert "模拟切换失败" in excinfo.value.message
