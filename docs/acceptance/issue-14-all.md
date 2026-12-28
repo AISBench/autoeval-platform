@@ -2,7 +2,7 @@
 
 ## 28 项指标核对
 
-**v1.5.6 · 2026-12-28 复核**　[RFC #14](https://github.com/AISBench/autoeval-platform/issues/14) 的 28 项指标中，27 项至少有一个远端观测。第 6 项的远端原生选优未通过。主表每个场景取 1 例，另用两个 3 例任务核对实时进度，结果用于验证采集链路，不代表整套数据集精度。
+**v1.5.6 · 2026-12-28 复核**　[RFC #14](https://github.com/AISBench/autoeval-platform/issues/14) 的 28 项指标均有远端真实观测。第 6 项由[独立执行器](#远端原生选优实测)生成，网页端到端链路仍待验收。主表每个场景取 1 例，另用两个 3 例任务核对实时进度，结果用于验证采集链路，不代表整套数据集精度。
 
 主表来自此前的远端测评。本地验收库、登记的 SSH 节点、火山网关 `volcengine/deepseek-v4.1-flash`，串行运行。GPQA、MMMU-Pro 和 AutomationBench 取 Lite 首例，DeepSWE 两个工具均取 `abs-module-cache-flags`。保留原任务、报告和正式成绩。各项用量单位为 Token，时延单位为秒。
 
@@ -37,6 +37,19 @@
 | 27 | 单例最小轮次 | 不适用 | 不适用 | 86 | 80 | 19 |
 | 28 | 逐例分布有效维度 | 7/7 | 7/7 | 4/7 | 7/7 | 7/7 |
 
+## 远端原生选优实测
+
+使用[独立 CPU 执行器](../../deploy/executors/aisbench/beam/README.md)和固定 Qwen3-0.6B 权重，断网执行 GPQA Lite 首例和两道自建算术题。Transformers 4.57.6 关闭采样和思考，每题一次束搜索，返回两个候选，每候选最多 128 Token。原生排名在判分前写入，AISBench 判分后由适配器生成统一输出，平台以 `parse_output` 和 `project` 复算。无模型重试。
+
+| 数据集 | 选优准确率 | 覆盖 | 两个候选的判分 |
+|---|---:|---:|---|
+| GPQA Lite 首例 | 100% | 1/1 | 均正确，两条序列均达到长度上限 |
+| 自建算术题 | 0% | 2/2 | 两道题的候选均未通过精确匹配 |
+
+全部三组的原始序列分均能复算选中 ID。未取得候选正确性不同的真实样本，保留混合正确性的模拟回归。该项证明远端真实选优和平台指标复算，未走网页提交、Temporal 派发和正式报告入库。各数据集单独统计，不将复算结果录入榜单。
+
+[原生排名及统一输出](../../backend/tests/fixtures/process_metrics/remote_beam.json) · [复算测试](../../backend/tests/reporting/test_process_cpu_replay.py) · [核验截图](issue-14/remote-beam.png)
+
 ## 隔离回填与恢复验收
 
 仅使用原验收库只读快照和已有归档。隔离 PostgreSQL 16.6 与独立持久化 S3 桶复制了 63 份报告、4,471 个对象。没有新增模型请求。
@@ -51,7 +64,7 @@
 | 重复与重试 | 3 个测评序号中分别重建 V1、V2、V3，选中/累计 Token 依次为 1,000/1,000、800/1,800、600/2,400。后续尝试和重复投递不改变旧版本。 |
 | 多例 Agent | DeepSWE 报告 `8dd16393` 与 `bd44f34c` 各 5 例，按例复核三种用量均值与 P50/P90/P95。前者 35～124 轮，平均 63 轮，逐例总量 P50 为 3,132,991，P90、P95 均为 13,716,912。两个版本不合并计数。 |
 | 长输出 | 历史选中范围 1,691 条轮次记录中 26 条超过 8,192，跨版本未去重。DeepSWE × Pier `1ad0b83b` 第 25 轮以 `tool_calls` 结束，思考 17,039、正文估算 35、其他估算 3,627，合计 20,701。该证据不代表 AutomationBench × Pier 同样达到该长度。 |
-| 原生选优 | 本地 Qwen3 CPU 束搜索归档重算正确 1/2。另以模拟候选验证选错及篡改拒绝。远端未取得有效原生候选组，维持 27/28 项远端观测。 |
+| 原生选优 | 本地 Qwen3 CPU 束搜索归档重算正确 1/2。另以模拟候选验证选错及篡改拒绝。远端未取得有效原生候选组，该阶段为 27/28 项远端观测。 |
 
 [隔离操作与回退](../reporting/process-backfill.md#在隔离副本核对增量) · [GPQA 索引回读](issue-14/offline-backfill.png) · [多例分布](issue-14/offline-agent.png) · [长输出](issue-14/offline-long.png) · 模拟接口截图 [推理失败](issue-14/offline-inference.png)、[判分超时与取消](issue-14/offline-judging.png)、[单例重试](issue-14/offline-retry.png)
 
@@ -159,6 +172,8 @@ Ruff、前端边界及构建通过，Vite 仍提醒主包超过 500 kB。默认 
 
 ## 原生选优执行器离线验收
 
+本节仅记录前期无生成的环境验证。后续生成结果见[远端原生选优实测](#远端原生选优实测)。
+
 [独立候选镜像](../../deploy/executors/aisbench/beam/README.md) `sha256:1da4677e0dbe7044c9006d4414d9edd4c29dedcd7dfc5e458fa238d5213478d5` 在登记节点通过断网、只读验证。默认镜像、执行模板和历史报告均保留。
 
 | 检查项 | 结果 |
@@ -166,7 +181,7 @@ Ruff、前端边界及构建通过，Vite 仍提醒主包超过 500 kB。默认 
 | 依赖与配置 | Transformers 4.57.6、tokenizers 0.22.2、huggingface-hub 0.36.0、PyTorch 2.12.0+cpu。生成模式为 `beam_search`，N=2。 |
 | 执行器检查 | AISBench `525ed177`、适配器 `5d78e6b5`、CLI、GPQA 判分器摘要和 Qwen3 类均通过核验。 |
 | 既有归档 | [本地 CPU 产物](../../backend/tests/fixtures/process_metrics/qwen_cpu.json)在远端复算 2 例，正确 1 例，篡改选中 ID 后拒绝该组。 |
-| 未覆盖 | 未加载权重、未请求模型、未派发新任务。聊天路由无原生选优证据，RFC 第 6 项仍未通过远端真实生成验收。 |
+| 未覆盖 | 未加载权重、未请求模型、未派发新任务。聊天路由无原生选优证据，独立镜像的生成结果另列。 |
 
 ## 普通问答多样本验收
 

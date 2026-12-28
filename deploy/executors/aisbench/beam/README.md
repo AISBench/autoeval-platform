@@ -32,6 +32,20 @@ python3 deploy/executors/aisbench/beam/verify.py "$image"
 
 ## 启用边界
 
-候选镜像包含 `/opt/beam/policy.json` 和锁定适配器的 `/opt/beam/local_process_acceptance.py`。后者是需要独立授权的本地模型示例，会执行两道算术题和一个工具任务，不能充当 GPQA 数据集验收。未附带模型或分词器资产。未来真实验收还需匹配的本地权重、分词器和授权，核对模型版本与示例内的 SHA-256。平台真实任务需要能生成原生候选并接入统一输出的工具或路由。
+候选镜像包含 `/opt/beam/policy.json` 和锁定适配器的 `/opt/beam/local_process_acceptance.py`。后者是需要独立授权的本地模型示例，会执行两道算术题和一个工具任务，不能充当 GPQA 数据集验收。未附带模型或分词器资产。独立实测使用匹配的本地权重和分词器，核对模型版本与示例内的 SHA-256。平台真实任务需要能生成原生候选并接入统一输出的工具或路由。
 
 不替换现有模板、不自动派发任务。未启用候选时无需回滚平台或数据库。若单独登记了候选模板，停用前先确认没有在途任务，恢复原镜像 ID 和适配器版本。
+
+## 三题独立验收
+
+[acceptance.py](acceptance.py) 是真实生成入口。仅在明确授权后运行。镜像无需重建，将此脚本、固定模型目录及已核验的 GPQA Diamond 第一条原生样本 JSON 以只读方式挂载，输出目录单独可写。JSON 取自完整数据包中的 `samples[0]`，保留打乱后的选项顺序、`native_sample`、`sample_id` 和 `sha256`。不使用重排后的 Lite CSV。
+
+在断网的固定镜像内运行以下命令。非标准 UID 需要显式提供 USER 和 LOGNAME，HOME 指向可写临时目录。输出子目录必须不存在。
+
+```bash
+USER=autoeval LOGNAME=autoeval HOME=/tmp python3 /work/acceptance.py /work/model /work/sample.json /out/verified
+```
+
+依次执行 GPQA 首例和两道算术题，每题生成一次、两条序列，每条最多 128 个新 Token。先核对 `reserved-*.json` 与 `rank-*.json`，再查各数据集的 `unified.json`。若中断，先检查保留的预约记录，禁止自动重投。脚本不会生成平台正式报告。
+
+仅回放[脱敏实测数据](../../../../backend/tests/fixtures/process_metrics/remote_beam.json)时，从 `backend/` 运行 `uv run pytest -q tests/reporting/test_process_cpu_replay.py`，无需模型或执行器。

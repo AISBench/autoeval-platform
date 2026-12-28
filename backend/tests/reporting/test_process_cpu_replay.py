@@ -1,6 +1,7 @@
 """Recompute #2, #6, #15 and #17 from a second, count-only local CPU run."""
 
 import json
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -113,3 +114,49 @@ def test_selected_beams_and_token_boundaries(run):
         102,
         168,
     ]
+
+
+@pytest.mark.parametrize(
+    "dataset,ids,offset,accuracy",
+    [("gpqa_diamond", ["0"], 0, 100), ("arithmetic", ["0", "1"], 1, 0)],
+)
+def test_remote_cpu_selection_before_grading(dataset, ids, offset, accuracy):
+    archive = Path(__file__).parents[1] / "fixtures/process_metrics/remote_beam.json"
+    data = json.loads(archive.read_bytes())
+    policy = data["plan"]["policy"]
+    assert policy["generation"]["do_sample"] is False
+    assert policy["generation"]["num_beams"] == policy["generation"]["num_return_sequences"] == 2
+    body = data[dataset + "-unified"]
+    assert set(body["best_of_n"]["samples"]) == set(ids)
+    for index, case in enumerate(body["cases"], offset):
+        key = case["case_id"]
+        assert data[f"reserved-{index}"] == {"dataset": dataset, "id": key}
+        rank = data[f"rank-{index}"]
+        scores = rank["sequence_scores"]
+        group = body["best_of_n"]["samples"][key]
+        assert scores == group["sequence_scores"] and len(scores) == 2
+        chosen = str(scores.index(max(scores)))
+        assert rank["selected"] == group["selected"] == chosen
+        assert case["score"] == int(group["candidates"][chosen])
+        assert len(case["process"]["generations"]) == 2
+        assert 0 < case["output_tokens"] <= 2 * data["plan"]["limit"]
+
+    def metric(output):
+        run = {"policy": policy["best_of_n"], "plan": {dataset: ids}, "llm": {"output": output}}
+        return replay(run, "llm", dataset)["metrics"]["best_of_n_accuracy"]
+
+    measured = metric(body)
+    assert measured["value"] == accuracy
+    assert measured["observed"] == measured["expected"] == len(ids)
+    for invalid in ("selected", "candidates", "sequence_scores"):
+        changed = deepcopy(body)
+        group = changed["best_of_n"]["samples"]["0"]
+        if invalid == "selected":
+            group["selected"] = "1"
+        elif invalid == "candidates":
+            del group["candidates"]["1"]
+        else:
+            del group["sequence_scores"]
+        missing = metric(changed)
+        assert missing["value"] is None
+        assert missing["observed"] == len(ids) - 1
