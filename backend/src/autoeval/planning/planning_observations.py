@@ -300,7 +300,7 @@ async def archive_native(
     )
 
 
-_NON_CONTENT_KEYS = frozenset({"sha256", "preview_sha256", "digest"})
+_NON_CONTENT_KEYS = frozenset({"sha256", "preview_sha256", "digest", "file_sha256"})
 
 
 def _evidence_contains_secret(value, secret):

@@ -124,6 +124,33 @@ async def test_long_secret_in_digest_fields_is_not_treated_as_content(monkeypatc
     assert len(stored) == 1
 
 
+async def test_long_secret_only_in_file_sha256_does_not_block_archive(monkeypatch):
+    stored = _stub_storage(monkeypatch)
+    secret = "abcdef12"
+    payload = {
+        "files": [
+            {
+                "path": "large-output.log",
+                "size": 65537,
+                "content": "clean evidence",
+                "file_sha256": secret + "0" * 56,
+            }
+        ]
+    }
+    await planning_observations.archive_native_bundle(
+        _Sessions(),
+        SimpleNamespace(s3_bucket="bucket"),
+        uuid.uuid4(),
+        uuid.uuid4(),
+        "job-outputs",
+        payload,
+        secret,
+    )
+    assert len(stored) == 1
+    raw = next(iter(stored.values()))
+    assert json.loads(raw)["files"] == payload["files"]
+
+
 @pytest.mark.parametrize(
     "payload",
     [
