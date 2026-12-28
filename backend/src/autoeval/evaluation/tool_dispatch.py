@@ -48,7 +48,13 @@ def tool_for(task):
     return TOOLS[_subcommand_for(task)]
 
 
+def unified_contract_for(task):
+    """Resolve the effective subcommand and unified contract label together."""
+    subcommand = _subcommand_for(task)
+    dispatch = TOOLS.get(subcommand)
+    return subcommand, (dispatch.unified_tool if dispatch is not None else None)
+
+
 def unified_tool_for(task):
     """Return the unified contract tool label, or None for non-unified tools."""
-    dispatch = TOOLS.get(_subcommand_for(task))
-    return dispatch.unified_tool if dispatch is not None else None
+    return unified_contract_for(task)[1]

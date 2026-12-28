@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from autoeval.catalog import datasets as catalog_datasets
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
 from autoeval.evaluation.repetitions import repetition_fields, section_key
-from autoeval.evaluation.tool_dispatch import unified_tool_for
+from autoeval.evaluation.tool_dispatch import unified_contract_for
 from autoeval.reporting.task_reports import (
     aggregate_weighted_accuracy,
     any_failed_samples_scored_zero,
@@ -98,8 +98,7 @@ async def build_follow_up_report(settings, run_id, frozen, case_evidence, histor
                         }
                     )
                 index.append({"sample_id": sample_id, "attempts": refs})
-            subcommand = task["compilation"]["config"]["subcommand"]
-            unified_tool = unified_tool_for(task)
+            subcommand, unified_tool = unified_contract_for(task)
             if unified_tool is None:
                 raise ValueError(
                     f"Subcommand {subcommand!r} has no unified output contract tool"

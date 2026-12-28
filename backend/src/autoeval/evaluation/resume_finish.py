@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 
 from autoeval.catalog.datasets import read_manifest
-from autoeval.evaluation.execution_outcomes import execution_projection
+from autoeval.evaluation.execution_outcomes import execution_projection, retry_reusable
 from autoeval.evaluation.models import EvaluationReport, ExecutionRound
 from autoeval.evaluation.orchestration import advance_run
 from autoeval.evaluation.repetitions import record_key, section_key
@@ -52,23 +52,10 @@ async def finish_round(sessions, settings, run_id, round_id, frozen, children, c
                     previous_outcome = await rebuild_through(
                         session, settings, snapshot, previous, records
                     )
-                # Samples already successful in the prior report are untouched by a
-                # partial case_retry; keep them reusable so their previously blocked
-                # state is cleared before the current shard overlay is applied.
-                for (key, sample_id), refs in selected.items():
-                    if refs and all(record.state == "succeeded" for record in refs):
-                        name, separator, suffix = key.rpartition("#")
-                        if separator:
-                            dataset_key, repeat_index = name, int(suffix)
-                        else:
-                            dataset_key, repeat_index = key, 1
-                        reusable.append(
-                            {
-                                "dataset_key": dataset_key,
-                                "repeat_index": repeat_index,
-                                "sample_id": sample_id,
-                            }
-                        )
+            # Samples already successful in the prior report are untouched by a
+            # partial case_retry; keep them reusable so their previously blocked
+            # state is cleared before the current shard overlay is applied.
+            reusable.extend(retry_reusable(frozen["inputs"]["tasks"], selected))
         else:
             for row in current.selection["samples"]:
                 if row["category"] == "reusable":

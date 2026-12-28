@@ -314,7 +314,9 @@ def test_unified_tool_registry_accepts_future_tool(monkeypatch):
     monkeypatch.setitem(
         TOOLS,
         "future_agent",
-        ToolDispatch("future", "concurrency", unified_tool="future_contract"),
+        ToolDispatch(
+            "future", "concurrency", uses_trials=True, unified_tool="future_contract"
+        ),
     )
     task = {"dataset": "GPQA", "compilation": {"config": {"subcommand": "future_agent"}}}
     assert unified_tool_for(task) == "future_contract"
