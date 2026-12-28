@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from autoeval.catalog.datasets import dataset_asset_key
+from autoeval.resources.release_asset_meta import asset_scope, is_smoke_asset
 
 COMPONENT_READY = "installed"
 ASSET_READY = "ready"
@@ -72,6 +73,79 @@ def _version_key(value) -> tuple:
     return tuple(parts)
 
 
+def is_smoke_dataset_version(value) -> bool:
+    """兼容旧调用的版本名判断；新条目应声明 ``asset_scope``。"""
+    return asset_scope({"dataset_version": value}) == "smoke"
+
+
+def _asset_version_rank(row: dict) -> tuple:
+    """全量版本优先于 smoke，同层级再按版本号与摘要稳定排序。"""
+    return (
+        0 if is_smoke_asset(row) else 1,
+        _version_key(row.get("dataset_version")),
+        str(row.get("manifest_sha256") or ""),
+    )
+
+
+def full_asset_publication_blockers(
+    release_index: dict,
+    *,
+    tool: str,
+    scenario: str,
+    dataset_keys: list[str],
+    full_versions_by_key: dict[str, list[str]],
+) -> list[SelectionBlocker]:
+    """已登记全量版本未在 OBS 发布索引中发布时给出明确阻塞。"""
+    assets = [
+        item
+        for item in release_index.get("assets") or []
+        if item.get("tool") == tool and item.get("scenario") == scenario
+    ]
+    blockers: list[SelectionBlocker] = []
+    for key in dataset_keys:
+        expected = [
+            str(item)
+            for item in (full_versions_by_key.get(str(key)) or [])
+            if str(item).strip()
+        ]
+        if not expected:
+            continue
+        published = [
+            str(item.get("dataset_version"))
+            for item in assets
+            if str(item.get("dataset_key")) == str(key)
+        ]
+        published_full = [
+            str(item.get("dataset_version"))
+            for item in assets
+            if str(item.get("dataset_key")) == str(key) and not is_smoke_asset(item)
+        ]
+        missing = [
+            version
+            for version in expected
+            if not any(
+                dataset_version_matches(version, None, candidate)
+                for candidate in published_full
+            )
+        ]
+        if not missing:
+            continue
+        blockers.append(
+            _blocker(
+                "full_dataset_asset_not_published",
+                f"数据集 {key} 已登记全量版本 {', '.join(missing)} 尚未在 OBS 发布",
+                dataset_key=str(key),
+                dataset_version=missing[0],
+                missing=[
+                    {"dataset_key": str(key), "dataset_version": version}
+                    for version in missing
+                ],
+                published_versions=sorted(published),
+            )
+        )
+    return blockers
+
+
 def _runtime_version_key(row: dict) -> tuple:
     return _version_key(row.get("runtime_version"))
 
@@ -94,7 +168,10 @@ def _asset_view(row: dict) -> dict:
         "manifest_sha256": str(row.get("manifest_sha256")),
         "node_path": row.get("node_path"),
         "bindings": row.get("bindings"),
+        "container_targets": row.get("container_targets"),
         "state": str(row.get("state")),
+        "asset_scope": asset_scope(row),
+        "is_smoke": is_smoke_asset(row),
     }
 
 
@@ -232,13 +309,7 @@ def select_runtime(
                     )
                 )
                 continue
-            row = max(
-                matched,
-                key=lambda item: (
-                    _version_key(item.get("dataset_version")),
-                    str(item.get("manifest_sha256") or ""),
-                ),
-            )
+            row = max(matched, key=_asset_version_rank)
         else:
             if not rows:
                 blockers.append(
@@ -250,13 +321,7 @@ def select_runtime(
                     )
                 )
                 continue
-            row = max(
-                rows,
-                key=lambda item: (
-                    _version_key(item.get("dataset_version")),
-                    str(item.get("manifest_sha256") or ""),
-                ),
-            )
+            row = max(rows, key=_asset_version_rank)
         datasets.append(_asset_view(row))
 
     return {
@@ -284,6 +349,8 @@ async def load_runtime_selection(
     asset_versions: dict[str, str] | None = None,
     asset_version_metadata: dict[str, dict] | None = None,
     asset_manifest_sha256s: dict[str, str] | None = None,
+    release_index: dict | None = None,
+    full_versions: dict[str, list[str]] | None = None,
 ) -> dict:
     """从数据库读取该节点的 Runtime 与数据集库存后解析。"""
     from sqlalchemy import select
@@ -308,7 +375,7 @@ async def load_runtime_selection(
             )
         )
     ).all()
-    return select_runtime(
+    result = select_runtime(
         [
             {
                 "runtime_version": row.runtime_version,
@@ -327,6 +394,8 @@ async def load_runtime_selection(
                 "manifest_sha256": row.manifest_sha256,
                 "node_path": row.node_path,
                 "bindings": row.bindings,
+                "container_targets": getattr(row, "container_targets", None),
+                "asset_scope": getattr(row, "asset_scope", None),
                 "state": row.state,
             }
             for row in asset_rows
@@ -341,6 +410,26 @@ async def load_runtime_selection(
         asset_version_metadata=asset_version_metadata,
         asset_manifest_sha256s=asset_manifest_sha256s,
     )
+    if release_index is not None and full_versions:
+        requested_keys = list(
+            dict.fromkeys(
+                [
+                    *(dataset_keys or []),
+                    *(asset_versions or {}).keys(),
+                ]
+            )
+        )
+        extra = full_asset_publication_blockers(
+            release_index,
+            tool=tool,
+            scenario=scenario,
+            dataset_keys=requested_keys,
+            full_versions_by_key=full_versions,
+        )
+        if extra:
+            result["blockers"].extend(item.to_dict() for item in extra)
+            result["ready"] = False
+    return result
 
 
 async def preflight_selection(
@@ -351,6 +440,7 @@ async def preflight_selection(
     dataset: str,
     dataset_version: str | None = None,
     dataset_version_metadata: dict | None = None,
+    settings=None,
 ) -> dict | None:
     """提交/预检用的最佳努力解析：库存不可用时返回 ``None``，保持旧模板路径可用。"""
     import uuid
@@ -367,10 +457,27 @@ async def preflight_selection(
     try:
         from autoeval.resources.deployment_templates import scenario_tool
 
+        tool = scenario_tool(scenario)
+        full_versions: dict[str, list[str]] = {}
+        release_index = None
+        if settings is not None:
+            from autoeval.resources.dataset_catalog import full_dataset_manifest_versions
+            from autoeval.resources.runtime_deployments import (
+                DeploymentError,
+                load_release_index,
+            )
+
+            try:
+                release_index = load_release_index(settings)
+            except DeploymentError:
+                release_index = None
+            full_versions = await full_dataset_manifest_versions(
+                session, [dataset_key], release_index=release_index
+            )
         return await load_runtime_selection(
             session,
             parsed,
-            tool=scenario_tool(scenario),
+            tool=tool,
             scenario=scenario,
             dataset_keys=[dataset_key],
             asset_versions=({dataset_key: dataset_version} if dataset_version else None),
@@ -379,6 +486,8 @@ async def preflight_selection(
                 if dataset_version_metadata
                 else None
             ),
+            release_index=release_index,
+            full_versions=full_versions or None,
         )
     except SQLAlchemyError:
         return None

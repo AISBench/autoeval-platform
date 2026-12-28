@@ -16,6 +16,7 @@ type HostAsset = {
 type DatasetAssetView = {
   dataset_key: string;
   dataset_version: string;
+  is_smoke: boolean;
   manifest_sha256: string;
   architectures: string[];
   available: boolean;
@@ -25,6 +26,7 @@ type DatasetAssetView = {
   bindings: { name: string; default_path: string }[];
   file_count: number;
   case_count: number;
+  sample_count?: number;
   loader: string | null;
   source: string | null;
   prepared: boolean;
@@ -252,6 +254,19 @@ export function RuntimeDeployments({ nodeId, nodeLabel }: { nodeId: string; node
         const rows = groups.flat();
         setReleases(rows);
         setSelected(current => current.filter(key => rows.some(row => row.manifest_sha256 === key && row.deployable)));
+        // 未手工改过数据集选择的版本默认勾选全量资产，避免静默落到 smoke 夹具
+        setDatasetPicks(current => {
+          const next = { ...current };
+          let changed = false;
+          for (const row of rows) {
+            if (next[row.manifest_sha256] !== undefined) continue;
+            next[row.manifest_sha256] = (row.dataset_assets || [])
+              .filter(asset => asset.available && asset.arch_supported && !asset.is_smoke)
+              .map(asset => `${asset.dataset_key}@${asset.dataset_version}`);
+            changed = true;
+          }
+          return changed ? next : current;
+        });
       })
       .catch(err => {
         if (signal?.aborted || token !== loadToken.current) return;
@@ -541,9 +556,12 @@ export function RuntimeDeployments({ nodeId, nodeLabel }: { nodeId: string; node
                       ? asset.unsupported_reason || "架构不兼容"
                       : asset.loader || undefined;
                   const choice = datasetChoiceKey(asset);
+                  const sampleLabel = asset.case_count > 0 ? `${asset.case_count} 样本` : asset.is_smoke ? "冒烟夹具" : "0 样本";
                   return <label key={choice} className={`deploy-chip${enabled ? "" : " deploy-chip-disabled"}`} title={reason}>
                     <input type="checkbox" disabled={!enabled} checked={picks.includes(choice)} onChange={() => toggleDataset(row.manifest_sha256, choice)} />
                     {DATASET_LABELS[asset.dataset_key] || asset.dataset_key} @ {asset.dataset_version}
+                    <Badge tone={asset.is_smoke ? "gray" : "purple"}>{asset.is_smoke ? "smoke" : "full"}</Badge>
+                    <Badge tone="gray">{sampleLabel}</Badge>
                     {asset.prepared && <Badge tone="green">已准备</Badge>}
                   </label>;
                 })}</div>
@@ -560,7 +578,7 @@ export function RuntimeDeployments({ nodeId, nodeLabel }: { nodeId: string; node
                   <div className="deploy-content-head">
                     <strong>{DATASET_LABELS[datasetKey] || datasetKey} @ {asset.dataset_version}</strong>
                     <span className="deploy-meta">
-                      清单 {asset.manifest_sha256.slice(0, 10)} · {asset.file_count} 个文件 · {asset.case_count} 个 case
+                      清单 {asset.manifest_sha256.slice(0, 10)} · {asset.is_smoke ? "smoke 冒烟" : "full 全量"} · {asset.file_count} 个文件 · {asset.case_count} 个样本
                       {asset.prepared ? " · 节点已准备，默认零下载跳过" : ""}
                       {!asset.arch_supported && asset.unsupported_reason ? ` · ${asset.unsupported_reason}` : ""}
                     </span>

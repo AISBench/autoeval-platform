@@ -266,6 +266,146 @@ def test_resolve_dataset_selection_rejects_bad_selection():
     assert excinfo.value.code == "invalid_binding_path"
 
 
+def _llm_asset(key: str, version: str, digest: str, cases: int = 0, scope: str | None = None) -> dict:
+    asset = {
+        "tool": "ais_bench",
+        "scenario": "llm_accuracy",
+        "dataset_key": key,
+        "dataset_version": version,
+        "manifest_sha256": digest,
+        "architectures": ["x86_64", "aarch64"],
+        "bindings": [{"name": "root", "default_path": f"/opt/autoeval/assets/{key}/{version}"}],
+        "files": [],
+        "directories": [],
+        "cases": [{"case_id": f"case-{index}"} for index in range(cases)],
+        "case_count": cases,
+        "file_count": 0,
+        "loader": "llm_accuracy loader",
+        "source": "fixture",
+        "available": True,
+        "unavailable_reason": None,
+    }
+    if scope is not None:
+        asset["asset_scope"] = scope
+    return asset
+
+
+def test_resolve_dataset_selection_prefers_full_over_smoke_by_default():
+    index = {
+        "releases": [],
+        "assets": [
+            _llm_asset("gpqa", "smoke-v1", "1" * 64),
+            _llm_asset("gpqa", "41d1213cd7a49986-7dc0ce231c63", "2" * 64, 198),
+        ],
+    }
+    resolved = resolve_dataset_selection(
+        index, "ais_bench", "llm_accuracy", {"dataset_key": "gpqa"}, "x86_64"
+    )
+    assert resolved["dataset_version"] == "41d1213cd7a49986-7dc0ce231c63"
+    assert resolved["case_count"] == 198
+
+    # 显式选择 smoke 仍允许，用于冒烟验证（即使已登记全量版本）
+    smoke = resolve_dataset_selection(
+        index,
+        "ais_bench",
+        "llm_accuracy",
+        {"dataset_key": "gpqa", "dataset_version": "smoke-v1"},
+        "x86_64",
+        full_manifest_versions=["41d1213cd7a49986-7dc0ce231c63"],
+    )
+    assert smoke["dataset_version"] == "smoke-v1"
+
+
+def test_resolve_dataset_selection_uses_declared_scope_not_version_name():
+    index = {
+        "releases": [],
+        "assets": [
+            _llm_asset("gpqa", "fixture-2026", "1" * 64, scope="smoke"),
+            _llm_asset("gpqa", "release-candidate", "2" * 64, 198, scope="full"),
+        ],
+    }
+    resolved = resolve_dataset_selection(
+        index, "ais_bench", "llm_accuracy", {"dataset_key": "gpqa"}, "x86_64"
+    )
+    assert resolved["dataset_version"] == "release-candidate"
+
+
+def test_resolve_dataset_selection_blocks_when_only_smoke_is_published():
+    index = {
+        "releases": [],
+        "assets": [_llm_asset("gpqa", "smoke-v1", "1" * 64)],
+    }
+    with pytest.raises(DeploymentError) as excinfo:
+        resolve_dataset_selection(
+            index,
+            "ais_bench",
+            "llm_accuracy",
+            {"dataset_key": "gpqa"},
+            "x86_64",
+            full_manifest_versions=["41d1213cd7a49986-7dc0ce231c63"],
+        )
+    assert excinfo.value.status_code == 409
+    assert excinfo.value.code == "full_dataset_asset_not_published"
+    assert excinfo.value.details["missing"] == [
+        {
+            "dataset_key": "gpqa",
+            "dataset_version": "41d1213cd7a49986-7dc0ce231c63",
+        }
+    ]
+    assert excinfo.value.details["published_versions"] == ["smoke-v1"]
+
+    with pytest.raises(DeploymentError) as excinfo:
+        resolve_dataset_selection(
+            index,
+            "ais_bench",
+            "llm_accuracy",
+            {
+                "dataset_key": "gpqa",
+                "dataset_version": "41d1213cd7a49986-7dc0ce231c63",
+            },
+            "x86_64",
+            full_manifest_versions=["41d1213cd7a49986-7dc0ce231c63"],
+        )
+    assert excinfo.value.code == "full_dataset_asset_not_published"
+
+
+def test_resolve_dataset_selection_blocks_when_other_full_version_published():
+    index = {
+        "releases": [],
+        "assets": [
+            _llm_asset("gpqa", "v1", "1" * 64, 198, scope="full"),
+        ],
+    }
+    with pytest.raises(DeploymentError) as excinfo:
+        resolve_dataset_selection(
+            index,
+            "ais_bench",
+            "llm_accuracy",
+            {"dataset_key": "gpqa"},
+            "x86_64",
+            full_manifest_versions=["v2"],
+        )
+    assert excinfo.value.code == "full_dataset_asset_not_published"
+    assert excinfo.value.details["missing"] == [
+        {"dataset_key": "gpqa", "dataset_version": "v2"}
+    ]
+    assert excinfo.value.details["published_versions"] == ["v1"]
+
+    with pytest.raises(DeploymentError) as excinfo:
+        resolve_dataset_selection(
+            index,
+            "ais_bench",
+            "llm_accuracy",
+            {"dataset_key": "gpqa", "dataset_version": "v1"},
+            "x86_64",
+            full_manifest_versions=["v2"],
+        )
+    assert excinfo.value.code == "full_dataset_asset_not_published"
+    assert excinfo.value.details["missing"] == [
+        {"dataset_key": "gpqa", "dataset_version": "v2"}
+    ]
+
+
 HOST_ASSETS = {
     "asset_key": "mini-swe-agent",
     "asset_version": "debian-12-x86_64",
@@ -324,6 +464,29 @@ def test_plan_components_uses_resolved_dataset_identity():
     # 数据集组件的行摘要是资产清单身份，不是 Runtime 清单摘要
     assert components[1]["manifest_sha256"] == "1" * 64
     assert components[1]["state"] == "queued"
+
+
+def test_release_view_exposes_full_smoke_and_sample_count():
+    index = {
+        "releases": [],
+        "assets": [
+            _llm_asset("gpqa", "smoke-v1", "1" * 64),
+            _llm_asset("gpqa", "41d1213cd7a49986-7dc0ce231c63", "2" * 64, 198),
+        ],
+    }
+    view = release_view(
+        {"tool": "ais_bench", "scenario": "llm_accuracy"},
+        {},
+        arch="x86_64",
+        asset_entries=dataset_assets_for(index, "ais_bench", "llm_accuracy", "x86_64"),
+    )
+    assets = {item["dataset_version"]: item for item in view["dataset_assets"]}
+    assert assets["smoke-v1"]["is_smoke"] is True
+    assert assets["smoke-v1"]["case_count"] == 0
+    full = assets["41d1213cd7a49986-7dc0ce231c63"]
+    assert full["is_smoke"] is False
+    assert full["case_count"] == 198
+    assert full["sample_count"] == 198
 
 
 def test_release_view_exposes_host_assets_and_dataset_assets():

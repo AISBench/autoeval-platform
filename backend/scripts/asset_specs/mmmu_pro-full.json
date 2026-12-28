@@ -1,0 +1,64 @@
+{
+  "tool": "ais_bench",
+  "scenario": "llm_accuracy",
+  "dataset_key": "mmmu_pro",
+  "dataset_version": "options10-1730-vlmeval-2025-02-03",
+  "manifest_sha256": "dd68df09e83cb19d4d1a9c93c1d17fb655be9a837d9d3cddc99aef02fb1b39e2",
+  "asset_scope": "full",
+  "architectures": ["x86_64", "aarch64"],
+  "bindings": [
+    {
+      "name": "root",
+      "default_path": "{workdir}/assets/llm_accuracy/mmmu_pro/options10-1730-vlmeval-2025-02-03"
+    },
+    {
+      "name": "images",
+      "default_path": "{workdir}/assets/llm_accuracy/mmmu_pro/options10-1730-vlmeval-2025-02-03/img",
+      "container_target": "/smoke/img"
+    }
+  ],
+  "prepare": {
+    "kind": "tsv_image_dataset",
+    "source": "MMMU_Pro_10c.tsv",
+    "images_dir": "MMMU_Pro_options10_images",
+    "output_tsv": "MMMU_Pro_10c.tsv",
+    "output_images_dir": "img",
+    "drop_columns": ["image"],
+    "image_path_column": "image_path",
+    "container_image_prefix": "/smoke/img/"
+  },
+  "archives": [
+    {
+      "binding": "root",
+      "object": "root.tar.zst",
+      "root": "prepared",
+      "files": [
+        {"source": "MMMU_Pro_10c.tsv", "path": "MMMU_Pro_10c.tsv"}
+      ]
+    },
+    {
+      "binding": "images",
+      "object": "images.tar.zst",
+      "root": "prepared",
+      "include_dir": {"source": "img"}
+    }
+  ],
+  "case_id_format": "mmmu-pro-{index:04d}",
+  "case_count": 1730,
+  "loader": "llm_accuracy: ais_bench/datasets/mmmu_pro/MMMU_Pro_10c.tsv，image_path 指向挂载后的 img 目录",
+  "source": "OpenCompass VLMEval MMMU_Pro_10c.tsv（1730 样本）",
+  "platform": {
+    "catalog_asset_key": "MMMU-Pro",
+    "catalog_name": "MMMU-Pro",
+    "profile_dataset_name": "MMMU-Pro",
+    "family": "aisbench",
+    "contract": {
+      "family": "aisbench",
+      "source_url": "https://github.com/AISBench/benchmark",
+      "revision": "525ed1779f50a8ac068b8638771f633a151e769f",
+      "scorer_reference": "ais_bench/benchmark/datasets/mmmu_pro.py",
+      "scorer_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "parallelism_owner": "tool"
+    }
+  }
+}
