@@ -58,18 +58,15 @@ def test_repeated_dataset_estimate_uses_all_copies_and_shared_parameters(tmp_pat
         assert report["plan"]["dataset_concurrency"] == 2
 
 
-def test_pier_planning_is_explicitly_disabled(tmp_path):
-    from autoeval.planning.planning_engine import planning_blocker
-
+def test_pier_planning_is_supported(tmp_path):
     data = inputs()
     data["tasks"][0]["compilation"]["config"] = {
         "tool": "pier",
         "subcommand": "pier_agent",
         "params": {"path": "/data/pier/tasks", "n_concurrent": 1},
     }
-    assert planning_blocker(data) and "暂不支持" in planning_blocker(data)
-    with pytest.raises(ValueError, match="暂不支持"):
-        calculate(data, {"decode_tps": 100, "max_concurrency": 4}, None, [], tmp_path)
+    report = calculate(data, {"decode_tps": 100, "max_concurrency": 4}, None, [], tmp_path)
+    assert report["tasks"][0]["task_type"] == "pier/pier_agent"
 
 
 def test_preflight_selection_tracks_compilation_manifest_and_profile():
@@ -139,9 +136,8 @@ def test_accuracy_checks_actual_file_and_selected_range(tmp_path, monkeypatch, d
 
 
 def test_planner_library_keeps_repeated_samples_separate(tmp_path):
-    from autoeval_planner.library.db import Library
-
     from autoeval.planning.planning_engine import import_history
+    from autoeval_planner.library.db import Library
 
     observation = {
         "run_id": "a5f7a5a1-16ed-42f6-843a-f67180e2a147",
