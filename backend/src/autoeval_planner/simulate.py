@@ -152,9 +152,7 @@ def simulate(
         }
         for task_id in order
     }
-    concurrency = {
-        task_id: max(1, int(plan.case_concurrency.get(task_id, 1))) for task_id in order
-    }
+    concurrency = {task_id: max(1, int(plan.case_concurrency.get(task_id, 1))) for task_id in order}
 
     active_tasks: list[str] = []
     timeline: list[TaskTimeline] = []
@@ -197,20 +195,36 @@ def simulate(
 
         while len(active_tasks) < dataset_concurrency and order_index < len(order):
             task_id = order[order_index]
-            order_index += 1
-            if not state[task_id]["cases"]:
+            task_state = state[task_id]
+            if not task_state["cases"]:
+                order_index += 1
                 timeline.append(TaskTimeline(task_id, now, now))
                 continue
-            base = resources[task_id]
-            if used_cpu + base.cpu_base > cap_cpu or used_mem + base.mem_mb_base > cap_mem:
-                raise ConfigError(
-                    f"资源不足：无法为任务 {task_id} 分配基础资源 "
-                    f"({base.cpu_base} 核 / {base.mem_mb_base} MB)"
-                )
-            used_cpu += base.cpu_base
-            used_mem += base.mem_mb_base
+            need = resources[task_id]
+            base_fits = (
+                used_cpu + need.cpu_base <= cap_cpu and used_mem + need.mem_mb_base <= cap_mem
+            )
+            case_fits = (
+                base_fits
+                and used_cpu + need.cpu_base + need.cpu <= cap_cpu
+                and used_mem + need.mem_mb_base + need.mem_mb <= cap_mem
+                and used_disk + need.disk_gb <= cap_disk
+                and used_net + need.network <= cap_net
+            )
+            if not case_fits:
+                if not active_tasks:
+                    raise ConfigError(
+                        f"资源不足：无法为任务 {task_id} 分配基础资源与至少一个 case "
+                        f"({need.cpu_base} 核 / {need.mem_mb_base} MB 基础，"
+                        f"{need.cpu} 核 / {need.mem_mb} MB / {need.disk_gb} GB / {need.network} 网段每 case)"
+                    )
+                # 容量不足时推迟启动，等待在途任务释放基础资源与 case 名额。
+                break
+            order_index += 1
+            used_cpu += need.cpu_base
+            used_mem += need.mem_mb_base
             base_held.add(task_id)
-            state[task_id]["start"] = now
+            task_state["start"] = now
             active_tasks.append(task_id)
             update_peaks()
 
@@ -292,22 +306,16 @@ def simulate(
         while ttft_heap and ttft_heap[0][0] <= now + EPS:
             _, _, request = heapq.heappop(ttft_heap)
             if request.remaining > 0:
-                heapq.heappush(
-                    decode_heap, (ticks + request.remaining, next(_sequence), request)
-                )
+                heapq.heappush(decode_heap, (ticks + request.remaining, next(_sequence), request))
             elif request.overhead > EPS:
-                heapq.heappush(
-                    overhead_heap, (now + request.overhead, next(_sequence), request)
-                )
+                heapq.heappush(overhead_heap, (now + request.overhead, next(_sequence), request))
             else:
                 finish(request)
 
         while decode_heap and decode_heap[0][0] <= ticks + EPS:
             _, _, request = heapq.heappop(decode_heap)
             if request.overhead > EPS:
-                heapq.heappush(
-                    overhead_heap, (now + request.overhead, next(_sequence), request)
-                )
+                heapq.heappush(overhead_heap, (now + request.overhead, next(_sequence), request))
             else:
                 finish(request)
 

@@ -48,6 +48,7 @@ def test_capability_registry_exact_entries():
         "cpu_per_case": 0.02,
         "mem_mb_per_case": 16,
         "networks_per_case": 0,
+        "disk_gb_per_case": 0.0,
         "source": "default",
     }
     harbor = capability_for_task_type("ais_bench/harbor_agent")
@@ -67,6 +68,7 @@ def test_capability_registry_exact_entries():
         "cpu_per_case": 2.0,
         "mem_mb_per_case": 8192,
         "networks_per_case": 1,
+        "disk_gb_per_case": 20.0,
         "source": "default",
     }
     pier = capability_for("pier", "pier_agent")
@@ -80,7 +82,15 @@ def test_capability_registry_exact_entries():
         "n_concurrent",
         False,
     )
-    assert pier.resources == harbor.resources
+    assert pier.resources.__dict__ == {
+        "cpu_base": 0.5,
+        "mem_mb_base": 256,
+        "cpu_per_case": 0.75,
+        "mem_mb_per_case": 2048,
+        "networks_per_case": 1,
+        "disk_gb_per_case": 4.0,
+        "source": "default",
+    }
 
 
 def test_registry_derived_read_queries_and_resource_defaults():
@@ -101,6 +111,7 @@ def test_registry_derived_read_queries_and_resource_defaults():
         assert profile.cpu_per_case == defaults.cpu_per_case
         assert profile.mem_mb_per_case == defaults.mem_mb_per_case
         assert profile.networks_per_case == defaults.networks_per_case
+        assert profile.disk_gb_per_case == defaults.disk_gb_per_case
         assert profile.source == defaults.source == "default"
 
 

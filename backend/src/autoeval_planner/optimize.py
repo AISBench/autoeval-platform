@@ -57,9 +57,12 @@ def optimize(
         raise ConfigError("没有可规划的任务")
 
     capacity = provider.capacity()
-    max_concurrency = max(
-        1, min(capacity.max_case_concurrency, throughput.max_concurrency)
+    # 自动推荐只使用健康档位上限；最高测试档仅保留在曲线展示与插值中。
+    healthy_max = throughput.healthy_max_concurrency or min(
+        level.concurrency for level in throughput.levels
     )
+    max_concurrency = max(1, min(capacity.max_case_concurrency, healthy_max))
+
     def is_agent(task) -> bool:
         return is_agent_task_type(task.task_type)
 
@@ -68,9 +71,7 @@ def optimize(
     direct_task_ids = {task.task_id for task in tasks if not is_agent(task)}
     agent_task_ids = {task.task_id for task in tasks if is_agent(task)}
 
-    resource_case_caps = resource_caps(
-        tasks, provider, max_case_concurrency=MAX_CASE_CONCURRENCY
-    )
+    resource_case_caps = resource_caps(tasks, provider, max_case_concurrency=MAX_CASE_CONCURRENCY)
     option_lists: list[list[int]] = []
     for task in tasks:
         cap = min(resource_case_caps[task.task_id], task.case_count)
@@ -82,11 +83,7 @@ def optimize(
             options = [min(max_concurrency, cap)]
         else:
             options = sorted(
-                {
-                    value
-                    for value in {cap, max(1, cap // 2), 64, 128, 256}
-                    if 1 <= value <= cap
-                }
+                {value for value in {cap, max(1, cap // 2), 64, 128, 256} if 1 <= value <= cap}
             )
         option_lists.append(options or [1])
 
@@ -108,9 +105,7 @@ def optimize(
                     if task.declared_case_concurrency:
                         value = min(value, task.declared_case_concurrency)
                     case_map[task.task_id] = max(1, value)
-                in_flight = sum(
-                    sorted(case_map.values(), reverse=True)[:dataset_concurrency]
-                )
+                in_flight = sum(sorted(case_map.values(), reverse=True)[:dataset_concurrency])
                 if in_flight > capacity.max_case_concurrency:
                     continue
                 plan = Plan(
@@ -125,19 +120,23 @@ def optimize(
                 candidates.append(plan)
 
     if not candidates:
-        raise ConfigError(
-            "没有可行的并发组合：请检查配置中的并发上限或吞吐曲线的 max_concurrency"
-        )
+        raise ConfigError("没有可行的并发组合：请检查配置中的并发上限或吞吐曲线的 max_concurrency")
 
     candidates = _thin(candidates, MAX_CANDIDATES)
     cases = {task.task_id: task.cases for task in tasks}
 
     ranked: list[tuple[float, Plan, object]] = []
     for plan in candidates:
-        result = simulate(
-            cases, plan, throughput, provider, ignore_input_prefill=agent_task_ids
-        )
+        try:
+            result = simulate(
+                cases, plan, throughput, provider, ignore_input_prefill=agent_task_ids
+            )
+        except ConfigError:
+            # 不可行候选（例如整作业资源预留后无法启动 case）跳过，继续评估其它方案。
+            continue
         ranked.append((result.makespan_sec, plan, result))
+    if not ranked:
+        raise ConfigError("没有可行的并发组合：资源或并发约束下无法调度")
     ranked.sort(key=lambda item: item[0])
 
     shortlist = ranked[:TOP_K]

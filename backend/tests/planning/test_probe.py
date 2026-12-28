@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -10,14 +11,13 @@ from autoeval_planner.probe import run_probe
 class _Handler(BaseHTTPRequestHandler):
     reject_stream = False
     omit_usage = False
+    first_chunk_delay = 0.0
     requests: list[dict] = []  # noqa: RUF012
 
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
-        type(self).requests.append(
-            {"path": self.path, "headers": dict(self.headers), "body": body}
-        )
+        type(self).requests.append({"path": self.path, "headers": dict(self.headers), "body": body})
 
         if self.reject_stream and body.get("stream"):
             self._json(400, {"error": {"message": "stream is not supported"}})
@@ -27,13 +27,17 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
+            if self.first_chunk_delay:
+                time.sleep(self.first_chunk_delay)
             chunks = [
                 {"choices": [{"delta": {"role": "assistant"}}]},
                 {"choices": [{"delta": {"content": "hello"}}]},
                 {"choices": [{"delta": {"content": " world"}}]},
             ]
             if not self.omit_usage:
-                chunks.append({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 2}})
+                chunks.append(
+                    {"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
+                )
             for chunk in chunks:
                 self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
                 self.wfile.flush()
@@ -62,6 +66,7 @@ class _Handler(BaseHTTPRequestHandler):
 def fake_server():
     _Handler.reject_stream = False
     _Handler.omit_usage = False
+    _Handler.first_chunk_delay = 0.0
     _Handler.requests = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -161,3 +166,14 @@ def test_endpoint_override(fake_server):
 
     assert _Handler.requests[0]["path"] == "/v1/custom/chat/completions"
     assert profile.request["endpoint"].endswith("/custom/chat/completions")
+
+
+def test_probe_prefill_survives_round_trip_and_scaled(fake_server):
+    from autoeval_planner.throughput import ThroughputProfile
+
+    _Handler.first_chunk_delay = 0.05
+    profile = _probe(fake_server)
+    assert profile.peak_prefill_tps is not None
+    loaded = ThroughputProfile.from_dict(profile.to_dict())
+    assert loaded.peak_prefill_tps == pytest.approx(profile.peak_prefill_tps, rel=1e-3)
+    assert loaded.scaled(1).peak_prefill_tps == pytest.approx(profile.peak_prefill_tps, rel=1e-3)

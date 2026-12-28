@@ -874,13 +874,21 @@ async def apply_plan(job_id: uuid.UUID, body: ApplyInput, request: Request):
         report = job.result["report"]
         inputs = strip_planning_internal_fields(copy.deepcopy(job.payload))
         try:
-            from autoeval.evaluation.resource_allocation import demand_for, fits
+            from autoeval.evaluation.resource_allocation import (
+                demand_for,
+                fits,
+                resource_for_task,
+            )
 
             for item in inputs["tasks"]:
                 item["concurrency"] = report["plan"]["case_concurrency"][item["task_id"]]
                 item["compilation"] = apply_concurrency(item["compilation"], item["concurrency"])
-                if item["dataset"] not in fresh.payload["supported_datasets"] or not fits(
-                    demand_for(item), {}, fresh.payload
+                resource = resource_for_task(fresh.payload, item["task_id"])
+                supported = resource.get("supported_datasets")
+                if supported is None:
+                    supported = fresh.payload.get("supported_datasets", [])
+                if item["dataset"] not in supported or not fits(
+                    demand_for(item), {}, resource
                 ):
                     raise ValueError("Dataset or concurrency exceeds validated resource capability")
         except ValueError as exc:

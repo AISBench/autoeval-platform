@@ -69,9 +69,7 @@ def strip_planning_internal_fields(payload):
 
 def planning_idempotency_payload(payload):
     return {
-        k: v
-        for k, v in payload.items()
-        if k != "intent_key" and k not in PLANNING_INTERNAL_FIELDS
+        k: v for k, v in payload.items() if k != "intent_key" and k not in PLANNING_INTERNAL_FIELDS
     }
 
 
@@ -215,7 +213,9 @@ def import_history(library, observations):
         if meta.get("input_tokens") is None or meta.get("output_tokens") is None:
             continue
         dataset = observation["dataset"]
-        task_type = "ais_bench/" + ("harbor_agent" if dataset in {"DeepSWE", "AutomationBench"} else "llm_accuracy")
+        task_type = "ais_bench/" + (
+            "harbor_agent" if dataset in {"DeepSWE", "AutomationBench"} else "llm_accuracy"
+        )
         run_id = observation["run_id"]
         # The pinned Planner keys cases by (text run ID, dataset, sample, attempt).
         if observation.get("repeat_index", 1) > 1:
@@ -260,7 +260,12 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
     from autoeval_planner.library.profile import profile_from_rows
     from autoeval_planner.optimize import OptimizationResult, _monte_carlo, optimize
     from autoeval_planner.report import build_report
-    from autoeval_planner.resources import build_provider, dataset_cap
+    from autoeval_planner.resources import (
+        build_provider,
+        capacity_for,
+        capacity_from_resource_dict,
+        dataset_cap,
+    )
     from autoeval_planner.simulate import Plan, percentile, simulate
     from autoeval_planner.taskset import build_task_models, plan_tasks
     from autoeval_planner.throughput import ThroughputProfile
@@ -298,13 +303,24 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
                         else params.get("dataset_abbr", item["dataset"])
                     )
                 )
-                library.add_alias(
-                    alias,
-                    capability.task_type
-                    if capability is not None
-                    else planning_task_type(config),
-                    item["dataset"],
+                task_type = (
+                    capability.task_type if capability is not None else planning_task_type(config)
                 )
+                library.add_alias(alias, task_type, item["dataset"])
+                if capability is not None:
+                    # Pier 未配置 dataset_abbr 时解析别名默认取 task_id；与规范数据集名
+                    # 同时登记别名，保证自定义 task_id 也能命中同一份历史。
+                    try:
+                        intents = describe_task(
+                            capability,
+                            item["task_id"],
+                            params,
+                            spec_case_count=len(item["samples"]),
+                        )
+                    except Exception:  # noqa: BLE001 -- 非法配置留给 plan_tasks 报错
+                        intents = []
+                    for intent in intents:
+                        library.add_alias(intent.dataset_alias, task_type, item["dataset"])
             if recommend:
                 # User setting is an upper bound; standard locks remain enforced on apply.
                 field = (
@@ -321,6 +337,7 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
                 }
             )
         resource_spec = {"mode": "infinite"}
+        task_capacities = None
         if snapshot:
             library.upsert_server(
                 ServerSnapshot(
@@ -336,6 +353,29 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
                 )
             )
             resource_spec = {"mode": "server", "server": "selected", "headroom": 0.2}
+            task_resources = snapshot.get("task_resources")
+            if isinstance(task_resources, dict) and task_resources:
+                by_node = {}
+                task_capacities = {}
+                for item in inputs["tasks"]:
+                    data = task_resources.get(item["task_id"], snapshot)
+                    node = data.get("node_id") or "selected"
+                    if node not in by_node:
+                        by_node[node] = capacity_from_resource_dict(data, headroom=0.2, name=node)
+                    task_capacities[item["task_id"]] = by_node[node]
+
+        def _model_capacities(models):
+            if not task_capacities:
+                return None
+            mapped = {}
+            for model in models:
+                capacity = task_capacities.get(model.task_id) or task_capacities.get(
+                    getattr(model, "group_id", model.task_id)
+                )
+                if capacity is not None:
+                    mapped[model.task_id] = capacity
+            return mapped or None
+
         taskset = parse_taskset(
             {
                 "target": inputs["target"],
@@ -381,7 +421,9 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
                     item["task_id"]
                     + ": selected sample history incomplete; using sampled distribution"
                 )
-        provider = build_provider(taskset.resources, library, models)
+        provider = build_provider(
+            taskset.resources, library, models, task_capacities=_model_capacities(models)
+        )
         throughput = ThroughputProfile.from_dict(curve)
         result = optimize(
             models,
@@ -400,14 +442,21 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
             by_id = {m.task_id: m for m in models}
             chosen = result.best.plan
             source_order = chosen.order if recommend else list(by_id)
-            source_concurrency = chosen.case_concurrency if recommend else {
-                item["task_id"]: item["concurrency"] for item in inputs["tasks"]
-            }
+            source_concurrency = (
+                chosen.case_concurrency
+                if recommend
+                else {item["task_id"]: item["concurrency"] for item in inputs["tasks"]}
+            )
             expanded = list(expand_tasks(inputs["tasks"]))
             source = {t["task_id"]: t.get("source_task_id", t["task_id"]) for t in expanded}
             expanded.sort(key=lambda t: source_order.index(source[t["task_id"]]))
             models = [replace(by_id[source[t["task_id"]]], task_id=t["task_id"]) for t in expanded]
-            provider = build_provider(taskset.resources, library, models)
+            provider = build_provider(
+                taskset.resources,
+                library,
+                models,
+                task_capacities=_model_capacities(models),
+            )
         if not recommend or repeat:
             order = [m.task_id for m in models]
             case_limits = (
@@ -431,9 +480,11 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
                 )
                 plan = min(
                     candidates,
-                    key=lambda candidate: simulate(
-                        cases, candidate, throughput, provider, ignore_input_prefill=agent_ids
-                    ).makespan_sec,
+                    key=lambda candidate: (
+                        simulate(
+                            cases, candidate, throughput, provider, ignore_input_prefill=agent_ids
+                        ).makespan_sec
+                    ),
                 )
             else:
                 plan = Plan(order, inputs["dataset_concurrency"], case_limits)
@@ -483,7 +534,9 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
             provider=provider,
         )
         if any(
-            o["dataset"] in {"DeepSWE", "AutomationBench"} and o["metadata"].get("overhead_sec") is None for o in history
+            o["dataset"] in {"DeepSWE", "AutomationBench"}
+            and o["metadata"].get("overhead_sec") is None
+            for o in history
         ):
             report["warnings"].append(
                 "Harbor historical non-LLM overhead is unknown; duration may be underestimated"
@@ -501,7 +554,36 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
         report["representative_duration_sec"] = max(
             t["end_sec"] for t in report["plan"]["timeline"]
         )
-        report["conditional"] = snapshot is None
+        plan_fits_nodes = True
+        if snapshot and isinstance(snapshot.get("task_resources"), dict):
+            model_by_id = {model.task_id: model for model in models}
+            for task_id, value in report["plan"]["case_concurrency"].items():
+                model = model_by_id.get(task_id)
+                if model is None or not isinstance(value, int):
+                    continue
+                case = provider.case_resources(task_id)
+                capacity = capacity_for(provider, task_id)
+                demand = {
+                    "cpu": case.cpu_base + value * case.cpu,
+                    "mem": case.mem_mb_base + value * case.mem_mb,
+                    "disk": value * case.disk_gb,
+                    "networks": value * case.network,
+                }
+                limits = {
+                    "cpu": capacity.cpu_cores,
+                    "mem": capacity.mem_mb,
+                    "disk": capacity.disk_gb,
+                    "networks": capacity.networks,
+                }
+                if any(demand[key] > limits[key] + 1e-9 for key in demand):
+                    plan_fits_nodes = False
+                    report["warnings"].append(
+                        f"{getattr(model, 'group_id', task_id)}: 推荐并发 {value} 超出节点资源约束，已保留当前参数"
+                    )
+                    break
+        report["conditional"] = (
+            snapshot is None or throughput.healthy_max_concurrency is None or not plan_fits_nodes
+        )
         return report
     finally:
         library.close()

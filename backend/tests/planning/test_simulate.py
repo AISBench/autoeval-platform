@@ -119,8 +119,23 @@ def test_base_resources_are_held_while_task_runs():
         ResourceCapacity(cpu_cores=2, name="server"),
         CaseResources(cpu_base=1.5),
     )
-    with pytest.raises(ConfigError, match="基础资源"):
-        simulate(cases, Plan(["a", "b"], 2, {"a": 1, "b": 1}), _profile(), provider)
+    result = simulate(cases, Plan(["a", "b"], 2, {"a": 1, "b": 1}), _profile(), provider)
+    # 两个作业的基础资源不能同时容纳一个 case 时推迟第二个作业，返回可行串行方案。
+    assert result.makespan_sec == pytest.approx(2.0, rel=1e-6)
+    assert [item.task_id for item in result.timeline] == ["a", "b"]
+    assert result.timeline[1].start_sec == pytest.approx(1.0, rel=1e-6)
+
+
+def test_base_resources_exhausting_capacity_do_not_deadlock():
+    cases = {"a": _cases(1), "b": _cases(1)}
+    provider = _ResourceProvider(
+        ResourceCapacity(cpu_cores=2.0, name="server"),
+        CaseResources(cpu=0.02, cpu_base=1.0),
+    )
+    result = simulate(cases, Plan(["a", "b"], 2, {"a": 1, "b": 1}), _profile(), provider)
+    assert result.makespan_sec == pytest.approx(2.0, rel=1e-6)
+    assert [item.task_id for item in result.timeline] == ["a", "b"]
+    assert result.timeline[1].start_sec == pytest.approx(1.0, rel=1e-6)
 
 
 def test_percentile():

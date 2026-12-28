@@ -64,7 +64,9 @@ def parse_planning_task_specs(raw: Any) -> list[PlanningTaskSpec]:
     if not isinstance(raw, dict):
         raise ConfigError("planning_task_specs 必须是 JSON 对象")
     if raw.get("schema_version") != PLANNING_TASK_SPECS_VERSION:
-        raise ConfigError(f"不支持的 planning_task_specs schema_version: {raw.get('schema_version')!r}")
+        raise ConfigError(
+            f"不支持的 planning_task_specs schema_version: {raw.get('schema_version')!r}"
+        )
     if raw.get("capability_revision") != CAPABILITY_REVISION:
         raise ConfigError(
             f"planning_task_specs capability_revision 不匹配: {raw.get('capability_revision')!r}"
@@ -159,6 +161,8 @@ def planned_tasks_from_specs(specs: list[PlanningTaskSpec], library) -> list:
     # 与旧路径保持相同副作用顺序：先写入全部别名，再查询 dataset_key。
     for spec in specs:
         library.add_alias(spec.history_alias, spec.task_type, spec.dataset)
+        if spec.dataset_alias != spec.history_alias:
+            library.add_alias(spec.dataset_alias, spec.task_type, spec.dataset)
     planned: list[PlannedTask] = []
     for spec in specs:
         planned.append(

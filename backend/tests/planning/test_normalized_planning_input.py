@@ -407,9 +407,7 @@ def test_apply_plan_uses_payload_digest_and_strips_internal_field(monkeypatch):
     assert execution_inputs["tasks"][0]["compilation"]["config"]["params"]["batch_size"] == 3
     assert PLANNING_TASK_SPECS_FIELD in job.payload
     with pytest.raises(ValueError, match="Concurrency must be an integer between 1 and 256"):
-        apply_concurrency(
-            {"config": inputs["tasks"][0]["compilation"]["config"]}, 0
-        )
+        apply_concurrency({"config": inputs["tasks"][0]["compilation"]["config"]}, 0)
 
 
 def test_runtime_files_include_new_planner_modules_and_run_isolated(tmp_path):
@@ -460,3 +458,155 @@ def test_runtime_files_include_new_planner_modules_and_run_isolated(tmp_path):
     output = json.loads(proc.stdout.strip().splitlines()[-1])
     assert output["order"] == ["gpqa"]
     assert output["sha"] == planning_payload_digest(payload["inputs"])
+
+
+def test_create_run_accepts_normalized_plan_payload_and_rejects_changed_inputs(monkeypatch):
+    import uuid
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+
+    from autoeval.evaluation import submission
+    from autoeval.planning.models import PlanningArtifact, PlanningJob
+    from autoeval.resources.models import TargetBinding
+
+    resolved = {
+        "target_id": "11111111-1111-1111-1111-111111111111",
+        "resource_id": "22222222-2222-2222-2222-222222222222",
+        "resource_kind": "customer_ssh",
+        "resource_ids": [],
+        "dataset_concurrency": 1,
+        "recommend": False,
+        "throughput_profile_id": None,
+        "runs": 100,
+        "seed": 20261111,
+        "target": {"base_url": "https://model.example.invalid/v1", "model": "m"},
+        "tasks": [
+            {
+                "task_id": "gpqa",
+                "dataset": "GPQA",
+                "attempts": 1,
+                "concurrency": 3,
+                "samples": [{"sample_id": "0"}],
+                "compilation": {
+                    "config": {
+                        "tool": "ais_bench",
+                        "subcommand": "llm_accuracy",
+                        "params": {
+                            "datasets": ["fixture_gpqa"],
+                            "batch_size": 3,
+                            "max_num_workers": 1,
+                        },
+                    },
+                    "locked_fields": {},
+                },
+                "execution_template": {"image_id": "img"},
+                "manifest_id": str(uuid.uuid4()),
+                "manifest_sha256": "b" * 64,
+                "compilation_id": str(uuid.uuid4()),
+                "tool": {"family": "ais_bench"},
+            }
+        ],
+    }
+    specs = build_planning_task_specs(copy.deepcopy(resolved))
+    assert specs is not None
+    execution_plan_id = uuid.uuid4()
+    source_plan_id = uuid.uuid4()
+    fresh = SimpleNamespace(
+        sha256="a" * 64,
+        payload={
+            "execution_ready": True,
+            "execution_templates": {"gpqa": {"image_id": "img"}},
+            "supported_datasets": ["GPQA"],
+            "cpu_cores": 16,
+            "mem_mb": 65536,
+            "disk_gb": 100,
+            "network_available": 16,
+        },
+    )
+    execution = SimpleNamespace(
+        kind="execution",
+        payload={
+            "source_plan_id": str(source_plan_id),
+            "resource_sha256": fresh.sha256,
+            "inputs": copy.deepcopy(resolved),
+            "report": {
+                "plan": {
+                    "case_concurrency": {"gpqa": 3},
+                    "dataset_concurrency": 1,
+                    "dataset_order": ["gpqa"],
+                }
+            },
+        },
+    )
+    original = SimpleNamespace(
+        payload={**resolved, PLANNING_TASK_SPECS_FIELD: specs, "intent_key": "old-key"}
+    )
+    target = SimpleNamespace(
+        id=uuid.UUID(resolved["target_id"]),
+        base_url="https://model.example.invalid/v1",
+        remote_model="m",
+        model_version_id=uuid.uuid4(),
+        service_kind="official",
+    )
+
+    class _Session:
+        def __init__(self):
+            self.added = []
+
+        async def scalar(self, _statement):
+            return None
+
+        async def get(self, model, _identifier):
+            if model is TargetBinding:
+                return target
+            if model is PlanningArtifact:
+                return execution
+            if model is PlanningJob:
+                return original
+            return None
+
+        def add(self, obj):
+            self.added.append(obj)
+
+        async def flush(self):
+            from autoeval.infrastructure.models import EvaluationRun
+
+            for obj in self.added:
+                if isinstance(obj, EvaluationRun) and getattr(obj, "id", None) is None:
+                    obj.id = uuid.uuid4()
+
+    settings = SimpleNamespace(
+        evaluation_origin="real",
+        enforce_task_budget=False,
+        allowed_model_hosts=[],
+        billing_execution_config=None,
+    )
+    body = PlanInput(
+        target_id=uuid.UUID(resolved["target_id"]),
+        resource_id=uuid.UUID(resolved["resource_id"]),
+        resource_kind="customer_ssh",
+        tasks=[
+            {
+                "task_id": "gpqa",
+                "dataset": "GPQA",
+                "compilation_id": str(uuid.uuid4()),
+                "manifest_id": str(uuid.uuid4()),
+            }
+        ],
+    )
+    monkeypatch.setattr(submission, "resolve_inputs", AsyncMock(return_value=resolved))
+    monkeypatch.setattr(submission, "current_preflight", AsyncMock(return_value=fresh))
+    session = _Session()
+    result = asyncio.run(
+        submission.create_run(session, settings, body, execution_plan_id, "idem-key")
+    )
+    assert result["state"] == "accepted"
+
+    changed = copy.deepcopy(resolved)
+    changed["tasks"][0]["concurrency"] = 4
+    monkeypatch.setattr(submission, "resolve_inputs", AsyncMock(return_value=changed))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(submission.create_run(session, settings, body, execution_plan_id, "idem-key-2"))
+    assert exc.value.status_code == 409
+    assert "Selected inputs changed" in exc.value.detail

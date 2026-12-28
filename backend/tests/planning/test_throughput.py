@@ -48,3 +48,53 @@ def test_invalid_levels_are_rejected():
         ThroughputProfile(source="manual", levels=[])
     with pytest.raises(ConfigError):
         ThroughputProfile(source="manual", levels=[Level(concurrency=1, decode_tps=0)])
+
+
+def test_healthy_max_concurrency_excludes_noisy_or_slow_tiers():
+    profile = ThroughputProfile(
+        source="probe",
+        levels=[
+            Level(concurrency=1, decode_tps=100.0, error_rate=0.0),
+            Level(concurrency=2, decode_tps=50.0, error_rate=0.5),
+        ],
+    )
+    assert profile.max_concurrency == 2
+    assert profile.healthy_max_concurrency == 1
+    round_tripped = ThroughputProfile.from_dict(profile.to_dict())
+    assert round_tripped.max_concurrency == 2
+    assert round_tripped.healthy_max_concurrency == 1
+
+    unhealthy = ThroughputProfile(
+        source="probe",
+        levels=[Level(concurrency=1, decode_tps=100.0, error_rate=0.5)],
+    )
+    assert unhealthy.healthy_max_concurrency is None
+
+
+def test_prefill_round_trip_and_scaled_equivalence(tmp_path):
+    profile = ThroughputProfile(
+        source="probe",
+        levels=[
+            Level(concurrency=1, decode_tps=100.0, prefill_tps=1024.0, ttft_sec=0.5),
+            Level(concurrency=2, decode_tps=200.0, ttft_sec=0.8),
+        ],
+    )
+    assert profile.peak_prefill_tps == pytest.approx(1024.0)
+    path = tmp_path / "curve.json"
+    profile.save(path)
+    loaded = ThroughputProfile.load(path)
+    assert loaded.peak_prefill_tps == pytest.approx(1024.0)
+    assert loaded.scaled(1).peak_prefill_tps == pytest.approx(1024.0)
+    assert loaded.scaled(0.5).peak_prefill_tps == pytest.approx(512.0)
+
+
+def test_legacy_derived_prefill_is_restored():
+    profile = ThroughputProfile.from_dict(
+        {
+            "source": "probe",
+            "levels": [{"concurrency": 1, "decode_tps": 100.0, "ttft_sec": 0.5}],
+            "derived": {"peak_prefill_tps": 1024.0},
+        }
+    )
+    assert profile.peak_prefill_tps == pytest.approx(1024.0)
+    assert profile.scaled(1).peak_prefill_tps == pytest.approx(1024.0)

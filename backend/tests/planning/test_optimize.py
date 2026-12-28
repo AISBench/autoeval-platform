@@ -95,9 +95,7 @@ def _harbor_task(task_id: str, count: int, output_tokens: int = 1000) -> TaskMod
 
 def test_resource_cap_limits_case_concurrency():
     provider = _ResourceProvider(
-        ResourceCapacity(
-            cpu_cores=8, mem_mb=10**6, disk_gb=10**6, networks=100, name="server"
-        ),
+        ResourceCapacity(cpu_cores=8, mem_mb=10**6, disk_gb=10**6, networks=100, name="server"),
         CaseResources(cpu=2, mem_mb=1024, network=1),
     )
     result = optimize(
@@ -138,3 +136,23 @@ def test_declared_concurrency_is_respected():
         throughput_cv=0.0,
     )
     assert result.best.plan.case_concurrency["capped"] <= 2
+
+
+def test_unhealthy_tier_is_not_recommended():
+    curve = ThroughputProfile(
+        source="probe",
+        levels=[
+            Level(concurrency=1, decode_tps=100.0, error_rate=0.0),
+            Level(concurrency=2, decode_tps=50.0, error_rate=0.5),
+        ],
+    )
+    tasks = [_task("gpqa", 2, 100)]
+    result = optimize(
+        tasks,
+        curve,
+        InfiniteResourceProvider(),
+        runs=1,
+        seed=1,
+        throughput_cv=0.0,
+    )
+    assert result.best.plan.case_concurrency["gpqa"] == 1

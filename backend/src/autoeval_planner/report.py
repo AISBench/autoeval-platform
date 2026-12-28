@@ -41,6 +41,22 @@ def build_report(
         timeline.append(entry)
     timeline_map = {item["task_id"]: item for item in timeline}
 
+    warnings = list(warnings)
+    unhealthy = [
+        level
+        for level in throughput.levels
+        if level.error_rate > 0.05 or level.decode_tps < throughput.peak_decode_tps * 0.95
+    ]
+    if unhealthy:
+        tiers = ", ".join(str(level.concurrency) for level in unhealthy)
+        if throughput.healthy_max_concurrency is None:
+            warnings.append(
+                f"吞吐曲线没有健康档位（异常档位并发 {tiers}），未自动应用最优 task plan，请检查探测错误或手动选择曲线"
+            )
+        else:
+            warnings.append(
+                f"吞吐曲线异常档位（并发 {tiers}）不参与自动推荐，已按健康档位上限 {throughput.healthy_max_concurrency} 规划"
+            )
     task_entries = []
     for task in tasks:
         concurrency = case_concurrency.get(task.task_id, 1)

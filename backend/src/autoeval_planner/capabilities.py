@@ -26,6 +26,7 @@ class ResourceDefaults:
     cpu_per_case: float
     mem_mb_per_case: int
     networks_per_case: int
+    disk_gb_per_case: float = 0.0
     source: str = "default"
 
 
@@ -78,6 +79,7 @@ _CAPABILITIES: tuple[ToolCapability, ...] = (
             cpu_per_case=2.0,
             mem_mb_per_case=8192,
             networks_per_case=1,
+            disk_gb_per_case=20.0,
         ),
     ),
     ToolCapability(
@@ -94,9 +96,10 @@ _CAPABILITIES: tuple[ToolCapability, ...] = (
         resources=ResourceDefaults(
             cpu_base=0.5,
             mem_mb_base=256,
-            cpu_per_case=2.0,
-            mem_mb_per_case=8192,
+            cpu_per_case=0.75,
+            mem_mb_per_case=2048,
             networks_per_case=1,
+            disk_gb_per_case=4.0,
         ),
     ),
 )

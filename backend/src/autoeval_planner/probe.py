@@ -120,8 +120,10 @@ def run_probe(
             total=total,
         )
         # 后端不支持流式时（整档 4xx/405/415），自动回退到非流式重试该档位。
-        if stream_used and all(not item.ok for item in results) and any(
-            item.status in {400, 404, 405, 415, 422} for item in results
+        if (
+            stream_used
+            and all(not item.ok for item in results)
+            and any(item.status in {400, 404, 405, 415, 422} for item in results)
         ):
             fallback = _run_level(
                 options=replace(options, stream=False),
@@ -167,20 +169,17 @@ def run_probe(
     if not levels_out:
         raise ProbeError("所有并发档位均探测失败: " + "; ".join(errors))
 
-    peak = max(level.decode_tps for level in levels_out)
-    healthy = [
-        level
-        for level in levels_out
-        if level.error_rate <= 0.05 and level.decode_tps >= peak * 0.95
-    ]
-    (
-        max(level.concurrency for level in healthy) if healthy else levels_out[-1].concurrency
-    )
-
     # 推理模型的 TTFT 大部分是思考时间，不能反推 prefill；只在 TTFT 很短时采用。
     single = next((level for level in levels_out if level.concurrency == 1), None)
     if single is not None and single.ttft_sec and single.ttft_sec <= 1.0:
         prefill_tps: float | None = prompt_tokens / single.ttft_sec
+        # 写入档位，保证曲线归档、读回与 scaled() 后 prefill 不丢失。
+        levels_out = [
+            replace(level, prefill_tps=prefill_tps)
+            if level.concurrency == single.concurrency
+            else level
+            for level in levels_out
+        ]
     else:
         prefill_tps = None
 
@@ -207,7 +206,6 @@ def run_probe(
             "body_overrides": sorted(body_overrides or {}),
         },
     )
-    profile.peak_prefill_tps = prefill_tps
     return profile
 
 
@@ -326,10 +324,7 @@ def _parse_stream(response, start: float) -> ProbeResult:
             continue
         delta = choices[0].get("delta") or {}
         piece = (
-            delta.get("content")
-            or delta.get("reasoning_content")
-            or delta.get("reasoning")
-            or ""
+            delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning") or ""
         )
         if piece:
             if ttft is None:

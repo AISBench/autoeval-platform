@@ -37,6 +37,7 @@ class ThroughputProfile:
     max_concurrency: int = 1
     peak_decode_tps: float = 1.0
     peak_prefill_tps: float | None = None
+    healthy_max_concurrency: int | None = None
     notes: str | None = None
     request: dict | None = None
 
@@ -51,15 +52,23 @@ class ThroughputProfile:
         self.max_concurrency = self.levels[-1].concurrency
         self.peak_decode_tps = max(level.decode_tps for level in self.levels)
         prefill_values = [level.prefill_tps for level in self.levels if level.prefill_tps]
-        self.peak_prefill_tps = max(prefill_values) if prefill_values else None
+        if prefill_values:
+            self.peak_prefill_tps = max(prefill_values)
+        # 最高测试档与健康推荐上限分开：高错误率或明显掉速的档位不参与自动推荐。
+        healthy = [
+            level
+            for level in self.levels
+            if level.error_rate <= 0.05 and level.decode_tps >= self.peak_decode_tps * 0.95
+        ]
+        self.healthy_max_concurrency = (
+            max(level.concurrency for level in healthy) if healthy else None
+        )
 
     # -- 查询 -------------------------------------------------------------
     def rate_at(self, concurrency: int) -> float:
         """给定全局在途请求数，返回可用的聚合 decode 吞吐（tok/s）。"""
         c = max(1, min(int(concurrency), self.max_concurrency))
-        points = [(0, 0.0)] + [
-            (level.concurrency, level.decode_tps) for level in self.levels
-        ]
+        points = [(0, 0.0)] + [(level.concurrency, level.decode_tps) for level in self.levels]
         return _interpolate(points, c)
 
     def ttft_at(self, concurrency: int) -> float | None:
@@ -95,6 +104,9 @@ class ThroughputProfile:
             model=self.model,
             effort=self.effort,
             measured_at=self.measured_at,
+            peak_prefill_tps=(
+                self.peak_prefill_tps * factor if self.peak_prefill_tps is not None else None
+            ),
             notes=self.notes,
             request=self.request,
         )
@@ -128,6 +140,7 @@ class ThroughputProfile:
                 "peak_prefill_tps": (
                     round(self.peak_prefill_tps, 3) if self.peak_prefill_tps else None
                 ),
+                "healthy_max_concurrency": self.healthy_max_concurrency,
             },
             "notes": self.notes,
         }
@@ -183,6 +196,12 @@ class ThroughputProfile:
                 )
             )
 
+        derived = raw.get("derived") if isinstance(raw.get("derived"), dict) else {}
+        derived_prefill = (
+            _optional_number(derived, "peak_prefill_tps", f"{source}.derived")
+            if "peak_prefill_tps" in derived
+            else None
+        )
         return cls(
             source=str(raw.get("source") or MANUAL_SOURCE),
             levels=levels,
@@ -190,6 +209,7 @@ class ThroughputProfile:
             model=_optional_str(raw.get("model")),
             effort=_optional_str(raw.get("effort")),
             measured_at=_optional_str(raw.get("measured_at")),
+            peak_prefill_tps=derived_prefill,
             notes=_optional_str(raw.get("notes")),
             request=raw.get("request") if isinstance(raw.get("request"), dict) else None,
         )

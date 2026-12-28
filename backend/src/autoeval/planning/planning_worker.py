@@ -349,7 +349,9 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
         while True:
             async with sessions() as session:
                 row = await session.get(PlanningJob, identifier)
-                if row and row.cancel_requested:
+                # 仅尚未提交的 pending 作业可本地取消；running/unresolved 已可能提交远端，
+                # 需在下方按原 JobRef 请求取消并核实终态，无法确认时保留 unresolved。
+                if row and row.cancel_requested and previous == "pending":
                     await set_job(sessions, identifier, state="cancelled")
                     return
                 curve = await session.get(PlanningArtifact, inputs["throughput_profile_id"])
@@ -374,30 +376,63 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
                             return
                         await asyncio.sleep(2)
                         continue
-                    terminal = await matching_preflight_jobs(
-                        session, inputs, since=datetime.now(UTC) - PREFLIGHT_TTL
-                    )
-                    if terminal:
-                        await set_job(
-                            sessions,
-                            identifier,
-                            state="failed",
-                            result={
-                                "error_code": "preflight_failed",
-                                "reason": "匹配的环境检查未通过或已取消，请重新检查环境后估算。",
-                            },
-                        )
+                    # 预检可能恰在两次查询之间完成并提交快照，重新读取避免误判失败。
+                    verified = await current_preflight(session, inputs)
+                    if verified and verified.payload.get("planner_ready"):
+                        snapshot = verified
                     else:
-                        await set_job(
-                            sessions,
-                            identifier,
-                            state="failed",
-                            result={
-                                "error_code": "plan_preflight_required",
-                                "reason": "当前配置缺少有效的规划预检，请重新检查环境后估算。",
-                            },
+                        terminal = await matching_preflight_jobs(
+                            session, inputs, since=datetime.now(UTC) - PREFLIGHT_TTL
                         )
-                    return
+                        for job in terminal:
+                            if job.state != "completed":
+                                continue
+                            snap_id = (job.result or {}).get("resource_snapshot_id")
+                            if not snap_id:
+                                continue
+                            try:
+                                artifact_id = uuid.UUID(str(snap_id))
+                            except ValueError:
+                                continue
+                            candidate = await session.get(PlanningArtifact, artifact_id)
+                            if candidate and candidate.payload.get("planner_ready"):
+                                verified = candidate
+                                break
+                        if verified and verified.payload.get("planner_ready"):
+                            snapshot = verified
+                        else:
+                            failed = any(
+                                job.state in {"failed", "cancelled", "unresolved"}
+                                for job in terminal
+                            ) or any(
+                                job.state == "completed"
+                                and (
+                                    (job.result or {}).get("execution_ready") is False
+                                    or (job.result or {}).get("planner_ready") is False
+                                )
+                                for job in terminal
+                            )
+                            if failed:
+                                await set_job(
+                                    sessions,
+                                    identifier,
+                                    state="failed",
+                                    result={
+                                        "error_code": "preflight_failed",
+                                        "reason": "匹配的环境检查未通过或已取消，请重新检查环境后估算。",
+                                    },
+                                )
+                            else:
+                                await set_job(
+                                    sessions,
+                                    identifier,
+                                    state="failed",
+                                    result={
+                                        "error_code": "plan_preflight_required",
+                                        "reason": "当前配置缺少有效的规划预检，请重新检查环境后估算。",
+                                    },
+                                )
+                            return
             if snapshot and snapshot.payload.get("planner_ready"):
                 break
             if previous != "pending":
@@ -441,6 +476,11 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
             raise ValueError("Fresh pinned container preflight required")
         key = str(identifier)
         if previous == "pending":
+            async with sessions() as session:
+                pending_row = await session.get(PlanningJob, identifier)
+                if pending_row and pending_row.cancel_requested:
+                    await set_job(sessions, identifier, state="cancelled")
+                    return
             await set_job(sessions, identifier, state="running")
             job = await adapter.submit(
                 {
