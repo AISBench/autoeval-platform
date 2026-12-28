@@ -1,9 +1,11 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from autoeval.evaluation.task_monitor import stage_counts
+from autoeval.reporting.process_backfill import historical_attempts
 from autoeval.reporting.process_metrics import project
 from autoeval.reporting.reports import case_page
 from autoeval.reporting.task_reports import scored_summary
@@ -98,6 +100,119 @@ def test_retry_usage_and_coverage():
         assert stats["input"]["observed"] == 2
         assert stats["input"]["p50"] == 0
     assert new["process_metrics"]["metrics"]["case_failure_rate"]["value"] == 0
+
+
+@pytest.mark.parametrize("repeat", [1, 2, 3])
+def test_frozen_versions_deduplicate_attempts_and_judging_updates(repeat):
+    task = {
+        "dataset": "GPQA",
+        "samples": [{"sample_id": "a"}],
+        "repeat_count": 3,
+        "repeat_index": repeat,
+    }
+    history = []
+    versions = []
+    for attempt, (total, cumulative) in enumerate([(1000, 1000), (800, 1800), (600, 2400)], 1):
+        case = {
+            "case_id": "a",
+            "attempt": attempt,
+            "status": "failed" if attempt == 1 else "success",
+            "input_tokens": 500,
+            "output_tokens": total - 500,
+        }
+        history.extend([case, dict(case)])
+        result = project(task, {}, {"cases": [case]}, history)
+        row = result["process_cases"][0]
+        assert row["selected"]["total"] == total
+        assert row["cumulative"]["total"] == cumulative
+        assert len(row["cumulative"]["attempts"]) == attempt
+        versions.append((result, json.dumps(result, sort_keys=True)))
+
+    # Rejudge the third response without a new model attempt.
+    judged = dict(case, process={"judging_seconds": 2.5})
+    updated = project(task, {}, {"cases": [judged]}, [*history, history[0]])
+    assert updated["process_cases"][0]["cumulative"]["total"] == 2400
+    assert updated["process_metrics"]["metrics"]["mean_judging_seconds"]["value"] == 2.5
+    # Rebuild each earlier version from a store containing later retries, duplicate
+    # deliveries, and identically named cases in the other repeats.
+    records = [
+        SimpleNamespace(
+            dataset_key="GPQA",
+            repeat_index=index,
+            sample_id="a",
+            attempt_no=item["attempt"],
+            state="succeeded" if item["status"] == "success" else "failed",
+            raw=item,
+        )
+        for index in (1, 2, 3)
+        for item in reversed(history)
+    ]
+
+    def read(record):
+        assert record.repeat_index == repeat
+        return {
+            "schema_version": "unified-case.v1",
+            "dataset_key": "GPQA",
+            "repeat_index": record.repeat_index,
+            "sample_id": "a",
+            "attempt_no": record.attempt_no,
+            "raw": record.raw,
+        }
+
+    for (version, frozen), selected in zip(versions, history[::2], strict=True):
+        assert json.dumps(version, sort_keys=True) == frozen
+        body = {"cases": [selected]}
+        prior = historical_attempts(task, body, records, read)
+        assert len(prior) == selected["attempt"] - 1
+        assert project(task, {}, body, prior) == version
+
+
+@pytest.mark.parametrize(
+    "exception,stage",
+    [
+        ("InferenceTimeoutError", "inference"),
+        ("VerifierTimeoutError", "judging"),
+        ("RuntimeError", None),
+    ],
+)
+def test_failure_stage_keeps_observed_consumption(exception, stage):
+    task = {"dataset": "GPQA", "samples": [{"sample_id": "a"}, {"sample_id": "b"}]}
+    failed = {
+        "case_id": "a",
+        "attempt": 1,
+        "status": "failed",
+        "exception_type": exception,
+        "input_tokens": 20,
+        "output_tokens": 10,
+    }
+    zero = {"case_id": "b", "attempt": 1, "status": "success", "score": 0}
+    result = project(task, {}, {"cases": [failed, zero]})
+    usage = result["process_cases"][0]["selected"]
+    assert usage["total"] == 30
+    assert usage["attempts"][0]["timeout_stage"] == stage
+    metrics = result["process_metrics"]["metrics"]
+    assert metrics["attempt_error_rate"]["value"] == metrics["case_failure_rate"]["value"] == 50
+    assert metrics["case_timeout_rate"]["value"] == (50 if stage else 0)
+
+    def snapshot(status):
+        event = {"sample_id": "a", "status": status}
+        return {"planned_ids": ["a", "b"], "status": "running", "events": [event, event.copy()]}
+
+    data = stage_counts(
+        {
+            "stages": {
+                "inference": snapshot(
+                    "timeout" if stage == "inference" else "succeeded" if stage else "failed"
+                ),
+                "judging": snapshot("timeout" if stage == "judging" else "cancelled"),
+            }
+        },
+        {"a", "b"},
+    )
+    for name, counts in data.items():
+        assert counts["timeout_count"] == int(name == stage)
+        assert counts["finish_count"] == 1
+        assert counts["cancelled_count"] == int(name == "judging" and stage != "judging")
 
 
 def test_generations_and_rounds():

@@ -86,6 +86,15 @@ uv run --frozen --offline --with tokenizers==0.23.3 python -m autoeval.reporting
 
 详见[真实回填复验](../acceptance/issue-14-automationbench.md)。在 `backend/` 运行 `uv run --frozen pytest -q tests/reporting/test_automation_backfill.py tests/reporting/test_process_backfill.py` 可验证回填及兼容性。
 
+## 在隔离副本核对增量
+
+1. 复制数据库和证据桶，固定原索引摘要。对同一批报告分别保留预览、写入、核验和重复写入的审计文件。每次使用不同的 `--audit-output` 路径。
+2. 逐项比较覆盖和数值。报告的「完整恢复」「部分恢复」说明可生成的补充内容，实际新增观测看各指标的 `restored`。按范围和维度相加会重复涉及同一 Case。
+3. 需要对照从零重建时，在独立进程清空 `AE_PROCESS_BACKFILL_SHA256` 并省略 `--base-index`。原报告内嵌指标仍保留。旧索引可能含有当前归档无法恢复的证据，核对差异前不要替换它。
+4. 在隔离 API 分别加载旧、新、旧三个配置。每次重启后逐版本读取报告，分页取完 selected 和 cumulative。核对原报告摘要、正式成绩、审核和基线，回退后复核两种范围的逐例摘要。缺原对象的记录单列。
+
+[63 份报告的隔离核验结果](../acceptance/issue-14-all.md#隔离回填与恢复验收)
+
 ## 启用与回退
 
 把 **写入命令** 返回的 64 位小写十六进制 `sha256` 设为本地 API 进程的 `AE_PROCESS_BACKFILL_SHA256` 并重启 API。以下 PowerShell 示例在当前终端启动 API，端口按本地前端代理配置选择。

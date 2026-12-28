@@ -82,8 +82,8 @@ def test_monitor_jobs(browser_page, theme, last_status, label):
                                 "finished_at": "2026-12-25T10:00:04Z",
                                 "finish_count": 5,
                                 "total_count": 5,
-                                "status": "succeeded",
-                                "failed_count": 0,
+                                "status": "succeeded" if index else "failed",
+                                "failed_count": 0 if index else 1,
                                 "timeout_count": 0,
                             },
                             "judging": {
@@ -132,6 +132,12 @@ def test_monitor_jobs(browser_page, theme, last_status, label):
         expect(second).to_contain_text(text)
     expect(second.locator(".run-status.success")).to_have_text(label)
     expect(jobs_view.locator("details[open]")).to_have_count(0)
+    rows.first.click()
+    first = jobs_view.locator("details[open]")
+    expect(first).to_contain_text("推理 · 执行失败 · 完成 5 / 5")
+    expect(first).to_contain_text("失败 1（超时 0）")
+    first.screenshot(path=artifacts / f"inference-failure-{theme}-{last_status}.png")
+    rows.first.click()
     second.hover()
     second.press("Enter")
     opened = jobs_view.locator("details[open]")
@@ -142,6 +148,7 @@ def test_monitor_jobs(browser_page, theme, last_status, label):
         [jobs[i]["environment"]["host_output_path"] for i in (2, 0)]
     )
     expect(opened.get_by_role("button", name="复制路径")).to_have_count(2)
+    jobs_view.screenshot(path=artifacts / f"monitor-stages-{theme}-{last_status}.png")
     page.set_viewport_size({"width": 390, "height": 900})
     assert jobs_view.evaluate("el => el.scrollWidth <= el.clientWidth")
     jobs_view.screenshot(path=artifacts / f"monitor-jobs-{theme}-{last_status}.png")

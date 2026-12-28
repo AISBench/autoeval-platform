@@ -54,6 +54,19 @@ def test_judging_counts_follow_actual_evaluator_returns(run, name, dataset):
         assert case["process"]["judging_seconds"] == pytest.approx(event["elapsed_ns"] / 1e9)
 
 
+def test_beam_selection_uses_native_rank_before_correctness(run):
+    # Simulate mixed candidate correctness, preserving the recorded native scores.
+    groups = run["llm"]["output"]["best_of_n"]["samples"]
+    for group in groups.values():
+        assert group["selected"] == "0"
+        group["candidates"] = {"0": False, "1": True}
+    best = replay(run, "llm", "arithmetic")["metrics"]["best_of_n_accuracy"]
+    assert best["value"] == 0 and best["observed"] == 2
+    groups["0"]["selected"] = "1"
+    incomplete = replay(run, "llm", "arithmetic")["metrics"]["best_of_n_accuracy"]
+    assert incomplete["value"] is None and incomplete["observed"] == 1
+
+
 def test_selected_beams_and_token_boundaries(run):
     generated = [e for e in run["events"] if e["event"] == "generated"]
     assert len(generated) == run["budget"]["reserved"] == 6

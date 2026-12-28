@@ -37,6 +37,24 @@
 | 27 | 单例最小轮次 | 不适用 | 不适用 | 86 | 80 | 19 |
 | 28 | 逐例分布有效维度 | 7/7 | 7/7 | 4/7 | 7/7 | 7/7 |
 
+## 隔离回填与恢复验收
+
+仅使用原验收库只读快照和已有归档。隔离 PostgreSQL 16.6 与独立持久化 S3 桶复制了 63 份报告、4,471 个对象。没有新增模型请求。
+
+| 范围 | 核验结果 |
+|---|---|
+| 全版本扫描 | 索引覆盖 41 份，完整恢复 2、部分恢复 9、无需变化 30。另 10 份未执行或没有可核验尝试，2 份原对象缺失，5 份性能，5 份模拟或未核验来源。未重建缺失原件。 |
+| 增量与重建 | 承接旧索引时 2,385 条指标对比未增加有效观测，覆盖无下降。首次写入 58 个对象，重复写入新增 0 个。不带旧索引重建，30 份报告恢复观测。两条路径的索引 SHA-256 同为 `c5b7bcb767e978882498f629bcd915a72f9ed3140721c98dcab1170600d2975b`。 |
+| 切换与回退 | 隔离 API 先后加载旧、新、旧索引。每次读 63 份报告，选中和累计各 136 条 Case。原报告记录、成绩、审核与基线摘要未变，回退后各组过程指标与逐例摘要和切换前一致。原库索引未切换。 |
+| 旧版 Pier | `92288aa8` 仅兼容 DeepSWE 单例失败按零计分的适配器版本标记差异。核对冻结工具、计分来源、转换规则及其余摘要。修改分数、失败数或有效性仍拒绝。 |
+| 异常与恢复 | 隔离 PostgreSQL、持久化 S3、Temporal 和模拟执行器分项核验。样本执行 9 项、取消和恢复 2 项、报告恢复与归档 4 项、清单写入失败再归档 1 项通过。独立确定性用例覆盖推理及判分超时、请求失败、重复事件和补判。未强杀真实执行 Worker。 |
+| 重复与重试 | 3 个测评序号中分别重建 V1、V2、V3，选中/累计 Token 依次为 1,000/1,000、800/1,800、600/2,400。后续尝试和重复投递不改变旧版本。 |
+| 多例 Agent | DeepSWE 报告 `8dd16393` 与 `bd44f34c` 各 5 例，按例复核三种用量均值与 P50/P90/P95。前者 35～124 轮，平均 63 轮，逐例总量 P50 为 3,132,991，P90、P95 均为 13,716,912。两个版本不合并计数。 |
+| 长输出 | 历史选中范围 1,691 条轮次记录中 26 条超过 8,192，跨版本未去重。DeepSWE × Pier `1ad0b83b` 第 25 轮以 `tool_calls` 结束，思考 17,039、正文估算 35、其他估算 3,627，合计 20,701。该证据不代表 AutomationBench × Pier 同样达到该长度。 |
+| 原生选优 | 本地 Qwen3 CPU 束搜索归档重算正确 1/2。另以模拟候选验证选错及篡改拒绝。远端未取得有效原生候选组，维持 27/28 项远端观测。 |
+
+[隔离操作与回退](../reporting/process-backfill.md#在隔离副本核对增量) · [GPQA 索引回读](issue-14/offline-backfill.png) · [多例分布](issue-14/offline-agent.png) · [长输出](issue-14/offline-long.png) · 模拟接口截图 [推理失败](issue-14/offline-inference.png)、[判分超时与取消](issue-14/offline-judging.png)、[单例重试](issue-14/offline-retry.png)
+
 ## AutomationBench × Pier 实机验收
 
 **v1.5.6 · 网页端到端通过。** 同一 Lite 首例 `automationbench-support-1587-0252fa3e9d`，DeepSeek 官方 `deepseek-flash`，开启高强度思考。两次均为独立任务、单次尝试，报告各自保留。以下为单例结果。
@@ -92,7 +110,7 @@
 | [R13 · 空选优证据](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016498) | 浅校验将缺省、null 和空对象视为无选优证据，保留索引与样本数校验。实测 null 和空对象均未读取单例对象，显式深校验与非空选优仍会回读。 | [图 3](issue-14/v154-compat.png) |
 | [R14 · 旧尝试投影](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016505) | 冻结和累计前校验历史尝试结构。缺少 usage 或 rounds 时回退到可核验的原尝试字段。发布回归保留选中 10、累计 20 Token 和原准确率，输入元数据未改写。 | [图 3](issue-14/v154-compat.png) |
 | [R15 · 分词器并发](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016508) | S3 读取和分词器解析已移出全局锁，写回时复查同键并保留四项 LRU 上限。阻塞一个键的读取时另一键可先完成，另行通过真实归档的分词回查。 | [图 3](issue-14/v154-compat.png) |
-| [R16 · Pier 事件](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016514) | 发布与回填统一采用派发层的 `AGENT_SUBCOMMANDS`，AutomationBench 的两个子命令都查 events。原始、脱敏和冲突证据契约均通过。AutomationBench × Pier 网页提交、Temporal 派发和正式报告入库通过，原生用量 7/7 轮，分项核验 6/7 轮。 | [实机记录](#automationbench--pier-实机验收) |
+| [R16 · Pier 事件](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016514) | 发布与回填统一采用派发层的 `AGENT_SUBCOMMANDS`，AutomationBench 的两个子命令都查 events。原始、脱敏和冲突证据契约均通过。AutomationBench × Pier 网页提交、Temporal 派发和正式报告入库通过，旧报告分项核验 6/7 轮，新报告 20/20 轮。 | [实机记录](#automationbench--pier-实机验收) |
 
 ### 复验与证据
 

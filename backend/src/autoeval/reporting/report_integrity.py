@@ -192,8 +192,18 @@ def _summary_matches(task, raw, rebuilt, archived):
         and rebuilt.get("adaptor_revision") == PIER_ADAPTOR
         and config.get("tool") == raw.get("tool") == "pier"
         and config.get("subcommand") == raw.get("subcommand") == "pier_agent"
-        and rebuilt.get("score_source") == raw.get("score_source") == "pier_job_result"
-        and rebuilt.get("metric_conversion") == "verified_case_accuracy"
+        and rebuilt.get("score_source") == raw.get("score_source")
+        and (
+            (rebuilt.get("score_source"), rebuilt.get("metric_conversion"))
+            == ("pier_job_result", "verified_case_accuracy")
+            or (
+                rebuilt.get("score_source") == "trials"
+                and rebuilt.get("metric_conversion") == "failed_as_zero_case_accuracy"
+                and rebuilt.get("validity") == "failed"
+                and rebuilt.get("expected_cases") == rebuilt.get("failed_cases") == 1
+                and rebuilt.get("accuracy") == 0
+            )
+        )
         and archived == {**rebuilt, "adaptor_revision": CURRENT_ADAPTOR}
     )
 
