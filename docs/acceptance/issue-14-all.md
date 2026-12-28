@@ -2,7 +2,7 @@
 
 ## 28 项指标核对
 
-**v1.5.3 · 2026-12-28 复核**　[RFC #14](https://github.com/AISBench/autoeval-platform/issues/14) 的 28 项指标中，27 项至少有一个远端观测。第 6 项的远端原生选优未通过。主表每个场景取 1 例，另用两个 3 例任务核对实时进度，结果用于验证采集链路，不代表整套数据集精度。
+**v1.5.4 · 2026-12-28 复核**　[RFC #14](https://github.com/AISBench/autoeval-platform/issues/14) 的 28 项指标中，27 项至少有一个远端观测。第 6 项的远端原生选优未通过。主表每个场景取 1 例，另用两个 3 例任务核对实时进度，结果用于验证采集链路，不代表整套数据集精度。
 
 主表来自此前的远端测评。本地验收库、登记的 SSH 节点、火山网关 `volcengine/deepseek-v4.1-flash`，串行运行。GPQA、MMMU-Pro 和 AutomationBench 取 Lite 首例，DeepSWE 两个工具均取 `abs-module-cache-flags`。保留原任务、报告和正式成绩。各项用量单位为 Token，时延单位为秒。
 
@@ -37,7 +37,40 @@
 | 27 | 单例最小轮次 | 不适用 | 不适用 | 86 | 80 | 19 |
 | 28 | 逐例分布有效维度 | 7/7 | 7/7 | 4/7 | 7/7 | 7/7 |
 
-## v1.5.3 检视整改验收
+## v1.5.4 兼容性验收
+
+[修复提交 ac08186](https://github.com/AISBench/autoeval-platform/commit/ac081867245ec3b10477186aa74eaef3c0ffc20d) 对应 [16 条检视意见](https://github.com/AISBench/autoeval-platform/pull/25#pullrequestreview-6525550563)。以下各项在所列范围内通过。服务换版、固定 ID、网关地址及索引环境边界见[升级说明](../operations/platform-update.md)。
+
+| 原讨论 | 结果与边界 | 截图 |
+|---|---|---|
+| [R1 · 迁移归属](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016443) | 与 PR #9 的 `1c03d503` 复用同一份 `0055_target_versions` 及后续三份原迁移，新增无 DDL 的 `0063_merge_custom_reviews`。两条旧线分别在独立 PostgreSQL 上升级到同一终点，合并演练的迁移目录差异为零。后合入的分支仍需处理业务代码冲突并复核迁移。 | [图 1](issue-14/v154-migrations.png) |
+| [R2 · 旧编译与曲线](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016446) | 保留跨版本提交的 409，避免旧输入带入新地址或密钥。服务编辑页和升级指南已说明重编译及重新探测条件。实测仅改名时旧编译与曲线仍可用，改连接后均从新任务选项中失效，旧绑定和探测记录保留。 | [图 2](issue-14/v154-service.png) |
+| [R3 · 固定服务 ID](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016451) | 采用明确根 ID 的方案。服务编辑页展示脚本、收藏链接和 `AE_ANALYSIS_TARGET_ID` 应使用的固定 ID。接口回归验证连续编辑仍返回同一 ID，内部版本 ID 不会被当作另一项服务。 | [图 2](issue-14/v154-service.png) |
+| [R4 · 观测注入范围](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016459) | 观测只在登记的执行适配器 revision 和三个精度子命令上启用。缺失、未知、旧版及性能路径均跳过。已核对平台与执行器的版本清单，并用固定版本运行 Pier 首次进度回归。 | [图 3](issue-14/v154-compat.png) |
+| [R5 · AISBench 方法签名](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016461) | 安装前核对签名及同步、异步属性，兼容时按原参数转发。同步旧实现、关键字参数、分词器异常和原生 TypeError 均已复验，原方法只调用一次，返回值或异常保持原样。 | [图 3](issue-14/v154-compat.png) |
+| [R6 · Harbor 与 Pier Trial](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016465) | 试次属性读取和观测写入均已隔离。两类 Trial 缺少 config 时原调用仍执行一次，同步方法不会被改成协程。已覆盖正常、取消和超时路径。 | [图 3](issue-14/v154-compat.png) |
+| [R7 · 官方 Agent 地址](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016468) | 已核对标准编译从所选模型服务写入 `api_base`。验收库 6 份官方 Agent 编译均已填写，嵌套地址冲突为 0。为防凭据被发往默认站点，保留缺失或冲突拒绝，已补升级说明和无预算守卫时的回归。 | [图 3](issue-14/v154-compat.png) |
+| [R8 · 离线依赖](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016474) | 无效 wheel 仅跳过可选包并警告。校验覆盖整个文件，超过 64 MiB 明确拒绝。已验证文件缺失、4 MiB 后追加数据、完整大包及 PlanningDocker 初始化。显式部署前检查仍会拒绝无效包。 | [图 3](issue-14/v154-compat.png) |
+| [R9 · 终态监控降级](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016481) | 质量指标按项校验，损坏项不影响其他计数。终态和工作区补充独立隔离，后者在副本上完成校验再合入。注入读取和部分写入故障后，原进度与日志可正常查询。 | [图 3](issue-14/v154-compat.png) |
+| [R10 · 旧快照身份](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016486) | 仅在存在非空任务名且身份匹配时合入旧阶段。带 `cli-native-v1` 但缺少监控身份的用例保留原快照，匹配用例恢复阶段。另回查真实 GPQA 和 MMMU-Pro 的 3/3 终态。 | [图 3](issue-14/v154-compat.png) |
+| [R11 · 报告接口](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016489) | 已恢复带过程指标报告的 `dataset_results[].case_index`，同步 OpenAPI 与前端类型。用隔离 PostgreSQL 和独立 S3 桶验证续跑详情与原报告索引逐项相等，内部过程分块仍不外露。 | [图 4](issue-14/v154-postgres-s3.png) |
+| [R12 · 补充索引边界](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016491) | 历史补充索引仅用于 development 和 test。升级与回填指南已明确边界。预发和生产即使配置摘要也不读取外部索引，原内嵌指标保留。验收库只读扫描 63 份，未切换索引。 | [图 3](issue-14/v154-compat.png) |
+| [R13 · 空选优证据](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016498) | 浅校验将缺省、null 和空对象视为无选优证据，保留索引与样本数校验。实测 null 和空对象均未读取单例对象，显式深校验与非空选优仍会回读。 | [图 3](issue-14/v154-compat.png) |
+| [R14 · 旧尝试投影](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016505) | 冻结和累计前校验历史尝试结构。缺少 usage 或 rounds 时回退到可核验的原尝试字段。发布回归保留选中 10、累计 20 Token 和原准确率，输入元数据未改写。 | [图 3](issue-14/v154-compat.png) |
+| [R15 · 分词器并发](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016508) | S3 读取和分词器解析已移出全局锁，写回时复查同键并保留四项 LRU 上限。阻塞一个键的读取时另一键可先完成，另行通过真实归档的分词回查。 | [图 3](issue-14/v154-compat.png) |
+| [R16 · Pier 事件](https://github.com/AISBench/autoeval-platform/pull/25#discussion_r5070016514) | 发布与回填统一采用派发层的 `AGENT_SUBCOMMANDS`，AutomationBench 的两个子命令都查 events。原始、脱敏和冲突证据契约均通过。真实归档覆盖 AutomationBench Harbor 与 DeepSWE Pier，未把它们计为 AutomationBench Pier 实机组合。 | [图 3](issue-14/v154-compat.png) |
+
+### 复验与证据
+
+1. **迁移**　在两个临时 PostgreSQL 库分别执行 `alembic upgrade 0061_merge_runtime_custom` 和 `alembic upgrade 0062_merge_reviews_targets`，再各自执行 `alembic upgrade head`、`alembic current`。另对 PR #9 的 `1c03d503` 执行 `git merge-tree` 比较迁移目录。两边的 0055 内容相同，后续自定义配置迁移沿用原文件，未重复创建列。[图 1 · 命令输出](issue-14/v154-migrations.png)
+2. **服务编辑**　控制台打开「管理模型服务 → 编辑服务」，核对换版提醒与固定 ID。Chrome 使用模拟服务，实际新建、改名、改地址及并发修改的 API 在隔离 PostgreSQL 测试。[图 2 · 编辑页](issue-14/v154-service.png)
+3. **兼容性回归**　在 `backend/` 运行 [兼容性用例](../../backend/tests/reporting/test_compatibility.py) 和预检、分词器、自动发布及回填专项，共 43 项通过。旧工具方法、缺失属性、异常响应和慢读均为故障注入。未派发到远端 Worker，未调用模型。[图 3 · pytest 输出](issue-14/v154-compat.png)
+4. **真实存储**　在隔离 PostgreSQL 使用 `AE_CORE_POSTGRES_TEST=1` 和本机持久化 S3 独立临时桶，开启 `AE_R12_S3_TEST=1` 运行 `tests/configuration/test_targets.py` 与 `tests/recovery/test_resume_postgres.py`，13 项通过。后者分别走测试存储和真实 S3，执行器使用固定输入。核对取消、恢复、原索引、续跑选中尝试和正式成绩。[图 4 · 接口与恢复](issue-14/v154-postgres-s3.png)
+5. **历史只读**　从原库复制的数据库直接升级到唯一终点，两次运行 `--scan-all --enrich-existing` 预览，未使用 `--apply`。原库和副本 63 份报告在原有字段上的摘要相同，见下方真实归档记录。用本地只读 API、持久化 S3 和 v1.5.4 前端复验 8 份真实报告，核对筛选、选中及累计用量、监控终态与逐轮明细。[图 5 · GPQA 分布筛选与明细](issue-14/v154-filtered.png)
+
+Ruff、前端边界及构建通过，Vite 仍提醒主包超过 500 kB。默认 pytest 604 通过、75 跳过，需浏览器或外部基础设施的专项按环境开关单独运行。Chrome 27 通过，其中真实归档只读 2 项、模拟接口 25 项。重拍的 21 张过程指标截图中，20 张与前版逐字节一致，复用同名文件。其余实时运行画面沿用此前的远端验收。未升级共享站点。
+
+## 计分与过程指标回归
 
 | 项目 | 复验方法与结果 |
 |---|---|
@@ -53,13 +86,9 @@
 
 **真实归档**　在现有 PostgreSQL 与持久化 S3 上只读扫描全部 63 份报告。30 份无需变更，2 份可完整补充，9 份可部分补充，10 份未执行或无可核验尝试，2 份原对象缺失，5 份性能、5 份模拟或来源未核验。预览索引覆盖 41 份。未执行 `--apply`，未切换生效索引。全表逐行序列化的 SHA-256 扫描前后均为 `7051775fc741aa57bb9f0c663920ee61f71b0cbfefaced3b95e12ebf4c526459`。另用本地只读 API 检查主表五份、多例两份及历史 DeepSWE `e2d9ea23`，覆盖选中、累计和分布查询。
 
-**新增真实调用**　本机直连 DeepSeek 官方 `deepseek-flash`，两道自建算术题各一次，没有重试。第一题输出上限 128，正确返回 42，结束原因 `stop`，输入 17、输出 1。第二题上限 1，返回 `length`，输入 31、输出 1，未计分。将原生计数和结束原因送入平台聚合，截断占比和逐例截断比例均值均为 50%，均值 25 Token。仅保留统计结果。未提交新测评任务，未重跑远端或生成原生选优候选。
+**此前的真实调用**　本机直连 DeepSeek 官方 `deepseek-flash`，两道自建算术题各一次，没有重试。第一题输出上限 128，正确返回 42，结束原因 `stop`，输入 17、输出 1。第二题上限 1，返回 `length`，输入 31、输出 1，未计分。将原生计数和结束原因送入平台聚合，截断占比和逐例截断比例均值均为 50%，均值 25 Token。仅保留统计结果。未提交新测评任务，未重跑远端或生成原生选优候选。
 
-**工程回归**　Ruff 通过。同步主线后默认 pytest 574 通过、75 跳过。含隔离 PostgreSQL 的最终核心测试见 [PR 检查](https://github.com/AISBench/autoeval-platform/pull/25/checks)。跳过项需显式启用浏览器或外部基础设施。前端边界检查和构建通过，Vite 提示主包超过 500 kB。另跑 Chrome 21 项通过，含双主题模拟接口 19 项和只读归档 2 项。使用 `AE_PROCESS_CAPTURE=1` 可随 `test_archived_process.py` 保存区间、阶段和轮次截图。实时运行中截图沿用此前远端实测，终态和报告页面使用本版重拍。两次最终预览索引摘要相同，均为 `c5b7bcb767e978882498f629bcd915a72f9ed3140721c98dcab1170600d2975b`。
-
-**数据库兼容**　合入主线子任务审核代码后，保留两条 0061 迁移，新增无数据操作的 `0062_merge_reviews_targets`。隔离空库先升级到 `0061_merge_site_targets`，再执行 `alembic upgrade head`，验证本分支只有一个迁移终点。部署本版前须按[升级指南](../operations/platform-update.md)迁移。
-
-验收库还记录了其他开发分支的 `0056_custom_config_versions`。本轮使用临时数据库副本，在临时迁移目录补入该分支已应用的版本定义，再定向升级到 `0062_merge_reviews_targets`。副本保留独立的 0056 记录，原表字段摘要与原库一致，浏览器只读验收后删除副本。未更改原库或在此 PR 引入其他分支的定制功能。此类跨分支环境在部署前需核对完整迁移链。
+两次最终预览索引摘要相同，均为 `c5b7bcb767e978882498f629bcd915a72f9ed3140721c98dcab1170600d2975b`。可使用 `AE_PROCESS_CAPTURE=1` 运行 `test_archived_process.py` 保存区间、阶段和轮次截图。
 
 ## 真实模型与验收边界
 
