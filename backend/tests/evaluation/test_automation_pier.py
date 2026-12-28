@@ -263,3 +263,27 @@ async def test_official_web_worker_private_input(bridge, tmp_path, monkeypatch, 
     assert sampling["extra_body"]["reasoning_effort"] == "high"
     assert sampling["extra_body"]["thinking"] == {"type": "enabled"}
     assert not env.upload_file.await_args.args[0].exists()
+
+
+
+def test_pier_job_timeout_needs_matching_terminal_evidence(tmp_path):
+    from autoeval_runtime import planning_runtime as rt
+
+    result = tmp_path / "adaptor_result.json"
+    native = {"status": "timeout", "exit_code": 124, "subcommand": "pier_agent"}
+    for change, code in [
+        ({"status": "failed"}, 124),
+        ({"exit_code": 1}, 124),
+        ({"subcommand": "harbor_agent"}, 124),
+        ({}, 1),
+    ]:
+        result.write_text(json.dumps(native | change))
+        with pytest.raises(ValueError) as error:
+            rt.read_job_result(tmp_path, "", "pier_agent", code)
+        assert rt.controlled_failure_reason({}, error.value) == "native_unified_result_missing_or_ambiguous"
+    with pytest.raises(rt.AdaptorTimeout) as error:
+        rt.read_job_result(tmp_path, "", "pier_agent", 124)
+    assert rt.controlled_failure_reason({}, error.value) == "adaptor_timeout"
+    partial = {"cases": [{"score": 0}]}
+    (tmp_path / "unified_result.json").write_text(json.dumps(partial))
+    assert rt.read_job_result(tmp_path, "", "pier_agent", 124)[0] == partial

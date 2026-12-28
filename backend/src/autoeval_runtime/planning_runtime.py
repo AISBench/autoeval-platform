@@ -1494,11 +1494,17 @@ def verify_tool(spec):
     return revision
 
 
+class AdaptorTimeout(TimeoutError):
+    """The adapter and its process both reported a job-level timeout."""
+
+
 def controlled_failure_reason(spec, exc):
     if spec.get("kind") != "planner_probe":
+        if isinstance(exc, AdaptorTimeout):
+            return "adaptor_timeout"
         if isinstance(exc, ValueError):
             message = str(exc)
-            if message == "Exactly one unified_result.json required":
+            if message == "Exactly one regular unified_result.json required":
                 return "native_unified_result_missing_or_ambiguous"
             safe = {
                 "Planner unavailable": "planner_unavailable",
@@ -1581,6 +1587,35 @@ def read_unified_result(output, credential):
     if credential and credential in json.dumps(result, ensure_ascii=False):
         raise ValueError("Credential present in result")
     return result, len(raw)
+
+
+def read_job_result(output, credential, subcommand, returncode):
+    # A timed-out CLI can exit before producing any unified cases. Preserve a
+    # usable result whenever present, including partial trials. Never infer a
+    # sample, generation or judging timeout from the job exit code alone.
+    try:
+        return read_unified_result(output, credential)
+    except ValueError:
+        if returncode != 124 or any(output.rglob("unified_result.json")):
+            raise
+        path = output / "adaptor_result.json"
+        try:
+            if path.is_file() and not path.is_symlink():
+                with path.open("rb") as stream:
+                    raw = stream.read(1024 * 1024 + 1)
+                record = json.loads(raw) if len(raw) <= 1024 * 1024 else None
+                if (
+                    isinstance(record, dict)
+                    and record.get("subcommand") == subcommand
+                    and record.get("status") == "timeout"
+                    and record.get("exit_code") == 124
+                ):
+                    raise AdaptorTimeout() from None
+        except AdaptorTimeout:
+            raise
+        except (ValueError, OSError, RecursionError):
+            pass
+        raise
 
 
 def restore_accuracy_indices(result, contract):
@@ -2550,7 +2585,7 @@ def execute(folder, spec):
             diagnostic = stream.read(12000).decode("utf-8", errors="replace")
         if key:
             diagnostic = diagnostic.replace(key, "[REDACTED]")
-        result, size = read_unified_result(output, key)
+        result, size = read_job_result(output, key, config["subcommand"], completed.returncode)
         restore_accuracy_indices(result, contract)
         if observe and contract and final_stages:
             try:

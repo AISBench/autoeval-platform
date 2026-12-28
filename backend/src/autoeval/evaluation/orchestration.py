@@ -425,11 +425,12 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                 reason = (
                     remote_reason
                     if remote_reason
-                    in {"controlled_job_failed", "native_unified_result_missing_or_ambiguous"}
+                    in {"controlled_job_failed", "native_unified_result_missing_or_ambiguous", "adaptor_timeout"}
                     else "native_execution_failed"
                 )
                 summary = {
                     "validity": "failed", "reason": reason,
+                    **({"diagnostic": "测评工具超时，缺少逐例结果"} if reason == "adaptor_timeout" else {}),
                     "failure_stage": "结果归档" if reason == "native_unified_result_missing_or_ambiguous" else "测评执行",
                 }
             if frozen.get("task_type") != "performance":
