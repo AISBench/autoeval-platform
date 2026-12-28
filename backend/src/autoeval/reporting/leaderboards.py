@@ -127,7 +127,9 @@ async def leaderboard(
 
             async def check(row):
                 async with semaphore:
-                    return await verified_report_body(request.app.state.settings, *row)
+                    return await verified_report_body(
+                        request.app.state.settings, *row, use_cache=False
+                    )
 
             evidence = await asyncio.gather(*(check(row) for row in rows))
             entries = []

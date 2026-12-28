@@ -111,12 +111,47 @@ def test_aisbench_default_mounts_to_in_image_datasets_dir():
     }
     assert "host_docker_socket" not in template
     assert "python_executable" not in template
-    # 镜像内数据目录约定：挂到 /benchmark/ais_bench/datasets
+    # 镜像内数据目录约定：数据集资产根目录挂到 /benchmark/ais_bench/datasets/<dataset_key>
     assert template["readonly_mounts"] == [
         {
             "source": "/home/yanhe/runtime-build/smoke/data/gpqa",
-            "target": "/benchmark/ais_bench/datasets",
+            "target": "/benchmark/ais_bench/datasets/gpqa",
         }
+    ]
+
+
+def test_aisbench_mmmu_mounts_images_binding():
+    selection = {
+        "runtime": SELECTION["runtime"],
+        "datasets": [
+            {
+                "dataset_key": "mmmu_pro",
+                "dataset_version": "smoke-v1",
+                "manifest_sha256": "b" * 64,
+                "node_path": "/home/yanhe/assets/llm_accuracy/mmmu_pro/smoke-v1",
+                "bindings": {
+                    "root": "/home/yanhe/assets/llm_accuracy/mmmu_pro/smoke-v1",
+                    "images": "/home/yanhe/assets/llm_accuracy/mmmu_pro/smoke-v1/img",
+                },
+            }
+        ],
+    }
+    template = template_from_selection(
+        selection,
+        family="aisbench",
+        revision="c" * 40,
+        dataset="MMMU-Pro",
+        mount_target="/benchmark/ais_bench/datasets",
+    )
+    assert template["readonly_mounts"] == [
+        {
+            "source": "/home/yanhe/assets/llm_accuracy/mmmu_pro/smoke-v1",
+            "target": "/benchmark/ais_bench/datasets/mmmu_pro",
+        },
+        {
+            "source": "/home/yanhe/assets/llm_accuracy/mmmu_pro/smoke-v1/img",
+            "target": "/smoke/img",
+        },
     ]
 
 

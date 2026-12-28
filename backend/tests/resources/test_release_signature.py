@@ -77,3 +77,35 @@ def test_verify_release_artifacts_rejects_index_field_drift():
         verify_release_entry_artifacts(drifted, manifest, signature, PUBLIC_KEY)
     assert excinfo.value.code == "release_manifest_mismatch"
     assert excinfo.value.details["field"] == "image_id"
+
+
+def test_verify_release_artifacts_validates_optional_image_content_id():
+    entry, manifest, _signature = _artifacts()
+    content_id = "sha256:" + "e" * 64
+    manifest_content = {**manifest, "image_content_id": content_id}
+    entry_content = {**entry, "image_content_id": content_id}
+    from autoeval.resources.release_signature import canonical_manifest_bytes
+
+    digest = manifest_digest(manifest_content)
+    signature_content = {
+        "algorithm": "ed25519",
+        "manifest_sha256": digest,
+        "signature": ed25519_sign(SEED, canonical_manifest_bytes(manifest_content)).hex(),
+    }
+    entry_content["manifest_sha256"] = digest
+    verify_release_entry_artifacts(entry_content, manifest_content, signature_content, PUBLIC_KEY)
+
+    drifted = {**entry_content, "image_content_id": "sha256:" + "f" * 64}
+    with pytest.raises(DeploymentStepError) as excinfo:
+        verify_release_entry_artifacts(drifted, manifest_content, signature_content, PUBLIC_KEY)
+    assert excinfo.value.code == "release_manifest_mismatch"
+    assert excinfo.value.details["field"] == "image_content_id"
+
+    invalid = {**manifest_content, "image_content_id": "not-a-digest"}
+    with pytest.raises(DeploymentStepError):
+        verify_release_entry_artifacts(
+            {**entry_content, "image_content_id": "not-a-digest"},
+            invalid,
+            signature_content,
+            PUBLIC_KEY,
+        )

@@ -246,6 +246,7 @@ async def _ensure_profile(
         .where(
             EvaluationProfile.dataset_name == dataset_name,
             EvaluationProfile.full_manifest_id == full.id,
+            EvaluationProfile.compilation_id.is_(None),
             EvaluationProfile.contract["family"].astext == family,
         )
         .order_by(EvaluationProfile.created_at.desc(), EvaluationProfile.id)

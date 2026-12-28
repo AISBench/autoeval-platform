@@ -117,6 +117,10 @@ async def publish(sessions, settings, run_id, child, progress):
         else (binding.latest or {}).get("total_count"),
         "progress_description": description,
         "online_badcase": progress.get("online_badcase"),
+        "cases": progress.get("cases"),
+        "score_count": progress.get("score_count"),
+        "score_sum": progress.get("score_sum"),
+        "average_score": progress.get("average_score"),
     }
     accepted = await save_observation(
         sessions,
@@ -408,5 +412,15 @@ async def publish_lifecycle(sessions, settings, run_id, child, state, *, final=F
     if final and native and type(done) is int and 0 <= done <= len(child.payload["samples"]):
         return {
             key: latest.get(key)
-            for key in ("source", "observed_at", "snapshot_kind", "finish_count", "total_count")
+            for key in (
+                "source",
+                "observed_at",
+                "snapshot_kind",
+                "finish_count",
+                "total_count",
+                "score_count",
+                "score_sum",
+                "average_score",
+                "cases",
+            )
         }

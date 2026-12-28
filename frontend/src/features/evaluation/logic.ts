@@ -44,9 +44,14 @@ export function sampleCounts(done: unknown, total: unknown) {
 export function datasetSampleProgress(dataset?: DatasetResult) {
   if (!dataset) return null;
   const summary = dataset.summary;
+  const rawProgress = summary?.progress as Record<string, unknown> | undefined;
+  const scoreFields = {
+    average_score: typeof rawProgress?.average_score === "number" ? rawProgress.average_score : null,
+    score_count: typeof rawProgress?.score_count === "number" ? rawProgress.score_count : null,
+  };
   if (["succeeded", "completed", "failed", "cancelled"].includes(dataset.state)) {
     const counts = sampleCounts(summary?.observed_cases, summary?.expected_cases ?? dataset.selected_cases);
-    if (counts) return { ...counts, source: "archived_case_executions", snapshot_kind: "final", stale: false };
+    if (counts) return { ...counts, ...scoreFields, source: "archived_case_executions", snapshot_kind: "final", stale: false };
   }
   const p = summary?.progress;
   if (!p || typeof p !== "object") return null;
@@ -55,6 +60,7 @@ export function datasetSampleProgress(dataset?: DatasetResult) {
   if (!counts) return null;
   return {
     ...counts,
+    ...scoreFields,
     source: typeof observation.source === "string" ? observation.source : undefined,
     snapshot_kind: typeof observation.snapshot_kind === "string" ? observation.snapshot_kind : undefined,
     stale: observation.stale === true,

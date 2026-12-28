@@ -35,7 +35,7 @@
 
 - **确认与派发。** 冻结任务输入、清单、工具身份、资源和配置版本。单 Case 以 `(dataset_key, sample_id)` 定位；同一次确认重投应返回已受理的轮次。用实际派发集合检查其他样本新增请求为零。[续跑与单 Case 重试](backend/README.md#续跑与单-case-重试)
 - **中断与恢复。** Temporal 工作流保持确定性，外部 I/O 放在活动或适配器中。Outbox 重投、回执丢失或取消时，先按原作业身份核对远端状态；结果未知时保留待核对状态。清理待确认时保留容量租约。真实重跑、模型调用、探测与分析按当前授权范围执行。[执行与恢复验收](docs/acceptance/r13-acceptance.md)
-- **报告与计分。** 保留每次尝试、失败历史和旧报告 ID。续跑版本承接未选样本，按原清单计分。分别判断执行状态、评分、历史完整性 `validity` 和当前证据 `evidence_status`。保留工具原生评分与合法零分；缺测或证据不可用时不补零，基线差值和入榜资格各按相应规则判断。[报告恢复](docs/reporting/task-report-recovery.md) · [榜单规则](docs/reporting/leaderboard-best-selection.md)
+- **报告与计分。** 保留每次尝试、失败历史和旧报告 ID。续跑版本承接未选样本，按原清单计分。分别判断执行状态、评分、历史完整性 `validity` 和当前证据 `evidence_status`。保留工具原生评分与合法零分；已观测到的失败样本在预期样本完整且单次尝试时按 0 分计入，缺测、多 trial 或证据不可用时不补零，基线差值和入榜资格各按相应规则判断。[报告恢复](docs/reporting/task-report-recovery.md) · [榜单规则](docs/reporting/leaderboard-best-selection.md)
 - **指标与凭据。** 外部成绩保留来源和测评条件，缺失测评时间留空。预测时长与实测性能分别记录。密钥、受保护配置、备份、生成的分享包不提交；前端存储、快照与普通日志不写入凭据，保留 HTTPS 证书校验。
 
 ## 按变更验证

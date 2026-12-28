@@ -378,6 +378,44 @@ def test_release_view_falls_back_to_node_path_for_legacy_inventory():
     }
 
 
+def test_release_view_prepared_bindings_scoped_by_tool_and_scenario():
+    """同一 dataset_key/版本被 Harbor 与 Pier 共用时，已准备路径不能串用。"""
+    harbor = dict(INDEX["releases"][2])
+    pier = dict(harbor, tool="pier", scenario="pier_agent")
+    prepared = {
+        ("ais_bench", "harbor_agent", "deepswe", "0b9fabb"): {
+            "state": "ready",
+            "manifest_sha256": "3" * 64,
+            "bindings": {"tasks": "/home/yanhe/assets/harbor_agent/deepswe/tasks"},
+        },
+        ("pier", "pier_agent", "deepswe", "0b9fabb"): {
+            "state": "ready",
+            "manifest_sha256": "6" * 64,
+            "bindings": {"tasks": "/home/yanhe/assets/pier_agent/deepswe/tasks"},
+        },
+    }
+    harbor_assets = release_view(
+        harbor,
+        {},
+        arch="x86_64",
+        asset_entries=[ASSETS[1]],
+        prepared=prepared,
+    )["dataset_assets"]
+    pier_assets = release_view(
+        pier,
+        {},
+        arch="x86_64",
+        asset_entries=[dict(ASSETS[1], tool="pier", scenario="pier_agent", manifest_sha256="6" * 64)],
+        prepared=prepared,
+    )["dataset_assets"]
+    assert harbor_assets[0]["prepared_bindings"] == {
+        "tasks": "/home/yanhe/assets/harbor_agent/deepswe/tasks"
+    }
+    assert pier_assets[0]["prepared_bindings"] == {
+        "tasks": "/home/yanhe/assets/pier_agent/deepswe/tasks"
+    }
+
+
 def test_plan_components_rejects_duplicate_dataset():
     with pytest.raises(DeploymentError) as excinfo:
         plan_components(
