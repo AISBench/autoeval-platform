@@ -27,6 +27,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from autoeval.resources.models import SSHResourceBinding
+from autoeval.resources.release_asset_meta import asset_scope, binding_container_targets
 from autoeval.resources.runtime_deployments import (
     DATASET_COMPONENT,
     HOST_ASSET_COMPONENT,
@@ -998,8 +999,15 @@ def _verify_dataset_content(
         log("verifying", f"资产目录不符: {target}")
 
     missing_cases: list[dict] = []
-    if spec.cases:
-        references = [str(case["reference"]) for case in spec.cases]
+    # 精度数据集（GPQA/MMMU-Pro）的 cases 只声明样本范围，不含 case 镜像引用；
+    # 只有登记了镜像引用的条目才需要核对 Docker 镜像身份。
+    image_cases = [
+        case
+        for case in spec.cases
+        if isinstance(case, dict) and str(case.get("reference") or "").strip()
+    ]
+    if image_cases:
+        references = [str(case["reference"]) for case in image_cases]
         if hasattr(node, "image_identities"):
             identities = node.image_identities(references)
         elif hasattr(node, "image_identity"):
@@ -1017,24 +1025,25 @@ def _verify_dataset_content(
             for reference in references:
                 digest = node.image_digest(reference)
                 identities[reference] = {"Id": digest} if digest else None
-        for case in spec.cases:
+        for case in image_cases:
             reference = str(case["reference"])
+            expected_image_id = str(case.get("image_id") or "")
             identity = identities.get(reference)
-            if _image_identity_matches(identity, str(case["image_id"])):
+            if expected_image_id and _image_identity_matches(identity, expected_image_id):
                 continue
             actual = _image_identity_actual(identity)
             missing_cases.append(
                 {
-                    "case_id": case["case_id"],
+                    "case_id": case.get("case_id"),
                     "reference": case["reference"],
-                    "expected": case["image_id"],
+                    "expected": expected_image_id,
                     "actual": actual,
                 }
             )
     if missing_cases:
         log(
             "verifying",
-            f"{len(missing_cases)}/{len(spec.cases)} 个 case 镜像未就绪，首个："
+            f"{len(missing_cases)}/{len(image_cases)} 个 case 镜像未就绪，首个："
             f"{missing_cases[0]['case_id']}",
         )
     return problems, missing_cases
@@ -1745,7 +1754,9 @@ async def _upsert_host_asset(session, deployment, component: DeploymentComponent
             setattr(row, key, value)
 
 
-async def _upsert_asset(session, deployment, component: DeploymentComponent) -> None:
+async def _upsert_asset(
+    session, deployment, component: DeploymentComponent, dataset_entry: dict | None = None
+) -> None:
     row = await session.scalar(
         select(AssetInventory).where(
             AssetInventory.ssh_resource_id == deployment.ssh_resource_id,
@@ -1755,11 +1766,16 @@ async def _upsert_asset(session, deployment, component: DeploymentComponent) -> 
             AssetInventory.dataset_version == str(component.dataset_version),
         )
     )
+    targets = binding_container_targets(dataset_entry)
     values = {
         "manifest_sha256": component.manifest_sha256,
         "node_path": component.target_dir,
         # 记录本次成功使用的绑定，供页面下次回填
         "bindings": component.bindings,
+        "asset_scope": asset_scope(
+            dataset_entry or {"dataset_version": str(component.dataset_version)}
+        ),
+        "container_targets": targets or None,
         "state": "ready",
         "prepared_at": datetime.now(UTC),
     }
@@ -1842,10 +1858,10 @@ async def _finalize_once(
             # 入队跳过要求库存路径与本次绑定一致，执行端跳过则已核验该路径标记；
             # 两种情况都以行内路径登记，避免库存路径与实际目录漂移
             if row.state in completed:
-                await _upsert_asset(session, deployment, row)
                 dataset_entry = (dataset_assets or {}).get(
                     (row.component_key, str(row.dataset_version))
                 )
+                await _upsert_asset(session, deployment, row, dataset_entry)
                 if settings is not None and dataset_entry is not None:
                     # 样本范围属于部署后的便捷登记，失败不阻断已成功的数据集库存
                     try:

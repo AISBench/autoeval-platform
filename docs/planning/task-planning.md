@@ -13,7 +13,7 @@
 
 ## 启动与依赖
 
-平台依赖固定 Planner `0ee9abf49a57c5accc62df8900693cdcea88ea9a`，见后端 pyproject.toml 和 uv.lock。不要以修改兄弟仓库代替更新平台锁文件。
+Planner 源码内置于后端 `backend/src/autoeval_planner/`，随后端发行包和远端规划运行时目录统一分发，不再从外部 Git 仓库安装。修改规划算法需同步运行 Planner 回归并核对运行时文件清单。
 
 先按恢复指南备份、核对数据库和持久化 S3，再执行：
 
@@ -30,14 +30,13 @@ uv run python -m autoeval.entrypoints.dispatcher
 
 迁移为 `0027_task_planning`，接续 `0026_run_monitor`。先升级数据库和 worker，再重启 API。现有 .env 不需要覆盖。
 
-每个执行环境（注册的 Docker 容器或 SSH 主机）需要安装：
+每个执行环境（注册的 Docker 容器或 SSH 主机）需要安装 Adaptor（Planner 随平台运行时统一下发，无需单独安装）：
 
 ```sh
-python -m pip install 'git+https://github.com/SJTUyh/AutoEval-Task-Planner@0ee9abf49a57c5accc62df8900693cdcea88ea9a'
 python -m pip install 'git+https://github.com/SJTUyh/AutoEval-Benchmark-Adaptor@955089ab32ef696c231d628f5ad0d9da28f430c4'
 ```
 
-执行端通过发行包的 direct_url.json 核对提交号，不能用同名任意版本替代。还需 Git、对应 AISBench/Harbor 依赖及真实数据；Profile 固定工具提交、评分文件路径和校验和。
+执行端通过发行包的 direct_url.json 核对 Adaptor 提交号，不能用同名任意版本替代。Planner 的 `planner_revision` 为内置版本标识（如 `bundled-0.1.0`）。还需 Git、对应 AISBench/Harbor 依赖及真实数据；Profile 固定工具提交、评分文件路径和校验和。
 
 资源通过工具可用性、数据目录及适用的 Harbor 环境与任务选择检查后，用户可以按所选清单提交，也可以先选 Lite 试跑。运维可用 `AE_VALIDATED_DATASETS` 声明已有小样本验收记录的数据集。缺少声明时，资源预检在对应数据集的 `warnings` 中返回 `dataset_not_validated`，控制台展示提示。预检本身不会调用模型。Harbor 的网络容量由执行端从 Docker 默认地址池自动计算，运维可用 `AE_HARBOR_NETWORK_CAPACITY` 显式覆盖（兼容旧手工模板）。`AE_MAX_PROBE_CONCURRENCY` 默认 8，上限由资源预检返回。
 
@@ -49,8 +48,8 @@ python -m pip install 'git+https://github.com/SJTUyh/AutoEval-Benchmark-Adaptor@
 
 1. 保存模型服务和执行资源；在标准输入管理中编译固定版本配置，选择正确目标服务、工具根目录和数据路径。
 2. 登记全量/Lite 清单与 Profile。有专属 Profile 的执行配置只展示专属规则覆盖的清单，其余配置展示同一数据集通用规则覆盖的清单。没有匹配规则时，可选清单为空。每个编译配置对应一个数据集，一个父任务最多包含四个不同数据集。
-3. 选择配置及清单，执行资源预检，选择已有吞吐曲线或启动探测。
-4. 计算当前配置耗时，或搜索更优顺序及并发。检查各数据集的单独耗时、计划内耗时和代表性时间线后采纳；采纳后使用后端返回的执行方案报告刷新预计耗时。
+3. 选择配置及清单，执行资源预检；可选择已有吞吐曲线，不选择时环境检查会在预检通过后自动发起吞吐探测。
+4. 点击「环境检查」时，平台同时启动预检；若已选择吞吐曲线，则直接启动最优 task plan 计算。未选择吞吐曲线时，预检通过后自动发起一次吞吐探测（使用高级设置中的并发档位与 token 参数），探测成功后自动选用新曲线并计算最优方案；探测失败会在页面提醒原因，不计算最优 task plan，但不阻塞用户修正后重新检查、手动重试探测、手动选择/导入曲线或直接提交测评。预检通过且最优方案完成后，自动应用最优数据集顺序、作业并行数（按展开后的作业数，最多 4）和各数据集样本并发，并展示已应用方案。也可以手动点击重新估算、获取优化建议或采纳参数建议。单个数据集可设置 `repeat_count`（1–10 次完整测评，重复副本共享样本并发，历史按 `repeat_index` 隔离）；修改测评次数会复用有效预检快照但重新计算自动方案。自动回填不会自动提交测评。
 5. 确认范围及真实调用费用后点击“提交测评”。预检仅是环境检查，不创建运行、不调用模型；只有该按钮会创建任务并跳转到“任务管理 → 测评任务详情”，编排视图仅保留编排记录。修改目标、资源、配置、范围或调度参数会清除旧计划与采纳状态。
 
 ### 控制台数据集配置与标准版本
@@ -255,9 +254,9 @@ PlanInput：target_id、resource_id、resource_kind（customer_ssh）、候选�
 
 客户 SSH 资源必须通过服务端 `AE_PLANNING_CONTAINER_CONFIG` 指向受保护 JSON：键为资源 UUID，值为 `{container_id, image_id}`，两个值都为完整 Docker 身份；缺少绑定拒绝执行，不回退 SSH 宿主机。开发本机配置为 `.secrets/planning-containers.json`，禁止提交凭据或受保护文件。
 
-平台 `python -m autoeval.planning.planning_worker` 只承担持久化协调，计算与探测通过固定指纹 SSH 调用 docker exec，在指定已存在容器中运行。独立部署目录 `/tmp/autoeval-planning-runtime/<sha256>` 包含作业控制、计算模块、同源参数校验和固定提交 Planner 包及版本元数据；部署逐文件校验回读，不替换共享 AISBench。单作业使用独立 UUID、进程身份与追加式结果；不确定提交只查询，不盲目重发。规划结果归档后按所有权清理，取消使用原作业进程组。
+平台 `python -m autoeval.planning.planning_worker` 只承担持久化协调，计算与探测通过固定指纹 SSH 调用 docker exec，在指定已存在容器中运行。独立部署目录 `/tmp/autoeval-planning-runtime/<sha256>` 包含作业控制、计算模块、同源参数校验和内置 Planner 源码及版本标识；部署逐文件校验回读，不替换共享 AISBench。单作业使用独立 UUID、进程身份与追加式结果；不确定提交只查询，不盲目重发。规划结果归档后按所有权清理，取消使用原作业进程组。
 
-默认 `AE_PLANNING_JOB_KINDS=preflight,plan`，不会消费历史待执行探测。确认逐条遗留任务与预算后才能显式启用 probe；禁用不等于取消，历史记录保持不变。Docker 本地适配路径仍保留兼容，客户 SSH 路径强制选择绑定容器。
+默认 `AE_PLANNING_JOB_KINDS=preflight,plan`，不会消费历史待执行探测。确认逐条遗留任务与预算后才能显式启用 probe；禁用不等于取消，历史记录保持不变。环境检查自动探测依赖已启用的探测 Worker；未启用时页面会提示自动吞吐探测失败，用户仍可手动选择/导入曲线或直接提交测评。Docker 本地适配路径仍保留兼容，客户 SSH 路径强制选择绑定容器。
 
 控制台的耗时估算和优化建议都进入 `plan` 队列。若拆分专用 Worker，也要保留消费 `plan` 的进程。每个规划 Worker 可并行处理四项预检，另有一条执行通道供已启用的规划或吞吐探测使用。纯 `plan` Worker 每进程一次处理一条规划作业。预检证据过期后需重新检查，再使用已有吞吐曲线估算。
 
@@ -275,9 +274,9 @@ PlanInput：target_id、resource_id、resource_kind（customer_ssh）、候选�
 
 ## 默认直接测评，不要求探测
 
-控制台默认按当前配置执行。没有吞吐曲线或估时结果时仍可在必要预检和范围确认后提交。计算时长、主动探测和采纳优化方案都是独立可选操作；已有估时结果不强迫采纳，不因提交测评自动取消另一个探测。
+控制台默认按当前配置执行。没有吞吐曲线或估时结果时仍可在必要预检和范围确认后提交。计算时长、主动探测和采纳优化方案仍保留独立入口；点击环境检查且未选择吞吐曲线时，预检通过后会自动探测一次（失败时提醒用户），探测失败不阻塞直接提交或手动选择/导入曲线。已有估时结果不强迫采纳，不因提交测评自动取消另一个探测。
 
-未选择 execution_plan_id 时，后台将 recommend=false、throughput_profile_id=null 固定到执行输入，按原配置及样本范围保存快照，estimate=null、execution_mode=direct；不调用 Planner 估算、不填造时长。标准锁定字段、目标合法性、资源能力、唯一并行拥有者及有效预检仍检查。max_num_workers 不为1时明确拒绝，要求修正配置，避免悄悄重写参数。执行环境就绪不再以 Planner 包安装状态为必要条件；规划与探测仍各自验证 Planner 身份。
+未选择 execution_plan_id 时，后台将 recommend=false、throughput_profile_id=null 固定到执行输入，按原配置及样本范围保存快照，estimate=null、execution_mode=direct；不调用 Planner 估算、不填造时长。标准锁定字段、目标合法性、资源能力、唯一并行拥有者及有效预检仍检查。max_num_workers 不为1时明确拒绝，要求修正配置，避免悄悄重写参数。执行环境就绪不再以 Planner 包安装状态为必要条件；规划与探测仍各自校验内置 Planner 可导入。
 
 ### 2026-11-21 R13 首次容器创建修复
 

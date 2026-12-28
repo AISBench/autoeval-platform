@@ -37,6 +37,12 @@ async def replay_legacy_submission(request, key, request_hash):
     return {"data": {"run_id": str(run.id), "state": run.state}, "request_id": request.state.request_id}
 
 
+def planned_inputs_match(original_payload, inputs):
+    from autoeval.planning.planning_engine import planning_idempotency_payload
+
+    return planning_idempotency_payload(original_payload) == planning_idempotency_payload(inputs)
+
+
 async def create_run(session, settings, body, execution_plan_id, key, actor="local-operator"):
     from autoeval.planning.models import PlanningArtifact, PlanningJob
 
@@ -78,7 +84,7 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
         if not execution or execution.kind != "execution":
             raise HTTPException(404, "Execution plan missing")
         original = await session.get(PlanningJob, execution.payload["source_plan_id"])
-        if {k: v for k, v in original.payload.items() if k != "intent_key"} != inputs:
+        if not planned_inputs_match(original.payload, inputs):
             raise HTTPException(409, "Selected inputs changed; regenerate plan")
         if execution.payload["resource_sha256"] != fresh.sha256:
             raise HTTPException(409, "Resource snapshot changed; regenerate plan")

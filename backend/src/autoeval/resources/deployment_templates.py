@@ -28,7 +28,7 @@ AISBENCH_DATASETS_TARGET = "/benchmark/ais_bench/datasets"
 # AE_HARBOR_NETWORK_CAPACITY 显式覆盖（兼容旧手工模板）。
 # 宿主机辅助资产在运行容器内的挂载点（Harbor 从此目录按 agent 名挑选离线包）
 HOST_ASSET_TARGETS = {"mini-swe-agent": "/opt/autoeval/agent-deps"}
-# 精度数据集附加绑定（如 MMMU-Pro smoke 夹具的图片目录）在容器内的挂载点
+# 精度数据集附加绑定（MMMU-Pro 冒烟/全量资产的图片目录）在容器内的挂载点
 DATASET_BINDING_TARGETS = {
     ("mmmu_pro", "images"): "/smoke/img",
 }
@@ -56,6 +56,19 @@ def _version_key(value) -> tuple:
     for chunk in str(value or "").replace("_", "-").replace(".", "-").split("-"):
         parts.append((0, int(chunk), "") if chunk.isdigit() else (1, 0, chunk))
     return tuple(parts)
+
+
+def _dataset_rank(version, sha256, entry=None) -> tuple:
+    from autoeval.resources.release_asset_meta import is_smoke_asset
+
+    data = {"dataset_version": version}
+    if isinstance(entry, dict):
+        data = {**data, **entry}
+    return (
+        0 if is_smoke_asset(data) else 1,
+        _version_key(version),
+        str(sha256 or ""),
+    )
 
 
 def template_from_selection(
@@ -89,9 +102,8 @@ def template_from_selection(
     asset = (
         max(
             candidates,
-            key=lambda item: (
-                _version_key(item.get("dataset_version")),
-                str(item.get("manifest_sha256") or ""),
+            key=lambda item: _dataset_rank(
+                item.get("dataset_version"), item.get("manifest_sha256"), item
             ),
         )
         if candidates
@@ -151,11 +163,17 @@ def template_from_selection(
     dataset_bindings = (
         asset.get("bindings") if isinstance(asset.get("bindings"), dict) else {}
     )
+    container_targets = (
+        asset.get("container_targets")
+        if isinstance(asset.get("container_targets"), dict)
+        else {}
+    )
     for binding_name, binding_path in sorted(dataset_bindings.items()):
         if binding_name == "root" or not binding_path:
             continue
-        container_target = DATASET_BINDING_TARGETS.get(
-            (dataset_key, str(binding_name))
+        container_target = (
+            container_targets.get(binding_name)
+            or DATASET_BINDING_TARGETS.get((dataset_key, str(binding_name)))
         )
         if not container_target or container_target in seen_targets:
             continue
@@ -306,9 +324,13 @@ async def deployment_environment(
             continue
         asset = max(
             assets,
-            key=lambda row: (
-                _version_key(row.dataset_version),
-                str(row.manifest_sha256 or ""),
+            key=lambda row: _dataset_rank(
+                row.dataset_version,
+                row.manifest_sha256,
+                {
+                    "dataset_version": row.dataset_version,
+                    "asset_scope": getattr(row, "asset_scope", None),
+                },
             ),
         )
         if not asset.node_path:
@@ -334,6 +356,8 @@ async def deployment_environment(
                 "manifest_sha256": asset.manifest_sha256,
                 "node_path": source,
                 "bindings": asset.bindings,
+                "container_targets": getattr(asset, "container_targets", None),
+                "asset_scope": getattr(asset, "asset_scope", None),
             },
             "mounts": [
                 str(mount_target or default_mount_target(scenario) or source)

@@ -48,6 +48,28 @@ def conclusion(state, total, error_count):
     return {"state": state, "expected_cases": total, "case_error_count": error_count}
 
 
+def retry_reusable(tasks, selected):
+    """Samples inherited with a complete, all-succeeded attempt group stay reusable."""
+    tasks_by_key = {section_key(task): task for task in tasks}
+    reusable = []
+    for (key, sample_id), refs in selected.items():
+        task = tasks_by_key.get(key)
+        if task is None or not refs:
+            continue
+        if not all(record.state == "succeeded" for record in refs):
+            continue
+        if not terminal_attempt_group(refs, task.get("attempts", 1)):
+            continue
+        reusable.append(
+            {
+                "dataset_key": task["dataset"],
+                "repeat_index": task.get("repeat_index", 1) or 1,
+                "sample_id": sample_id,
+            }
+        )
+    return reusable
+
+
 def execution_projection(
     tasks,
     children,

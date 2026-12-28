@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import uuid
+from collections import defaultdict
 from types import SimpleNamespace
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -17,6 +18,7 @@ from autoeval.evaluation.execution_outcomes import (
     archive_receipt,
     archived_records,
     execution_projection,
+    retry_reusable,
 )
 from autoeval.evaluation.models import (
     DatasetExecution,
@@ -24,7 +26,7 @@ from autoeval.evaluation.models import (
     ExecutionRound,
     ExecutionShard,
 )
-from autoeval.evaluation.repetitions import section_key
+from autoeval.evaluation.repetitions import record_key, section_key
 from autoeval.evaluation.task_monitor import MonitorBinding, MonitorSnapshot
 from autoeval.infrastructure.config import get_settings
 from autoeval.infrastructure.db import create_database
@@ -172,22 +174,45 @@ async def rebuild_through(session, settings, snapshot, report, records, *, body=
         records,
         cancelled=first_state == "cancelled",
     )
+    selected = defaultdict(list)
+    by_id = {str(record.id): record for record in records}
+    for record in records:
+        if (record.tool_metadata or {}).get(
+            "execution_collection_key"
+        ) is None and record.state != "started":
+            selected[(record_key(record), record.sample_id)].append(record)
     for row in rounds:
         shards = await session.scalars(
             select(ExecutionShard).where(ExecutionShard.round_id == row.id)
         )
         children = await checked_jobs(shards, row.number)
+        reusable = []
+        if row.operation == "resume":
+            selected = defaultdict(list)
+            for sample in row.selection["samples"]:
+                if sample["category"] == "reusable":
+                    reusable.append(sample)
+                    selected[(section_key(sample), sample["sample_id"])] = [
+                        by_id[attempt_id] for attempt_id in sample["attempt_ids"]
+                    ]
+        elif row.operation in {"case_retry", "job_retry"}:
+            reusable = retry_reusable(tasks, selected)
+        collection_keys = {f"round-shard:{child.id}" for child in children}
+        if row.operation in {"case_retry", "job_retry"}:
+            for child in children:
+                for sample in child.payload["samples"]:
+                    selected.pop((section_key(child.payload), sample["sample_id"]), None)
+        for record in records:
+            key = (record.tool_metadata or {}).get("execution_collection_key")
+            if key in collection_keys:
+                selected[(record_key(record), record.sample_id)].append(record)
         projection = execution_projection(
             tasks,
             children,
             records,
             round_number=row.number,
             previous=projection if row.operation != "resume" else None,
-            reusable=[
-                s
-                for s in row.selection["samples"]
-                if s["category"] == "reusable" and row.operation == "resume"
-            ],
+            reusable=reusable,
             cancelled=row.state == "cancelled",
             source_cancelled=row.operation != "resume"
             and row.selection.get("source_state") == "cancelled",

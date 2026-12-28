@@ -31,8 +31,6 @@ asyncpg==0.32.0 \
     --hash=sha256:cd7157a86817730c3239bc687abf8186a471525d695e225c187b9a523a808a98 \
     --hash=sha256:fbe1f8c788fb5df18ea8a5432dfa2473fd8f7f088025fb83d089a7c7b37e37b0
     # via autoeval-backend
-autoeval-task-planner @ git+https://github.com/SJTUyh/AutoEval-Task-Planner@0ee9abf49a57c5accc62df8900693cdcea88ea9a
-    # via autoeval-backend
 bcrypt==5.0.0 \
     --hash=sha256:0c418ca99fd47e9c59a301744d63328f17798b5947b0f791e9af3c1c499c2d0a \
     --hash=sha256:0c8e093ea2532601a6f686edbc2c6b2ec24131ff5c52f7610dd64fa4553b5464 \
