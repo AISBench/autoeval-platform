@@ -70,6 +70,17 @@ def test_healthy_max_concurrency_excludes_noisy_or_slow_tiers():
     )
     assert unhealthy.healthy_max_concurrency is None
 
+    noisy_top = ThroughputProfile(
+        source="probe",
+        levels=[
+            Level(concurrency=1, decode_tps=83.0, error_rate=0.0),
+            Level(concurrency=4, decode_tps=443.0, error_rate=0.0),
+            Level(concurrency=8, decode_tps=782.0, error_rate=0.125),
+        ],
+    )
+    assert noisy_top.max_concurrency == 8
+    assert noisy_top.healthy_max_concurrency == 4
+
 
 def test_prefill_round_trip_and_scaled_equivalence(tmp_path):
     profile = ThroughputProfile(

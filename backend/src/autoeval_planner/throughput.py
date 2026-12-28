@@ -54,11 +54,14 @@ class ThroughputProfile:
         prefill_values = [level.prefill_tps for level in self.levels if level.prefill_tps]
         if prefill_values:
             self.peak_prefill_tps = max(prefill_values)
-        # 最高测试档与健康推荐上限分开：高错误率或明显掉速的档位不参与自动推荐。
+        # 最高测试档与健康推荐上限分开：先排除高错误率档位，再在健康档位中取
+        # 接近健康峰值吞吐的最高并发；全部档位异常时健康上限为空。
+        healthy_error = [level for level in self.levels if level.error_rate <= 0.05]
+        healthy_peak = max((level.decode_tps for level in healthy_error), default=0.0)
         healthy = [
             level
-            for level in self.levels
-            if level.error_rate <= 0.05 and level.decode_tps >= self.peak_decode_tps * 0.95
+            for level in healthy_error
+            if healthy_peak > 0 and level.decode_tps >= healthy_peak * 0.95
         ]
         self.healthy_max_concurrency = (
             max(level.concurrency for level in healthy) if healthy else None

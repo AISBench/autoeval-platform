@@ -42,11 +42,7 @@ def build_report(
     timeline_map = {item["task_id"]: item for item in timeline}
 
     warnings = list(warnings)
-    unhealthy = [
-        level
-        for level in throughput.levels
-        if level.error_rate > 0.05 or level.decode_tps < throughput.peak_decode_tps * 0.95
-    ]
+    unhealthy = [level for level in throughput.levels if level.error_rate > 0.05]
     if unhealthy:
         tiers = ", ".join(str(level.concurrency) for level in unhealthy)
         if throughput.healthy_max_concurrency is None:
