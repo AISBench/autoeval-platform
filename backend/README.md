@@ -114,6 +114,8 @@ SSH 隔离预检使用 `GET /api/autoeval/v1/planning/probes/{job_id}` 查询进
 
 统一测评使用冻结的配置、工具版本、清单及资源身份。SSH 校验固定主机指纹；受控 runtime 独立下发到执行环境，不回退到任意宿主命令。工具依赖与工具镜像需要单独安装，修改本机源代码不等于远端已发布。平台部署数据集资产成功后，会按资产 case 清单自动登记对应的全量/Lite 样本范围与默认 Profile，任务规划可直接选择。
 
+GPQA/MMMU-Pro 默认部署全量资产（显式选择 `smoke-v1` 才用于冒烟验证）；平台已登记全量 manifest 但 OBS release index 未发布对应全量版本时，预检与部署返回 `full_dataset_asset_not_published` 并列出缺失的 `dataset_key/dataset_version`。全量资产可用 `backend/scripts/publish_dataset_assets.py --spec <JSON 规格>` 按数据驱动规格重新打包、校验并刷新 OBS release index；`asset_scope`、`platform` 与 `bindings[].container_target` 由发布条目声明，新数据集无需修改平台代码，示例规格见 `backend/scripts/asset_specs/`。
+
 Harbor 通过宿主 Docker socket 执行时，日志与任务目录需要宿主机和 runner 的同绝对路径共享挂载。`planning-container.json` 的可选 `runtime_root` 只存在于后端受保护配置中。详情见 [Langfuse / AutomationBench 环境说明](../docs/integrations/langfuse/langfuse-integration.md)。
 
 结果归档保留原生输出和每次尝试。执行状态、评分完整性与当前证据状态分别判断；缺测不补零，结果未知不重复发送模型请求，清理无法确认时保留资源占用与失败历史。

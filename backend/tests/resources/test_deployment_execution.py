@@ -893,6 +893,19 @@ def test_dataset_component_restores_backup_when_staging_switch_fails():
     assert f"{PRIMARY}/{DATASET_MARKER}" not in node.writes
 
 
+def test_dataset_component_verifies_precision_cases_without_image_references():
+    spec = dataset_spec(
+        component_key="gpqa",
+        cases=tuple({"case_id": f"gpqa_diamond:{index}"} for index in range(198)),
+        directories=(),
+        files=tuple(DATASET_ENTRY["files"]),
+    )
+    node = dataset_node(images={})
+    result = execute_dataset_component(spec, node=node, log=lambda *_: None)
+    assert result["state"] == "succeeded"
+    assert result["receipt"]["cases_verified"] == 198
+
+
 def test_dataset_component_batches_case_image_checks():
     class BatchNode(FakeNode):
         def __init__(self, digests):

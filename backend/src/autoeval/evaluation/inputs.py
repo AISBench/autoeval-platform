@@ -261,16 +261,22 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                 dataset=spec.dataset,
                 dataset_version=expected_dataset_version,
                 dataset_version_metadata=expected_dataset_version_metadata,
+                settings=settings,
             )
             if assigned_resource is not None
             else None
         )
         if runtime_selection is not None and runtime_selection.get("runtime"):
-            missing_asset = any(
-                item["code"] == "dataset_asset_not_prepared"
-                for item in runtime_selection.get("blockers") or []
-            )
-            if missing_asset and resolution_error is None:
+            blockers = runtime_selection.get("blockers") or []
+            if any(
+                item["code"] == "full_dataset_asset_not_published"
+                for item in blockers
+            ):
+                resolution_error = "full_dataset_asset_not_published"
+            elif (
+                any(item["code"] == "dataset_asset_not_prepared" for item in blockers)
+                and resolution_error is None
+            ):
                 resolution_error = "dataset_asset_not_prepared"
         if template is not None:
             if template.get("deployed_runtime"):
