@@ -27,7 +27,6 @@ from autoeval.resources.node_inventory import planning_config, planning_config_p
 PLANNING_CONTAINER_PREFIX = "autoeval-planning-"
 _CONTAINER_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
-_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _CONFIG_WRITE_LOCK = threading.Lock()
 
 
@@ -201,27 +200,48 @@ def _normalize_image_id(image_id: str) -> str:
     return value
 
 
-def _acquire_target_lock(target: Path) -> int | None:
-    """对配置文件本身加跨进程排他锁（含单文件 bind mount 场景）。"""
-    if fcntl is None or not target.exists():
-        return None
-    fd = os.open(target, os.O_RDWR)
+def _acquire_config_locks(target: Path) -> tuple[int | None, int | None]:
+    """对配置写入加跨进程排他锁。
+
+    普通目录下先锁目录内永不参与替换的稳定锁文件 ``.<name>.lock``，覆盖首次创建与
+    ``os.replace()`` 导致的目标 inode 变化；目标已存在时再锁目标文件本身，以覆盖单
+    文件 bind mount（父目录在各容器独立）场景下的跨容器并发。
+    """
+    if fcntl is None:
+        return None, None
+    lock_path = target.parent / f".{target.name}.lock"
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
     except BaseException:
-        os.close(fd)
+        os.close(lock_fd)
         raise
-    return fd
+    target_fd = None
+    if target.exists():
+        target_fd = os.open(target, os.O_RDWR)
+        try:
+            fcntl.flock(target_fd, fcntl.LOCK_EX)
+        except BaseException:
+            os.close(target_fd)
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
+            raise
+    return lock_fd, target_fd
 
 
-def _release_target_lock(fd: int | None) -> None:
-    if fd is None:
-        return
-    try:
-        if fcntl is not None:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
+def _release_config_locks(lock_fd: int | None, target_fd: int | None) -> None:
+    if target_fd is not None:
+        try:
+            if fcntl is not None:
+                fcntl.flock(target_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(target_fd)
+    if lock_fd is not None:
+        try:
+            if fcntl is not None:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
 
 
 def _write_locked_fd(fd: int, payload: str) -> None:
@@ -283,7 +303,7 @@ def _mutate_config(settings, mutate) -> bool:
     target = Path(path)
     with _CONFIG_WRITE_LOCK:
         target.parent.mkdir(parents=True, exist_ok=True)
-        locked_fd = _acquire_target_lock(target)
+        lock_fd, target_fd = _acquire_config_locks(target)
         try:
             try:
                 raw = target.read_text(encoding="utf-8-sig")
@@ -296,10 +316,10 @@ def _mutate_config(settings, mutate) -> bool:
             if updated is None:
                 return False
             payload = json.dumps(updated, ensure_ascii=False, indent=2) + "\n"
-            _write_config_payload(target, payload, locked_fd)
+            _write_config_payload(target, payload, target_fd)
             return True
         finally:
-            _release_target_lock(locked_fd)
+            _release_config_locks(lock_fd, target_fd)
 
 
 def _atomic_update_config(
@@ -308,8 +328,8 @@ def _atomic_update_config(
     *,
     container_id: str,
     image_id: str,
-    active_resource_ids: set[str] | None = None,
 ) -> str:
+    """仅更新当前资源条目，不做跨资源清理（避免部署乱序用旧集合删除新绑定）。"""
     path = planning_config_path(settings)
     if not path:
         raise OSError("planning container config path is not configured")
@@ -321,16 +341,29 @@ def _atomic_update_config(
         entry["container_id"] = container_id
         entry["image_id"] = image_id
         config[key] = entry
-        if active_resource_ids is not None:
-            for existing in list(config):
-                if existing in {"aisbench_runtime", "retained_aisbench"}:
-                    continue
-                if _UUID_RE.fullmatch(existing) and existing not in active_resource_ids:
-                    config.pop(existing, None)
         return config
 
     _mutate_config(settings, mutate)
     return str(Path(path))
+
+
+def prune_planning_container_bindings(
+    settings, inactive_resource_ids: set[str]
+) -> list[str]:
+    """显式清理已核实失效的资源条目；仅供资源注销/独立对账流程调用。"""
+    targets = sorted(str(item) for item in inactive_resource_ids)
+    if not targets:
+        return []
+
+    def mutate(config: dict) -> dict | None:
+        removed = [key for key in targets if key in config]
+        if not removed:
+            return None
+        for key in removed:
+            config.pop(key, None)
+        return config
+
+    return targets if _mutate_config(settings, mutate) else []
 
 
 def ensure_planning_container(
@@ -347,6 +380,10 @@ def ensure_planning_container(
     时先移除旧容器再按新 Runtime 镜像重建，保证固定规划容器与已部署 Runtime 身份
     一致。容器不存在时从已部署 Runtime 镜像创建。配置写入失败会作为结果返回而不是
     丢弃容器身份，由调用方记录明确告警，并由预检阻止后续探测/规划。
+
+    ``active_resource_ids`` 仅为兼容旧调用保留：部署只更新当前资源条目，不再按启动
+    时快照清理其他绑定；失效条目由资源注销/对账流程核实后调用
+    ``prune_planning_container_bindings()`` 或 ``remove_planning_container_binding()``。
     """
     resource_key = str(resource_id)
     normalized_image = _normalize_image_id(image_id)
@@ -445,7 +482,6 @@ def ensure_planning_container(
             resource_id,
             container_id=actual_id,
             image_id=actual_image,
-            active_resource_ids=active_resource_ids,
         )
         result["registered"] = True
     except Exception as exc:  # noqa: BLE001 -- 保留容器身份，由预检明确阻塞并提示登记失败

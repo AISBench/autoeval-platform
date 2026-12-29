@@ -2090,9 +2090,6 @@ async def run_deployment(sessions, settings, deployment_id: uuid.UUID) -> dict:
             (row.id, row.attempt_id, row.component_kind, row.component_key, row.state)
             for row in ordered
         ]
-        active_resource_ids = {
-            str(item) for item in (await session.scalars(select(SSHResourceBinding.id))).all()
-        }
 
     try:
         entry, dataset_assets = await asyncio.to_thread(
@@ -2215,7 +2212,6 @@ async def run_deployment(sessions, settings, deployment_id: uuid.UUID) -> dict:
                             settings,
                             deployment.ssh_resource_id,
                             runtime_image,
-                            active_resource_ids=active_resource_ids,
                         )
                         receipt["planning_container"] = planning
                         if planning.get("registered"):

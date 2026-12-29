@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import errno
 import json
+import multiprocessing
 import os
 import uuid
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from autoeval.planning import planning_worker
+from autoeval.resources import planning_containers
 from autoeval.resources.planning_containers import (
     PlanningContainerError,
     _atomic_update_config,
@@ -16,6 +18,7 @@ from autoeval.resources.planning_containers import (
     pinned_planning_binding,
     planning_container_identity_error,
     planning_container_name,
+    prune_planning_container_bindings,
     remove_planning_container_binding,
 )
 
@@ -125,9 +128,7 @@ def test_planning_container_identity_error_distinguishes_id_and_image():
     assert mismatch_image is not None and mismatch_image.code == "planning_container_image_mismatch"
 
 
-def test_ensure_planning_container_creates_registers_and_prunes_stale_entries(
-    tmp_path, monkeypatch
-):
+def test_ensure_planning_container_creates_and_keeps_other_entries(tmp_path, monkeypatch):
     monkeypatch.delenv("AE_PLANNING_CONTAINER_CONFIG", raising=False)
     resource_id = uuid.uuid4()
     stale_id = uuid.uuid4()
@@ -170,12 +171,111 @@ def test_ensure_planning_container_creates_registers_and_prunes_stale_entries(
 
     saved = json.loads(path.read_text())
     assert saved["aisbench_runtime"] == {"version": "v1"}
-    assert str(stale_id) not in saved
+    # 部署仅更新本资源，不能按启动时快照清理其他条目。
+    assert str(stale_id) in saved
     assert saved[str(active_other)]["executors"] == {"aisbench": {"revision": "r"}}
     assert saved[str(resource_id)]["container_id"] == CONTAINER_ID
     assert saved[str(resource_id)]["image_id"] == IMAGE_ID
     assert remove_planning_container_binding(_settings(path), resource_id) is True
     assert str(resource_id) not in json.loads(path.read_text())
+
+
+def test_out_of_order_deployments_do_not_prune_newer_binding(tmp_path, monkeypatch):
+    monkeypatch.delenv("AE_PLANNING_CONTAINER_CONFIG", raising=False)
+    resource_a = uuid.uuid4()
+    resource_b = uuid.uuid4()
+    path = tmp_path / "planning-containers.json"
+    settings = _settings(path)
+    # A 在只有 A 的时点开始部署；B 随后新增并先完成部署。
+    result_b = ensure_planning_container(
+        PlanningNode(), settings, resource_b, IMAGE_ID, active_resource_ids={str(resource_b)}
+    )
+    # A 最后用启动时的旧集合 {A} 完成登记，不能误删仍有效的 B。
+    result_a = ensure_planning_container(
+        PlanningNode(), settings, resource_a, IMAGE_ID, active_resource_ids={str(resource_a)}
+    )
+    assert result_a["registered"] and result_b["registered"]
+    saved = json.loads(path.read_text())
+    assert str(resource_a) in saved
+    assert str(resource_b) in saved
+
+
+def test_stale_binding_removal_requires_explicit_reconciliation(tmp_path, monkeypatch):
+    monkeypatch.delenv("AE_PLANNING_CONTAINER_CONFIG", raising=False)
+    active = uuid.uuid4()
+    stale = uuid.uuid4()
+    path = tmp_path / "planning-containers.json"
+    settings = _settings(path)
+    ensure_planning_container(PlanningNode(), settings, active, IMAGE_ID)
+    ensure_planning_container(PlanningNode(), settings, stale, IMAGE_ID)
+    # 再用只有 active 的旧快照部署 active，仍不能删除 stale。
+    ensure_planning_container(
+        PlanningNode(), settings, active, IMAGE_ID, active_resource_ids={str(active)}
+    )
+    assert str(stale) in json.loads(path.read_text())
+    # 只有独立对账流程显式确认失效后才删除指定条目。
+    removed = prune_planning_container_bindings(settings, {str(stale)})
+    assert removed == [str(stale)]
+    saved = json.loads(path.read_text())
+    assert str(active) in saved
+    assert str(stale) not in saved
+
+
+def _config_update_worker(path: str, index: int, ready) -> None:
+    settings = SimpleNamespace(planning_container_config=path)
+    if ready is not None:
+        ready.wait()
+    _atomic_update_config(
+        settings,
+        uuid.UUID(int=index + 1),
+        container_id=f"{index + 1:064x}",
+        image_id="sha256:" + "a" * 64,
+    )
+
+
+def _run_config_workers(path: str, indexes: list[int]) -> None:
+    context = multiprocessing.get_context("fork")
+    ready = context.Event()
+    processes = [
+        context.Process(target=_config_update_worker, args=(path, index, ready))
+        for index in indexes
+    ]
+    for process in processes:
+        process.start()
+    ready.set()
+    for process in processes:
+        process.join(30)
+        assert process.exitcode == 0
+
+
+@pytest.mark.skipif(
+    planning_containers.fcntl is None, reason="requires POSIX fcntl.flock"
+)
+def test_concurrent_first_creation_config_updates_keep_all_entries(tmp_path):
+    path = tmp_path / "planning-containers.json"
+    _run_config_workers(str(path), list(range(5)))
+    saved = json.loads(path.read_text())
+    assert len(saved) == 5
+    assert (tmp_path / ".planning-containers.json.lock").exists()
+
+
+@pytest.mark.skipif(
+    planning_containers.fcntl is None, reason="requires POSIX fcntl.flock"
+)
+def test_concurrent_replace_updates_with_waiters_keep_all_entries(tmp_path):
+    path = tmp_path / "planning-containers.json"
+    settings = _settings(path)
+    _atomic_update_config(
+        settings,
+        uuid.UUID(int=1),
+        container_id=f"{1:064x}",
+        image_id=IMAGE_ID,
+    )
+    lock_inode = (tmp_path / ".planning-containers.json.lock").stat().st_ino
+    _run_config_workers(str(path), list(range(1, 6)))
+    saved = json.loads(path.read_text())
+    assert len(saved) == 6
+    assert (tmp_path / ".planning-containers.json.lock").stat().st_ino == lock_inode
 
 
 def test_ensure_planning_container_reuses_and_starts_existing_container(tmp_path, monkeypatch):
