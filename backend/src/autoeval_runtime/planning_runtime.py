@@ -805,6 +805,13 @@ def blocking_detail(code, context):
             "detail": f"数据集 {dataset} 的挂载源在服务器上不存在：{data_path}",
             "action": "恢复挂载源目录或更新资源登记后重新预检。",
         }
+    if code == "environment_memory_unavailable":
+        return {
+            "code": code,
+            "title": "节点内存容量不可用",
+            "detail": f"无法读取资源 {resource_id} 的 Docker 总内存以规划 AISBench /dev/shm。",
+            "action": "确认节点 Docker 可用并能返回 docker info MemTotal 后重新预检。",
+        }
     if code == "shared_image_unavailable":
         return {
             "code": code,

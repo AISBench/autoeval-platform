@@ -878,6 +878,29 @@ else:
             args.extend(["--mount", f"type=bind,src={source},dst={target},readonly"])
         return args
 
+    def _aisbench_shm_size(self, client):
+        """Size /dev/shm from the execution node's real memory capacity.
+
+        AISBench's LLM inferencer puts the whole dataset into a multiprocessing
+        shared-memory segment. Docker's default 64 MiB /dev/shm is too small for
+        MMMU-Pro (about 877 MiB) and other large AISBench datasets. Use an eighth
+        of the node's total memory, with a 1 GiB floor for small nodes; tmpfs is
+        demand-paged, so this is a capacity bound rather than a reservation.
+        """
+        try:
+            raw = self.control.command(
+                client, ["docker", "info", "--format", "{{.MemTotal}}"]
+            )
+        except (RuntimeError, TimeoutError) as exc:
+            raise NodeEnvironmentUnavailable("environment_memory_unavailable") from exc
+        try:
+            total_bytes = int(raw.decode().strip())
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise NodeEnvironmentUnavailable("environment_memory_unavailable") from exc
+        if total_bytes <= 0:
+            raise NodeEnvironmentUnavailable("environment_memory_unavailable")
+        return max(1 << 30, total_bytes // 8)
+
     def _ensure(self):
         with self.control.connect() as client:
             row = self._find(client)
@@ -934,6 +957,9 @@ else:
                         # 数值 UID/GID 在镜像内可能没有 passwd 条目，补齐账号映射
                         argv += self._account_mounts(client, identity, readonly_mounts)
                     if self.template["family"] == "aisbench":
+                        # AISBench's inferencer puts datasets into multiprocessing
+                        # shared memory; Docker's 64 MiB default is insufficient.
+                        argv += ["--shm-size", str(self._aisbench_shm_size(client))]
                         # AISBench writes task configs relative to /benchmark, owned by root.
                         # Give only this container's execution account a private scratch mount.
                         uid, gid = uid_gid
