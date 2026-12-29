@@ -237,5 +237,24 @@
       "total_tokens": 77590,
       "distribution_dimensions_observed": 7
     }
+  },
+  "gpqa_beam_monitor_readback": {
+    "run_id": "68a7b0df-d757-4f83-905e-ace351ca3462",
+    "report_id": "8d2859f3-ddcc-4d7b-b2b7-d8b487cdbb6a",
+    "tested_commit": "84b93e1fbc88785ca0293e356752388ef80c9e07",
+    "snapshot_kind": "final",
+    "stale": false,
+    "task_and_dataset_stages_equal": true,
+    "judging": {
+      "source": "workspace-native-v1",
+      "status": "succeeded",
+      "finish_count": 1,
+      "total_count": 1,
+      "failed_count": 0,
+      "timeout_count": 0,
+      "cancelled_count": 0
+    },
+    "original_report_sha256_verified": true,
+    "new_generation": false
   }
 }
