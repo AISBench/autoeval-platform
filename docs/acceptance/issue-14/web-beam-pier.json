@@ -1,0 +1,124 @@
+{
+  "gpqa_beam": {
+    "report_sha256": "c0cc3c20340c2517c21e0d082965900687e8dc9890ddc6af8a42e50645190ce8",
+    "replay_sha256": "a3209eec134bcfa0fec931f2b5bf49b369af7c5aabfa3d3934bfb26fb25f79de",
+    "selected_accuracy": 100.0,
+    "ranking": {
+      "correct": true,
+      "n": 2,
+      "selected": "0",
+      "selector_version": "transformers-4.57.6-beam-search-lp1",
+      "sequence_scores": [
+        -0.24006766080856323,
+        -0.24282793700695038
+      ]
+    },
+    "original_validity": "partial",
+    "original_accuracy": null,
+    "replay_validity": "complete",
+    "replay_conversion": "verified_native_accuracy"
+  },
+  "automationbench_pier": {
+    "report_sha256": "09e43c4ae49f82a643ba2b0ce5588af6f17517ff7e733c12e18fb64aca466082",
+    "input": 76269,
+    "output": 1321,
+    "rounds": [
+      {
+        "input": 1142,
+        "output": 274,
+        "reasoning": 98,
+        "think_verified": 98,
+        "content_estimated": 16,
+        "other_estimated": 160,
+        "finish_reason": "tool_calls"
+      },
+      {
+        "input": 5089,
+        "output": 233,
+        "reasoning": 49,
+        "think_verified": 49,
+        "content_estimated": 22,
+        "other_estimated": 162,
+        "finish_reason": "tool_calls"
+      },
+      {
+        "input": 14732,
+        "output": 261,
+        "reasoning": 88,
+        "think_verified": 88,
+        "content_estimated": 13,
+        "other_estimated": 160,
+        "finish_reason": "tool_calls"
+      },
+      {
+        "input": 21683,
+        "output": 224,
+        "reasoning": 47,
+        "think_verified": 47,
+        "content_estimated": 16,
+        "other_estimated": 161,
+        "finish_reason": "tool_calls"
+      },
+      {
+        "input": 33623,
+        "output": 329,
+        "reasoning": 68,
+        "think_verified": 68,
+        "content_estimated": 11,
+        "other_estimated": 250,
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "audit": [
+      {
+        "event": "request",
+        "number": 1
+      },
+      {
+        "event": "response",
+        "number": 1,
+        "status": 200
+      },
+      {
+        "event": "request",
+        "number": 2
+      },
+      {
+        "event": "response",
+        "number": 2,
+        "status": 200
+      },
+      {
+        "event": "request",
+        "number": 3
+      },
+      {
+        "event": "response",
+        "number": 3,
+        "status": 200
+      },
+      {
+        "event": "request",
+        "number": 4
+      },
+      {
+        "event": "response",
+        "number": 4,
+        "status": 200
+      },
+      {
+        "event": "request",
+        "number": 5
+      },
+      {
+        "event": "response",
+        "number": 5,
+        "status": 200
+      },
+      {
+        "event": "blocked",
+        "reason": "request_budget"
+      }
+    ]
+  }
+}

@@ -251,6 +251,7 @@ def runtime_files():
         "planning_calculation.py": engine.encode(),
         "repetitions.py": (PACKAGE_ROOT / "evaluation" / "repetitions.py").read_bytes(),
         "planning_contract.py": contract.encode(),
+        "beam_cpu.py": RUNTIME.with_name("beam_cpu.py").read_bytes(),
         "native_predictions.py": RUNTIME.with_name("native_predictions.py").read_bytes(),
         "aisbench_native.py": RUNTIME.with_name("aisbench_native.py").read_bytes(),
         "job_tokenizer.py": RUNTIME.with_name("job_tokenizer.py").read_bytes(),
@@ -817,6 +818,8 @@ def _validated_add_hosts(values) -> list[str]:
 def container_network_args(template: dict) -> list[str]:
     """仅当模板或显式配置声明时注入 DNS 与 hosts；默认沿用节点 Docker DNS。"""
     args: list[str] = []
+    if template.get("offline_beam"):
+        return ["--network=none"]
     for server in _validated_dns_servers(template.get("dns_servers")):
         args += ["--dns", server]
     for mapping in _validated_add_hosts(template.get("add_hosts")):
@@ -1466,6 +1469,9 @@ def execution_template(settings, resource_id, task):
             if key in {"AE_VALIDATED_DATASETS", "AE_HARBOR_NETWORK_CAPACITY"}
         },
     }
+    params = task.get("compilation", {}).get("config", {}).get("params", {})
+    if family == "aisbench" and params.get("model_type") == "transformers_beam_cpu":
+        template["offline_beam"] = True
     for key in ("dns_servers", "add_hosts"):
         values = entry.get(key)
         if values is None:

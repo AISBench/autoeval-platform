@@ -4,6 +4,29 @@
 
 此环境与聊天 API 分开。普通 AISBench 的 `llm_accuracy` 不会因声明 `best_of_n` 自动切换模型后端。即使使用该镜像，也不能通过火山 API 参数让远端服务返回本地 Transformers 的束搜索分数。
 
+## 从控制台提交 GPQA 首例
+
+此模式限定 GPQA Lite 首例 `gpqa_diamond:0`、Qwen3-0.6B 和固定选择器。使用独立 SSH 执行配置。不要替换已有在线任务的默认镜像。
+
+1. 按下文构建镜像，登记其完整镜像 ID 和锁定的 AISBench revision。API、规划 Worker 和执行 Worker 使用相同的 `AE_PLANNING_CONTAINER_CONFIG`。保留 AISBench 数据集挂载，另将权重目录和下文的样本文件分别只读挂载到 `/opt/beam/model` 和 `/opt/beam/sample.json`。文件摘要见 [beam_cpu.py](../../../../backend/src/autoeval_runtime/beam_cpu.py)。
+2. 在模型管理登记本地服务，模型名为 `Qwen3-0.6B`，不填 API 密钥，使用保留地址 `https://beam.autoeval.invalid` 标识离线服务。执行器通过本地文件加载权重，Docker 使用 `--network=none`。预检核对镜像、依赖、权重、分词器、清单中的样本身份和摘要。
+3. 在 GPQA 标准输入中使用下列参数，保留工具目录和标准输入的其他必需字段，移除自定义 `generation_kwargs`。指定 [process-adaptor.json](../../../../backend/tool-locks/process-adaptor.json) 的完整 revision 编译，绑定该资源与仅含首例的 Lite 清单。
+
+```json
+{
+  "model_type": "transformers_beam_cpu",
+  "datasets": ["gpqa_gen_0_shot_cot_chat_prompt"],
+  "batch_size": 1,
+  "max_num_workers": 1,
+  "retry": 1,
+  "max_out_len": 128,
+  "best_of_n": {"n": 2, "selector_version": "transformers-4.57.6-beam-search-lp1"}
+}
+```
+
+4. 控制台选择该模型服务、单独绑定的执行配置、GPQA 快照和 Lite 单例，测评次数填 1。确认页面显示「Best-of-N · 离线束搜索」，环境检查通过后提交。控制台跳过在线吞吐探测。每份作业只调用一次 `generate`，分派记录已存在时拒绝重复执行。
+5. 在报告的「过程指标」查看选优准确率，打开 Case 详情核对选择器、排名分和选中 ID。正式准确率来自 AISBench 对选中答案的独立判分。若旧报告缺少 `raw_accuracy`，查看[实测与回放的区别](../../../../docs/acceptance/issue-14-all.md#网页原生选优与预算耗尽验收)。
+
 ## 准备与构建
 
 在平台仓库根目录操作。准备机需 Python 3.12、Git 和含有[锁定提交](../../../../backend/tool-locks/process-adaptor.json)完整历史的相邻适配器仓库。依赖下载仅访问软件包源。已备齐三个 wheel 时可跳过下载。构建目录必须为新目录，放在仓库之外。

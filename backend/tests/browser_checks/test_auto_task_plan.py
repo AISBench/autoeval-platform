@@ -10,6 +10,7 @@ def _setup(
     page,
     *,
     with_curve=True,
+    offline_beam=False,
     probe_mode="success",
     plan_gate=None,
     probe_gate=None,
@@ -41,6 +42,8 @@ def _setup(
         "runtime_config": {"manifest_ids": ["gpqa-lite"], "resource_ids": ["node"]},
         "adaptor_revision": "955089ab32ef696c231d628f5ad0d9da28f430c4",
     }
+    if offline_beam:
+        config["config"]["params"] = {"model_type": "transformers_beam_cpu"}
     curves = (
         [
             {
@@ -319,6 +322,19 @@ def test_environment_check_without_curve_auto_probes_and_applies_plan(browser_pa
     assert not [path for path, _ in writes if path == "/evaluation-tasks"]
     expect(page.get_by_text("自动吞吐探测完成", exact=False)).to_be_visible()
     page.screenshot(path=artifacts / "auto-probe-success.png", full_page=True)
+
+
+def test_offline_beam_skips_online_probe(browser_page):
+    page, url, _ = browser_page
+    writes = _setup(page, with_curve=False, offline_beam=True)
+    _prepare_console(page, url, with_curve=False)
+    page.get_by_label("GPQA 测评次数", exact=True).fill("1")
+    expect(page.get_by_text("Best-of-N · 离线束搜索")).to_be_visible()
+    expect(page.get_by_text("启动探测", exact=True)).to_have_count(0)
+    page.get_by_role("button", name="环境检查", exact=True).click()
+    expect(page.get_by_role("button", name="提交测评")).to_be_enabled(timeout=15000)
+    page.wait_for_timeout(750)
+    assert not [p for p, _ in writes if p in ("/planning/probes", "/evaluation-tasks")]
 
 
 def test_auto_probe_failure_alerts_user_and_skips_plan(browser_page):

@@ -684,8 +684,27 @@ def uses_scenario_python(task):
     )
 
 
+def _beam_requested(params):
+    return (
+        params.get("model_type") == "transformers_beam_cpu"
+        or params.get("url") == "https://beam.autoeval.invalid"
+    )
+
+
+def _beam_module(config):
+    if config.get("subcommand") != "llm_accuracy" or not _beam_requested(config.get("params", {})):
+        return None
+    if __package__:
+        from . import beam_cpu
+    else:
+        import beam_cpu
+    return beam_cpu
+
+
 def model_endpoint(params):
     """从工具参数解析被测模型服务地址（精度为 url，Agent 为 api_base）。"""
+    if _beam_requested(params):
+        return ""
     endpoint = str(params.get("url") or params.get("api_base") or "").strip()
     if not endpoint and params.get("host_ip"):
         port = params.get("host_port")
@@ -935,6 +954,13 @@ def blocking_detail(code, context):
             "detail": f"在评测执行环境中无法访问模型服务 {endpoint}：{reason}",
             "action": "检查评测节点到模型服务的 DNS、网络、TLS 与代理配置，确认服务可用后重新预检。",
         }
+    if code == "offline_beam_unavailable":
+        return {
+            "code": code,
+            "title": "离线束搜索预检失败",
+            "detail": "执行环境或样本与冻结的 GPQA 选优配置不匹配。",
+            "action": "核对独立断网镜像、只读权重、分词器、样本摘要和原生选优参数。",
+        }
     if code == "performance_environment_unavailable":
         return {
             "code": code,
@@ -1150,6 +1176,20 @@ def inspect_dataset(task, *, networks, validated, endpoint_probes=None):
         reasons.extend(tool_reasons)
     except (KeyError, OSError, ValueError, subprocess.SubprocessError):
         reasons.append("tool_check_unavailable")
+    if beam := _beam_module(config):
+        try:
+            contract = task.get("case_contract")
+            beam.validate(params, contract)
+            if (
+                task["compilation"]["adaptor_revision"] != PROCESS_ADAPTOR
+                or not task.get("execution_template", {}).get("offline_beam")
+                or not {"/opt/beam/model", "/opt/beam/sample.json"} <= set(task.get("accuracy_mounts", []))
+            ):
+                raise ValueError("Missing offline beam template")
+            beam.assets()
+            beam.sample_for(contract)
+        except (ImportError, KeyError, OSError, ValueError, TypeError):
+            reasons.append("offline_beam_unavailable")
     accuracy_roots = task.get("accuracy_mounts")
     # Legacy accuracy images may have a datasets directory containing only synthetic data.
     # Resolve the selected config just as for shared images, before any model request.
@@ -2478,6 +2518,18 @@ def execute(folder, spec):
                 [str(compatibility), str(Path(__file__).parent), environment.get("PYTHONPATH", "")]
             )
         )
+        if beam := _beam_module(config):
+            beam.validate(config["params"], contract)
+            if spec["compilation"]["adaptor_revision"] != PROCESS_ADAPTOR or key:
+                raise ValueError("Offline beam requires the pinned adapter and a keyless local target")
+            environment.update(
+                HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HOME="/tmp",
+                USER="autoeval", LOGNAME="autoeval",
+            )
+            command = [
+                sys.executable, str(Path(__file__).with_name("beam_cpu.py")),
+                str(folder), str(output), json.dumps(contract),
+            ]
         generation_kwargs = config["params"].get("generation_kwargs")
         observer = (
             OnlineBadcaseObserver(output, contract)

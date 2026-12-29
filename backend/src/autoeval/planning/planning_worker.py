@@ -229,6 +229,12 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
             }
             for item in inputs["tasks"]
         ]
+        for check, task in zip(checks, inputs["tasks"], strict=True):
+            params = check.get("compilation", {}).get("config", {}).get("params", {})
+            if params.get("model_type") == "transformers_beam_cpu":
+                from autoeval.planning.planning_observations import case_contract
+
+                check["case_contract"] = case_contract(task)
         if isolated_preflight:
             progress = {
                 "assignments": {t["dataset"]: t["assigned_resource_id"] for t in inputs["tasks"]},

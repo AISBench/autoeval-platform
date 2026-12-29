@@ -32,6 +32,11 @@ def case_contract(task):
         raise ValueError("Duplicate frozen tool sample identity")
     return {
         "model_abbr": abbr,
+        **(
+            {"sample_sha256": task["samples"][0]["sha256"]}
+            if params.get("model_type") == "transformers_beam_cpu" and len(cases) == 1
+            else {}
+        ),
         "dataset_abbr": dataset,
         "case_ids": list(cases),
         "sample_ids": cases,
