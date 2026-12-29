@@ -1,5 +1,6 @@
 """历史报告兼容与多子任务 badcase 对比回归。"""
 
+import hashlib
 import json
 import uuid
 import zipfile
@@ -279,18 +280,20 @@ async def test_approved_legacy_history_uses_standard_identity_and_db_records(mon
     session.execute.return_value = MagicMock()
     session.execute.return_value.all.return_value = [(old, NS(id=old.run_id), old_snapshot)]
 
-    async def verified(settings, selected, selected_run, selected_snapshot):
-        assert selected is current
-        return "verified", current_body
+    async def verified(settings, selected, selected_run, selected_snapshot, **kwargs):
+        if selected is current:
+            return "verified", current_body
+        assert selected is old
+        return "verified", {"schema_version": "planned-report.v1", "summary": old.summary}
 
     async def available_cases(session_arg, settings, run_id, ctx, archive, dataset_key):
         assert dataset_key == "GPQA-Diamond"
         return {"s1": current_case(score=0.0)}, True
 
-    async def history_cases(session_arg, run_id, ctx, dataset_key):
+    async def history_cases(session_arg, run_id, ctx, dataset_key, repeat):
         assert run_id == old.run_id
         assert dataset_key == "GPQA-Diamond"
-        return {"s1": current_case(score=1.0)}, False
+        return {"s1": current_case(score=1.0)}
 
     monkeypatch.setattr(
         badcases, "_standard_identity", AsyncMock(return_value=STANDARD_IDENTITY)
@@ -298,7 +301,7 @@ async def test_approved_legacy_history_uses_standard_identity_and_db_records(mon
     monkeypatch.setattr(badcases, "selected_report", AsyncMock(return_value=current))
     monkeypatch.setattr(badcases, "verified_report_body", verified)
     monkeypatch.setattr(badcases, "dataset_cases", available_cases)
-    monkeypatch.setattr(badcases, "_fallback_cases", history_cases)
+    monkeypatch.setattr(badcases, "_history_record_cases", history_cases)
     data = await badcases.comparison(session, None, current.run_id, current.id)
     query = str(session.execute.call_args.args[0].compile(dialect=postgresql.dialect()))
     params = session.execute.call_args.args[0].compile(dialect=postgresql.dialect()).params
@@ -459,13 +462,16 @@ async def test_history_reads_subtask_review_status_over_report_level(monkeypatch
         sha256="subtask-snapshot",
     )
 
-    async def history_cases(session_arg, run_id, ctx, dataset_key):
-        return {"s1": current_case(score=1.0)}, False
+    async def history_cases(session_arg, run_id, ctx, dataset_key, repeat):
+        return {"s1": current_case(score=1.0)}
 
     monkeypatch.setattr(
         badcases, "_standard_identity", AsyncMock(return_value=STANDARD_IDENTITY)
     )
-    monkeypatch.setattr(badcases, "_fallback_cases", history_cases)
+    monkeypatch.setattr(
+        badcases, "verified_report_body", AsyncMock(return_value=("missing", None))
+    )
+    monkeypatch.setattr(badcases, "_history_record_cases", history_cases)
     rows = [(old, NS(id=old.run_id), old_snapshot)]
     gpqa = await badcases.comparable_history(
         AsyncMock(), None, rows, "GPQA-Diamond", STANDARD_IDENTITY
@@ -483,31 +489,46 @@ async def test_history_reads_subtask_review_status_over_report_level(monkeypatch
 @pytest.mark.asyncio
 async def test_history_counts_approved_repeats_as_separate_measurements(monkeypatch):
     old = report(status="approved")
+    snapshot_tasks = [
+        task("GPQA", repeat_index=1, repeat_count=2),
+        task("GPQA", repeat_index=2, repeat_count=2),
+    ]
     old_snapshot = NS(
         canonical_body={
             "remote_model": "deepseek-flash",
-            "inputs": {
-                "tasks": [
-                    task("GPQA", repeat_index=1, repeat_count=2),
-                    task("GPQA", repeat_index=2, repeat_count=2),
-                ]
-            },
+            "inputs": {"tasks": snapshot_tasks},
         },
         sha256="repeat-snapshot",
     )
+    old_body = {
+        "schema_version": "task-report.v2",
+        "datasets": [
+            {
+                "dataset_key": "GPQA-Diamond",
+                "repeat_index": index,
+                "repeat_count": 2,
+                "context": context("GPQA", repeat_index=index, repeat_count=2),
+                "archive": {"index": index},
+            }
+            for index in (1, 2)
+        ],
+    }
 
-    async def history_cases(session_arg, run_id, ctx, dataset_key):
+    async def archive_cases(settings, ctx, archive):
         repeat = (badcases.section_task(ctx) or {}).get("repeat_index", 1)
-        return {"s1": current_case(score=float(repeat - 1))}, False
+        return {"s1": {"score": float(repeat - 1), "attempt_no": repeat}}, True
 
     monkeypatch.setattr(
         badcases, "_standard_identity", AsyncMock(return_value=STANDARD_IDENTITY)
     )
-    monkeypatch.setattr(badcases, "_fallback_cases", history_cases)
+    monkeypatch.setattr(
+        badcases, "verified_report_body", AsyncMock(return_value=("verified", old_body))
+    )
+    monkeypatch.setattr(badcases, "_section_cases_async", archive_cases)
     monkeypatch.setattr(
         badcases,
-        "verified_report_body",
-        AsyncMock(side_effect=AssertionError("历史候选不应读取报告正文")),
+        "_history_record_cases",
+        AsyncMock(side_effect=AssertionError("有归档时不应回退首轮记录")),
     )
     rows = [(old, NS(id=old.run_id), old_snapshot)]
     result = await badcases.comparable_history(
@@ -547,6 +568,137 @@ async def test_history_counts_approved_repeats_as_separate_measurements(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_approved_history_prefers_archive_score_and_attempt(monkeypatch):
+    old = report(status="approved")
+    old_snapshot = NS(
+        canonical_body={
+            "remote_model": "serving-green",
+            "inputs": {"tasks": [task("GPQA", repeat_index=2)]},
+        },
+        sha256="retry-snapshot",
+    )
+    old_body = {
+        "schema_version": "task-report.v2",
+        "datasets": [
+            {
+                "dataset_key": "GPQA-Diamond",
+                "context": context("GPQA", repeat_index=2),
+                "archive": {"kind": "follow_up", "sha256": "archive-sha"},
+                "case_index": [{"sample_id": "s1", "attempts": []}],
+            }
+        ],
+    }
+
+    async def archive_cases(settings, ctx, archive):
+        return {"s1": {"score": 1.0, "attempt_no": 2}}, True
+
+    monkeypatch.setattr(
+        badcases, "_standard_identity", AsyncMock(return_value=STANDARD_IDENTITY)
+    )
+    monkeypatch.setattr(
+        badcases, "verified_report_body", AsyncMock(return_value=("verified", old_body))
+    )
+    monkeypatch.setattr(badcases, "_section_cases_async", archive_cases)
+    monkeypatch.setattr(
+        badcases,
+        "_history_record_cases",
+        AsyncMock(side_effect=AssertionError("归档可用时不应读取首轮记录")),
+    )
+    result = await badcases.comparable_history(
+        AsyncMock(),
+        None,
+        [(old, NS(id=old.run_id), old_snapshot)],
+        "GPQA-Diamond",
+        STANDARD_IDENTITY,
+    )
+    entry = result["scores"]["s1"][0]
+    assert entry["score"] == 1.0
+    assert entry["attempt_no"] == 2
+    assert entry["repeat_index"] == 2
+    assert entry["remote_model"] == "serving-green"
+
+
+@pytest.mark.asyncio
+async def test_approved_history_falls_back_when_archive_unavailable(monkeypatch):
+    old = report(status="approved")
+    old_snapshot = NS(
+        canonical_body={
+            "remote_model": "serving-green",
+            "inputs": {"tasks": [task("GPQA")]},
+        },
+        sha256="missing-archive-snapshot",
+    )
+    monkeypatch.setattr(
+        badcases, "_standard_identity", AsyncMock(return_value=STANDARD_IDENTITY)
+    )
+    monkeypatch.setattr(
+        badcases, "verified_report_body", AsyncMock(return_value=("missing", None))
+    )
+    monkeypatch.setattr(
+        badcases,
+        "_history_record_cases",
+        AsyncMock(return_value={"s1": current_case(score=0.0)}),
+    )
+    result = await badcases.comparable_history(
+        AsyncMock(),
+        None,
+        [(old, NS(id=old.run_id), old_snapshot)],
+        "GPQA-Diamond",
+        STANDARD_IDENTITY,
+    )
+    assert result["total_reports"] == 1
+    assert result["scores"]["s1"][0]["score"] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_old_snapshot_repeat_without_repeat_count_keeps_repeat_index(monkeypatch):
+    old = report(status="approved")
+    old_task = task("GPQA", repeat_index=2)
+    old_task.pop("repeat_count", None)
+    old_snapshot = NS(
+        canonical_body={
+            "remote_model": "deepseek-flash",
+            "inputs": {"tasks": [old_task]},
+        },
+        sha256="repeat-no-count-snapshot",
+    )
+    old.subtask_reviews = {
+        "GPQA-Diamond::1": {
+            "review_status": "revoked",
+            "dataset_key": "GPQA-Diamond",
+            "repeat_index": 1,
+        },
+        "GPQA-Diamond::2": {
+            "review_status": "approved",
+            "dataset_key": "GPQA-Diamond",
+            "repeat_index": 2,
+        },
+    }
+    monkeypatch.setattr(
+        badcases, "_standard_identity", AsyncMock(return_value=STANDARD_IDENTITY)
+    )
+    monkeypatch.setattr(
+        badcases, "verified_report_body", AsyncMock(return_value=("missing", None))
+    )
+    monkeypatch.setattr(
+        badcases,
+        "_history_record_cases",
+        AsyncMock(return_value={"s1": current_case(score=1.0)}),
+    )
+    result = await badcases.comparable_history(
+        AsyncMock(),
+        None,
+        [(old, NS(id=old.run_id), old_snapshot)],
+        "GPQA-Diamond",
+        STANDARD_IDENTITY,
+    )
+    assert result["total_reports"] == 1
+    entry = result["scores"]["s1"][0]
+    assert entry["repeat_index"] == 2
+    assert "repeat_count" not in entry
+
+
+@pytest.mark.asyncio
 async def test_standard_identity_reads_standard_config_and_caches():
     input_id = str(uuid.uuid4())
     row = NS(
@@ -571,6 +723,103 @@ async def test_standard_identity_reads_standard_config_and_caches():
         assert session.get.await_count == 1
     finally:
         badcases._STANDARD_IDENTITY_CACHE.clear()
+
+
+@pytest.mark.asyncio
+async def test_standard_identity_raw_only_standard_config_hashes_content():
+    first_id, second_id = str(uuid.uuid4()), str(uuid.uuid4())
+    first_raw = '{"subcommand":"llm_accuracy","params":{"temperature":0.0}}'
+    second_raw = '{"subcommand":"llm_accuracy","params":{"temperature":1.0}}'
+    rows = {
+        first_id: NS(
+            source_model="DeepSeek-V4.1-Flash-1017",
+            benchmark="AutomationBench",
+            payload={"files": {"standard_config.json": {"path": "m/AutomationBench/standard_config.json", "raw": first_raw}}},
+        ),
+        second_id: NS(
+            source_model="DeepSeek-V4.1-Flash-1017",
+            benchmark="AutomationBench",
+            payload={"files": {"standard_config.json": {"path": "m/AutomationBench/standard_config.json", "raw": second_raw}}},
+        ),
+    }
+    session = AsyncMock()
+    session.get = AsyncMock(side_effect=lambda model, uid: rows.get(str(uid)))
+    first_ctx = context("AutomationBench")
+    second_ctx = context("AutomationBench")
+    first_ctx["inputs"]["tasks"][0]["compilation"]["input_id"] = first_id
+    second_ctx["inputs"]["tasks"][0]["compilation"]["input_id"] = second_id
+    badcases._STANDARD_IDENTITY_CACHE.clear()
+    try:
+        first = await badcases._standard_identity(session, first_ctx)
+        second = await badcases._standard_identity(session, second_ctx)
+        assert first["standard_config_sha256"] == hashlib.sha256(first_raw.encode()).hexdigest()
+        assert second["standard_config_sha256"] == hashlib.sha256(second_raw.encode()).hexdigest()
+        assert first != second
+        badcases._STANDARD_IDENTITY_CACHE.clear()
+        missing = await badcases._standard_identity(
+            AsyncMock(get=AsyncMock(return_value=NS(
+                source_model="m", benchmark="b",
+                payload={"files": {"standard_config.json": {"path": "m/b/standard_config.json"}}},
+            ))),
+            first_ctx,
+        )
+        assert missing is None
+    finally:
+        badcases._STANDARD_IDENTITY_CACHE.clear()
+
+
+@pytest.mark.asyncio
+async def test_history_entries_prefilters_dataset_review_and_batches_identities():
+    first_id, second_id, third_id = (str(uuid.uuid4()) for _ in range(3))
+    first, second, third = (
+        task("GPQA", repeat_index=1, repeat_count=2),
+        task("GPQA", repeat_index=2, repeat_count=2),
+        task("MMMU-Pro"),
+    )
+    first["compilation"]["input_id"] = first_id
+    second["compilation"]["input_id"] = second_id
+    third["compilation"]["input_id"] = third_id
+    old = report(status="pending")
+    old.subtask_reviews = {
+        "GPQA-Diamond::1": {"review_status": "approved", "dataset_key": "GPQA-Diamond", "repeat_index": 1},
+        "GPQA-Diamond::2": {"review_status": "pending", "dataset_key": "GPQA-Diamond", "repeat_index": 2},
+        "MMMU-Pro::1": {"review_status": "approved", "dataset_key": "MMMU-Pro", "repeat_index": 1},
+    }
+    snapshot = NS(
+        canonical_body={"inputs": {"tasks": [first, second, third]}},
+        sha256="prefilter-snapshot",
+    )
+    row = NS(
+        id=uuid.UUID(first_id),
+        source_model="m",
+        benchmark="b",
+        payload={"files": {"standard_config.json": {"sha256": "sha"}}},
+    )
+    session = AsyncMock()
+    session.scalars = AsyncMock(return_value=NS(all=lambda: [row]))
+    session.get = AsyncMock()
+    badcases._STANDARD_IDENTITY_CACHE.clear()
+    badcases._HISTORY_SECTIONS_CACHE.clear()
+    try:
+        entries = await badcases._history_entries(
+            session,
+            None,
+            [(old, NS(id=old.run_id), snapshot)],
+            datasets={"GPQA-Diamond"},
+        )
+        assert len(entries) == 1
+        assert [section["dataset_key"] for section in entries[0][3]] == ["GPQA-Diamond"]
+        assert [section["context"]["inputs"]["tasks"][0]["repeat_index"] for section in entries[0][3]] == [1]
+        assert session.scalars.await_count == 1
+        query = session.scalars.await_args.args[0]
+        params = query.compile().params
+        assert len(params) == 1
+        bind_value = next(iter(params.values()))
+        assert str(bind_value[0]) == first_id
+        assert session.get.await_count == 0
+    finally:
+        badcases._STANDARD_IDENTITY_CACHE.clear()
+        badcases._HISTORY_SECTIONS_CACHE.clear()
 
 
 @pytest.mark.asyncio
@@ -623,6 +872,154 @@ async def test_history_section_cache_reuses_snapshot_projection(monkeypatch):
         assert len(calls) == 1
     finally:
         badcases._HISTORY_SECTIONS_CACHE.clear()
+
+
+@pytest.mark.asyncio
+async def test_section_cases_cache_strips_raw_and_skips_oversized(monkeypatch):
+    def fake_section_cases(context, archive, settings):
+        return {
+            "s1": {
+                "score": 1.0,
+                "attempt_no": 1,
+                "raw": {"prediction": "x" * 4096},
+            }
+        }, True
+
+    monkeypatch.setattr(badcases, "section_cases", fake_section_cases)
+    badcases._SECTION_CASES_CACHE.clear()
+    badcases._SECTION_CASES_CACHE_SIZES.clear()
+    try:
+        archive = {"sha256": "light-sha", "object_key": "light-key"}
+        cases, _ = await badcases._section_cases_async(None, context("GPQA"), archive)
+        assert "raw" not in cases["s1"]
+        assert badcases._SECTION_CASES_CACHE
+        assert all(
+            "raw" not in value
+            for row in badcases._SECTION_CASES_CACHE.values()
+            for value in row.values()
+        )
+        monkeypatch.setattr(badcases, "_SECTION_CASES_MAX_ENTRY_BYTES", 1)
+        oversized = {"sha256": "oversize-sha", "object_key": "oversize-key"}
+        await badcases._section_cases_async(None, context("GPQA"), oversized)
+        assert ("oversize-sha", "oversize-key", "GPQA") not in badcases._SECTION_CASES_CACHE
+    finally:
+        badcases._SECTION_CASES_CACHE.clear()
+        badcases._SECTION_CASES_CACHE_SIZES.clear()
+
+
+@pytest.mark.asyncio
+async def test_report_case_reads_full_raw_payload(monkeypatch):
+    current = report()
+    section_context = context("GPQA")
+    body = {
+        "schema_version": "task-report.v2",
+        "datasets": [
+            {
+                "dataset_key": "GPQA",
+                "context": section_context,
+                "archive": {"object_key": "archive-key", "sha256": "archive-sha"},
+            }
+        ],
+    }
+    session = AsyncMock()
+    session.get.return_value = NS(id=current.run_id)
+    session.scalar.return_value = NS(canonical_body=section_context)
+
+    def full_cases(ctx, archive, settings):
+        return {"s1": {"score": 1.0, "attempt_no": 1, "raw": {"prediction": "hello"}}}, True
+
+    monkeypatch.setattr(badcases, "selected_report", AsyncMock(return_value=current))
+    monkeypatch.setattr(
+        badcases, "verified_report_body", AsyncMock(return_value=("verified", body))
+    )
+    monkeypatch.setattr(badcases, "section_cases", full_cases)
+    badcases._SECTION_CASES_CACHE.clear()
+    try:
+        case = await badcases.report_case(
+            session,
+            None,
+            current.run_id,
+            "GPQA-Diamond",
+            "s1",
+            repeat_index=1,
+            report_id=current.id,
+        )
+        assert case["raw"]["prediction"] == "hello"
+        assert not badcases._SECTION_CASES_CACHE
+    finally:
+        badcases._SECTION_CASES_CACHE.clear()
+
+
+@pytest.mark.asyncio
+async def test_history_reused_across_current_repeats_without_trace_queries(monkeypatch):
+    current = report()
+    old = report(status="approved")
+    current_sections = [
+        {
+            "dataset_key": "GPQA",
+            "repeat_index": index,
+            "repeat_count": 10,
+            "context": context("GPQA", repeat_index=index, repeat_count=10),
+            "archive": {"index": index},
+        }
+        for index in range(1, 11)
+    ]
+    current_body = {"schema_version": "task-report.v2", "datasets": current_sections}
+    old_tasks = [
+        task("GPQA", repeat_index=index, repeat_count=10)
+        for index in range(1, 11)
+    ]
+    old_snapshot = NS(
+        canonical_body={
+            "remote_model": "deepseek-flash",
+            "inputs": {"tasks": old_tasks},
+        },
+        sha256="repeat-query-snapshot",
+    )
+    session = AsyncMock()
+    session.get.return_value = NS(id=current.run_id)
+    session.scalar.return_value = NS(canonical_body={"remote_model": "deepseek-flash"})
+    session.execute.return_value = MagicMock()
+    session.execute.return_value.all.return_value = [
+        (old, NS(id=old.run_id), old_snapshot)
+    ]
+    record = NS(
+        sample_id="s1",
+        attempt_no=1,
+        state="succeeded",
+        error_code=None,
+        sha256="a" * 64,
+        tool_metadata={"score": 1.0},
+    )
+    session.scalars = AsyncMock(return_value=NS(all=lambda: [record]))
+
+    async def verified(settings, selected, selected_run, selected_snapshot, **kwargs):
+        if selected is current:
+            return "verified", current_body
+        return "missing", None
+
+    monkeypatch.setattr(badcases, "selected_report", AsyncMock(return_value=current))
+    monkeypatch.setattr(badcases, "verified_report_body", verified)
+    monkeypatch.setattr(
+        badcases,
+        "dataset_cases",
+        AsyncMock(return_value=({"s1": current_case(score=0.0)}, True)),
+    )
+    monkeypatch.setattr(
+        badcases, "_standard_identity", AsyncMock(return_value=STANDARD_IDENTITY)
+    )
+    data = await badcases.comparison(session, None, current.run_id, current.id)
+    by_repeat = {dataset["repeat_index"]: dataset for dataset in data["datasets"]}
+    assert set(by_repeat) == set(range(1, 11))
+    for dataset in data["datasets"]:
+        assert dataset["history"]["total_reports"] == 1
+        assert dataset["cases"][0]["history"]["n"] == 10
+    assert session.scalars.await_count == 10
+    queries = [
+        str(call.args[0].compile(dialect=postgresql.dialect()))
+        for call in session.scalars.await_args_list
+    ]
+    assert all("case_execution_record" in query for query in queries)
 
 
 @pytest.mark.asyncio
