@@ -30,10 +30,14 @@ class SharedImage(BaseModel):
         return self
 
 
-def planning_config(settings):
-    path = os.environ.get("AE_PLANNING_CONTAINER_CONFIG") or getattr(
+def planning_config_path(settings):
+    return os.environ.get("AE_PLANNING_CONTAINER_CONFIG") or getattr(
         settings, "planning_container_config", None
     )
+
+
+def planning_config(settings):
+    path = planning_config_path(settings)
     return json.loads(Path(path).read_text(encoding="utf-8-sig")) if path else {}
 
 
