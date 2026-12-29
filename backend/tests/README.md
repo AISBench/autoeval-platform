@@ -7,6 +7,7 @@
 | 目录 | 覆盖范围 |
 | --- | --- |
 | [configuration/](configuration/) | 标准输入、模型服务登记与绑定 |
+| [identity/](identity/) | 会话、角色与普通用户功能权限 |
 | [evaluation/](evaluation/) | 精度与性能任务、资源预检缓存 |
 | [recovery/](recovery/) | 样本执行结果、中断恢复、续跑派发与单 Case 重试 |
 | [reporting/](reporting/) | 统一输出解析、任务报告、证据完整性与基线比较 |

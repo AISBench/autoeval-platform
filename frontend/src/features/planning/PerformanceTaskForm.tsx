@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { Activity, ArrowUpRight, Check, CircleCheck, Network, Server, ShieldCheck, SlidersHorizontal } from "lucide-react";
 import "./PerformanceTaskForm.css";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
+import { CopyIdentifier } from "../../shared/ui/CopyIdentifier";
 import { ModelServices } from "../resources/ModelServices";
 import { serviceLabel } from "../resources/serviceKind";
 import { apiPost } from "../../shared/api";
+import { deniedHint, usePermissions } from "../identity/permissions";
 import { usePlanningJobStatus } from "./usePlanningJobStatus";
 import { PreflightStatus, type PreflightStatusFields } from "./PreflightStatus";
 import type { PreflightProgress } from "./PreflightNodes";
@@ -49,9 +51,13 @@ export function PerformanceTaskForm({ poolRevision, onManagePool }: Props) {
   const [mode, setMode] = useState("smoke");
   const [seconds, setSeconds] = useState("60");
   const [traces, setTraces] = useState("1");
+  const { can } = usePermissions();
+  const canSubmit = can("action.evaluation.submit");
+  const canViewTasks = can("page.tasks");
   const [check, setCheck] = useState<Check | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [acceptedRunId, setAcceptedRunId] = useState("");
   const [verifiedBody, setVerifiedBody] = useState("");
   const pending = useRef<{ body: string; key: string } | null>(null);
   const form = useRef<HTMLFormElement>(null);
@@ -89,7 +95,9 @@ export function PerformanceTaskForm({ poolRevision, onManagePool }: Props) {
       if (submit) {
         if (pending.current?.body !== body) pending.current = { body, key: crypto.randomUUID() };
         const result = await apiPost<{ run_id: string }>("/evaluation-tasks", JSON.parse(body), pending.current.key);
-        location.hash = `#run/${result.run_id}`;
+        // 无任务页权限时留在控制台并保留幂等键，重复点击沿用同一提交键，避免重复创建任务
+        if (canViewTasks) location.hash = `#run/${result.run_id}`;
+        else setAcceptedRunId(result.run_id);
       } else {
         setCheck(null); setVerifiedBody("");
         const result = await apiPost<Check>("/planning/resources/preflight", JSON.parse(body));
@@ -166,10 +174,11 @@ export function PerformanceTaskForm({ poolRevision, onManagePool }: Props) {
         <p role="status" className={ready ? "pf-ready" : undefined}>{ready ? <CircleCheck size={17} /> : <ShieldCheck size={17} />}{status}</p>
         {check && <div className="preflight-summary"><PreflightStatus job={check} read={read} /></div>}
         {message && <p role="alert">{message}</p>}
+        {acceptedRunId && <p role="status">已受理性能测评任务 <code>{acceptedRunId}</code>；当前账号缺少「任务管理」权限，无法查看任务详情。<CopyIdentifier value={acceptedRunId} label="复制任务 ID" /></p>}
       </div>
       <div className="pf-actions">
-        <button type="button" disabled={busy || checking} onClick={() => void act(false)}>环境预检</button>
-        <button type="submit" className="primary" disabled={busy || !ready}>提交性能测评</button>
+        <button type="button" disabled={busy || checking || !canSubmit} title={canSubmit ? undefined : deniedHint("action.evaluation.submit")} onClick={() => void act(false)}>环境预检</button>
+        <button type="submit" className="primary" disabled={busy || !ready || !canSubmit} title={canSubmit ? undefined : deniedHint("action.evaluation.submit")}>提交性能测评</button>
       </div>
     </div>
   </form>;
