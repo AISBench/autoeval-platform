@@ -2,29 +2,38 @@
 
 ## 网页原生选优与预算耗尽验收
 
-2026-12-29 在登记节点串行执行，使用隔离 PostgreSQL、Temporal 和持久化 S3。两项作业的执行环境均已清理。原报告和补充索引均未修改。[脱敏计数、排名分和摘要](issue-14/web-beam-pier.json)可用于复算。
+2026-12-29 在登记节点串行执行，使用隔离 PostgreSQL、Temporal 和持久化 S3。以下两项作业的执行环境均已清理。原报告和补充索引均未修改。[脱敏计数、排名分和摘要](issue-14/web-beam-pier.json)可用于复算。
 
 ### GPQA 首例的 Best-of-N
 
-Chrome 控制台选择已编译的[离线配置](../../deploy/executors/aisbench/beam/README.md#从控制台提交-gpqa-首例)，预检和提交均返回 202。任务 `2f1ad495` 经 Temporal 派发到独立 CPU 镜像。Qwen3-0.6B 只执行一次束搜索，未请求付费 API。原生序列分为 −0.24006766、−0.24282794，先选定 ID 0，再判分。两个候选均正确，混合正确性场景由模拟回归覆盖。输入 120，两个候选分别达到 128 Token 上限，结束原因均为 `length`，合计输出 256。
+**网页端到端通过。** v1.5.7（`e2796c4`）的 Chrome 控制台、API 和 Worker 使用同一提交。任务 `68a7b0df-d757-4f83-905e-ace351ca3462` 发布报告 `8d2859f3-ddcc-4d7b-b2b7-d8b487cdbb6a`。正式准确率和选优准确率均为 **100%（1/1）**，报告完整，证据核验通过。
 
-| 核验范围 | 正式准确率 | 选优准确率 | 报告与证据 |
-| --- | --- | --- | --- |
-| 网页实测首版 `518e1289` | 留空 | 100%（1/1） | 部分有效，证据核验通过。Case 得 1 分，原生输出缺少 `raw_accuracy` |
-| 修复后离线回放 `a3209eec`（摘要前缀） | 100% | 100%（1/1） | 原选中答案经 AISBench 独立判分和适配器转换，`verified_native_accuracy`。临时表发布、独立桶回读均通过 |
+| 环节 | 实测结果 |
+| --- | --- |
+| 提交 | 控制台选择 [Qwen3-0.6B 离线配置](../../deploy/executors/aisbench/beam/README.md#从控制台提交-gpqa-首例)、GPQA Lite 单例 `gpqa_diamond:0`，测评次数为 1。首次环境检查超时，未提交。重新检查通过，网页提交返回 HTTP 202，吞吐探测 0 次 |
+| 派发 | Temporal 的执行活动仅运行 1 次，独立 CPU 容器断网，束搜索 1 次，N=2，无模型重试、无付费 API 调用。容器已清理 |
+| 选优 | `transformers-4.57.6-beam-search-lp1` 先按序列分 −0.24006766、−0.24282794 选定 ID 0，再判分。归档排名与独立复算一致，两候选均正确 |
+| 正式判分 | AISBench 单独判定选中答案，Case 得 1 分。适配器的 `raw_accuracy=100.0` 与平台 `verified_native_accuracy` 一致。PostgreSQL、S3、报告和逐例 API 回读通过，状态为 `complete / verified` |
+| 用量 | 输入 120，两个候选各输出 128，均以 `length` 结束。输出 256，总量 376，选中与累计用量一致。1 次生成任务对应 2 条候选序列 |
 
-首版通过隔离 API 拦截了额外的吞吐探测。v1.5.7 控制台对离线束搜索跳过探测，实机再次预检通过，未请求探测接口。修复后在断网容器用真实归档复评分并在隔离临时表调用平台报告发布流程，回读结果为 `complete`、`verified`。回放未生成新候选，也未替换首版。修复后的新增真实生成仍待验收。
+本次只验证首例。候选一对一错的场景由模拟回归覆盖。旧报告 `518e1289` 的正式准确率仍为空，原始摘要与本次验收前一致。此前离线复验和本次真实生成在[证据文件](issue-14/web-beam-pier.json)中分别记录为 `gpqa_beam` 和 `gpqa_beam_web`。
 
 <details>
-<summary>控制台预检、真实任务和原生选择详情</summary>
+<summary>控制台、任务、正式报告和候选详情</summary>
 
-![v1.5.7 离线配置和预检](issue-14/beam-web-ready.png)
+![1 · 控制台离线配置与预检通过](issue-14/beam-web-ready.png)
 
-![真实网页任务](issue-14/beam-web-run.png)
+![2 · 网页提交后任务已接收](issue-14/beam-web-accepted.png)
 
-![实测首版的选优准确率与正式准确率](issue-14/beam-web-process.png)
+![3 · 独立执行器运行中](issue-14/beam-web-executing.png)
 
-![候选序列分与选中 ID](issue-14/beam-web-selected.png)
+![4 · 任务完成与样本得分](issue-14/beam-web-run.png)
+
+![5 · 正式准确率和选优准确率](issue-14/beam-web-analysis.png)
+
+![6 · 过程指标、截断和用量](issue-14/beam-web-process.png)
+
+![7 · 选中候选、序列分和生成次数](issue-14/beam-web-selected.png)
 
 </details>
 
