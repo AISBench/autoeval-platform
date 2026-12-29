@@ -61,6 +61,8 @@ AISBench LLM 预测行的 `data_abbr`、`uuid`、布尔 `success` 与 `predictio
 
 规划执行器核对预测文件摘要、数据集、切片 ID 及冻结清单。判分详情只接受唯一的 `results/<模型>/<数据集>.json`，逐例核对预测行的提示和原始回答，布尔判分为假也算完成。未提供应判清单时只显示完成数。旧版 GPQA CLI 的 `monitor-final.json` 和 `monitor-final.json.evaluation` 分别提供两阶段终态，需唯一匹配当前任务。只有状态时，逐例进度留空。
 
+[GPQA 离线束搜索](../../deploy/executors/aisbench/beam/README.md)使用冻结的首例清单。直接调用两次 `score()` 的执行器将候选评分和正式判分记为同一阶段，通过 `phase-progress/evaluation` 发布开始及成功、失败、超时或取消事件。应判数按样本计，N=2 时仍为 1。旧作业仅有逐例成功事件时，`GET /runs/{run_id}/monitor` 核验封存的执行配置、作业身份、原生预测、判分详情和终态事件。全部匹配后在任务及数据集视图标注 `workspace-native-v1`。证据不足时不根据准确率推断终态，不改写原快照。
+
 ### 候选版本的原生观测
 
 候选适配器和运行时按[版本锁](../../backend/tool-locks/process-adaptor.json)配套。AutomationBench 旧镜像使用下文的执行器兼容路径。过程字段均为可选。已核验和未覆盖的场景见[验收记录](../acceptance/issue-14-process-metrics.md)。

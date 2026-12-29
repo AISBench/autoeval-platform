@@ -10,6 +10,11 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+if __package__:
+    from .process_observer import evaluation_phase
+else:
+    from process_observer import evaluation_phase
+
 ROOT = Path("/opt/beam")
 MODEL = "Qwen3-0.6B"
 ENDPOINT = "https://beam.autoeval.invalid"
@@ -117,19 +122,22 @@ def score_selected(evaluator, prediction, reference, correct):
     return accuracy
 
 
-def grade(evaluator, predictions, reference, selection, row):
-    start = time.perf_counter()
+def grade(evaluator, predictions, reference, selection, row, *, folder):
     choice = selection["selected"]
     if len(predictions) != SELECTOR["n"] or row["prediction"] != predictions[int(choice)]:
         raise ValueError("Prediction differs from selected beam")
-    grading = evaluator().score(predictions, [reference] * len(predictions))
-    grades = {str(i): g["correct"] for i, g in enumerate(grading["details"])}
-    if set(grades) != {"0", "1"} or not all(type(value) is bool for value in grades.values()):
-        raise ValueError("Incomplete GPQA candidate grades")
-    accuracy = score_selected(evaluator(), row["prediction"], reference, grades[choice])
+    # Direct score() calls bypass AISBench's evaluate() hook. Both score the same case.
+    with evaluation_phase(folder):
+        start = time.perf_counter()
+        grading = evaluator().score(predictions, [reference] * len(predictions))
+        grades = {str(i): g["correct"] for i, g in enumerate(grading["details"])}
+        if set(grades) != {"0", "1"} or not all(type(value) is bool for value in grades.values()):
+            raise ValueError("Incomplete GPQA candidate grades")
+        accuracy = score_selected(evaluator(), row["prediction"], reference, grades[choice])
+        elapsed = time.perf_counter() - start
     detail = {
         "correct": grades[choice],
-        "judging_seconds": time.perf_counter() - start,
+        "judging_seconds": elapsed,
         "prompt": row["origin_prompt"],
         "origin_prediction": row["prediction"],
     }
@@ -234,7 +242,7 @@ def run(folder, output, contract):
     path = output / "predictions" / abbr / (dataset + ".jsonl")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(row) + "\n", encoding="utf-8")
-    doc = grade(GPQAEvaluator, predictions, question["answer"], selection, row)
+    doc = grade(GPQAEvaluator, predictions, question["answer"], selection, row, folder=folder)
     dump(output / "results" / abbr / (dataset + ".json"), doc)
     prepared = SimpleNamespace(summary={"abbr": abbr}, tool="ais_bench", subcommand="llm_accuracy")
     unified = collect_llm_results(prepared, output)

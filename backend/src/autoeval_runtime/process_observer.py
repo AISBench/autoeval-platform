@@ -5,7 +5,7 @@ import hashlib
 import inspect
 import json
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from functools import wraps
@@ -225,6 +225,33 @@ def _failure(error):
     return "failed"
 
 
+@contextmanager
+def evaluation_phase(folder):
+    """Observe one scoring batch, independent of how many candidates it grades."""
+    event = {"started_at": datetime.now(UTC).isoformat()}
+    _write(folder, "evaluation", dict(event, status="running"))
+    start = time.perf_counter()
+    try:
+        yield
+    except BaseException as exc:
+        _write(
+            folder,
+            "evaluation",
+            dict(event, status=_failure(exc), finished_at=datetime.now(UTC).isoformat()),
+        )
+        raise
+    _write(
+        folder,
+        "evaluation",
+        dict(
+            event,
+            status="succeeded",
+            elapsed=time.perf_counter() - start,
+            finished_at=datetime.now(UTC).isoformat(),
+        ),
+    )
+
+
 def observe_evaluator(evaluator, folder, count):
     signature = _signature(evaluator, "evaluate", "k", "n", "original_dataset")
     if not signature:
@@ -241,29 +268,8 @@ def observe_evaluator(evaluator, folder, count):
             )
         if not matched:
             return original(*args, **kwargs)
-        event = {"started_at": datetime.now(UTC).isoformat()}
-        _write(folder, "evaluation", dict(event, status="running"))
-        start = time.perf_counter()
-        try:
-            result = original(*args, **kwargs)
-        except BaseException as exc:
-            _write(
-                folder,
-                "evaluation",
-                dict(event, status=_failure(exc), finished_at=datetime.now(UTC).isoformat()),
-            )
-            raise
-        _write(
-            folder,
-            "evaluation",
-            dict(
-                event,
-                status="succeeded",
-                elapsed=time.perf_counter() - start,
-                finished_at=datetime.now(UTC).isoformat(),
-            ),
-        )
-        return result
+        with evaluation_phase(folder):
+            return original(*args, **kwargs)
 
     evaluator.evaluate = evaluate
 

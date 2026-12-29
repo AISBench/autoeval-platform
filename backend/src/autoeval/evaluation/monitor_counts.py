@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import PurePosixPath
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -16,6 +16,16 @@ from autoeval_runtime.agent_stages import agent_stages, trial_phases
 from autoeval_runtime.native_predictions import inference_events, matched_judgments, records
 
 QUALITY = ("case_failure_rate", "case_timeout_rate", "attempt_error_rate", "truncated_case_rate")
+_ARCHIVE_ERRORS = (
+    ValueError,
+    TypeError,
+    KeyError,
+    AttributeError,
+    OSError,
+    RecursionError,
+    BotoCoreError,
+    ClientError,
+)
 
 
 class CountCoverage(BaseModel):
@@ -161,6 +171,60 @@ def terminal_counts(settings, report, run, snapshot, artifact):
     return report_quality(report, with_backfill(settings, report, body)), stages
 
 
+def _legacy_beam_judging(job, doc, read):
+    """Recover the singleton plan only for the original direct-score executor."""
+    from autoeval.planning.planning_observations import case_contract
+    from autoeval_runtime import beam_cpu
+    from autoeval_runtime.planning_runtime import PROCESS_ADAPTOR
+
+    task = job.payload
+    compilation = task["compilation"]
+    params = compilation["config"].get("params") or {}
+    stages = doc["stages"]
+    if (
+        params.get("model_type") != beam_cpu.MODE
+        or compilation.get("adaptor_revision") != PROCESS_ADAPTOR
+        or task.get("execution_template", {}).get("offline_beam") is not True
+        or type(task.get("attempts")) is not int
+        or task["attempts"] != 1
+        or type(doc.get("tool_exit_code")) is not int
+        or doc["tool_exit_code"] != 0
+        or stages["inference"].get("status") != "succeeded"
+    ):
+        return None
+    contract = case_contract(task)
+    beam_cpu.validate(params, contract)
+    ids = contract["case_ids"]
+    events = [{"sample_id": ids[0], "status": "succeeded"}]
+    if (
+        stages["inference"].get("planned_ids") != ids
+        or stages["inference"].get("events") != events
+        or stages.get("judging") != {"events": events}
+    ):
+        return None
+
+    # Match the sealed prediction and native decision. A score (including zero)
+    # or a completed inference alone cannot establish judging progress.
+    stem = f"{contract['model_abbr']}/{contract['dataset_abbr']}"
+    prediction = read(f"output/predictions/{stem}.jsonl")
+    result = read(f"output/results/{stem}.json")
+    policy = result.get("best_of_n", {})
+    if (
+        prediction.get("uuid") != str(job.id)
+        or prediction.get("data_abbr") != contract["dataset_abbr"]
+        or prediction.get("id") != ids[0]
+        or prediction.get("origin_prompt") != contract["sample_sha256"]
+        or prediction.get("success") is not True
+        or not isinstance(prediction.get("prediction"), str)
+        or any(policy.get(k) != v for k, v in beam_cpu.SELECTOR.items())
+        or set(result["details"]) != set(ids)
+        or type(result["details"][ids[0]].get("correct")) is not bool
+        or matched_judgments(result, contract, {ids[0]: (prediction, None)}) != events
+    ):
+        return None
+    return {"planned_ids": ids, "events": events, "status": "succeeded"}
+
+
 def workspace_phases(settings, job):
     """Read a sealed job's final events, never infer stages from the report score."""
     from autoeval.evaluation.task_monitor import stage_counts
@@ -207,6 +271,10 @@ def workspace_phases(settings, job):
                 or set(doc["stages"]["inference"]["planned_ids"]) != ids
             ):
                 return {}
+            # Damaged optional Beam files must not hide valid inference observations.
+            with suppress(*_ARCHIVE_ERRORS):
+                if judging := _legacy_beam_judging(job, doc, read):
+                    doc["stages"]["judging"] = judging
         else:
             contract = harbor_dispatch_contract(task)
             aliases = contract["aliases"]
@@ -279,16 +347,7 @@ def supplement_stages(settings, jobs, bindings, projection):
             continue
         try:
             recovered = workspace_phases(settings, job)
-        except (
-            ValueError,
-            TypeError,
-            KeyError,
-            AttributeError,
-            OSError,
-            RecursionError,
-            BotoCoreError,
-            ClientError,
-        ):
+        except _ARCHIVE_ERRORS:
             continue
         additions = {}
         for key in missing & recovered.keys():
