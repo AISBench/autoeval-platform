@@ -2,7 +2,9 @@
 
 import asyncio
 import hashlib
+import json
 import re
+from functools import partial
 
 from sqlalchemy import select
 
@@ -299,6 +301,15 @@ def retain_protected_previews(entries, previous):
 async def archive_native(
     sessions, settings, run_id, child, result, secret, *, adapter=None, model_secret=None
 ):
+    archive = partial(
+        archive_native_bundle,
+        sessions,
+        settings,
+        run_id,
+        child.id,
+        secret=secret,
+        model_secret=model_secret,
+    )
     if outputs := result.get("job_outputs"):
         if (child.summary or {}).get("archive_pending"):
             async with sessions() as session:
@@ -314,22 +325,16 @@ async def archive_native(
         outputs = await archive_output_previews(
             settings, adapter, run_id, child.id, outputs, (secret, model_secret)
         )
-        await archive_native_bundle(
-            sessions, settings, run_id, child.id, "job-outputs", {"files": outputs}, secret
-        )
+        await archive("job-outputs", {"files": outputs})
     if details := result.get("harbor_details"):
         if child.payload["compilation"]["config"]["subcommand"] != "harbor_agent":
             raise ValueError("Unexpected Harbor details")
-        await archive_native_bundle(
-            sessions, settings, run_id, child.id, "harbor-details", {"files": details}, secret
-        )
+        await archive("harbor-details", {"files": details})
     trials = result.get("harbor_native_trials")
     if trials:
         if child.payload["compilation"]["config"]["subcommand"] not in {"harbor_agent", "pier_agent"}:
             raise ValueError("Harbor trial evidence belongs to a different tool")
-        await archive_native_bundle(
-            sessions, settings, run_id, child.id, "planning-harbor", {"trials": trials}, secret
-        )
+        await archive("planning-harbor", {"trials": trials})
     contract = case_contract(child.payload)
     files = result.get("native_files")
     if not files:
@@ -337,49 +342,104 @@ async def archive_native(
     if result.get("case_contract") != contract:
         raise ValueError("Native evidence contract differs from frozen selection")
     selected(files, contract)  # Verify hashes and reject conflicting records.
-    await archive_native_bundle(
-        sessions,
-        settings,
-        run_id,
-        child.id,
-        "planning-native",
-        {"contract": contract, "files": files},
-        secret,
-    )
+    await archive("planning-native", {"contract": contract, "files": files})
 
 
-_NON_CONTENT_KEYS = frozenset({"sha256", "preview_sha256", "digest", "file_sha256"})
+_HASH_FIELDS = {
+    "sha256",
+    "preview_sha256",
+    "file_sha256",
+    "original_sha256",
+    "redacted_sha256",
+    "sample_sha256",
+}
 
 
-def _evidence_contains_secret(value, secret):
-    """Check evidence content without treating generated hashes as leaked content.
+def _archive_metadata(key, value, secret):
+    if not isinstance(value, str):
+        return False
+    if key in _HASH_FIELDS:
+        return re.fullmatch(r"[0-9a-fA-F]{64}", value) is not None
+    if key == "digest":
+        return re.fullmatch(r"[0-9a-fA-F]{4,64}", value) is not None
+    # The preview collector checks the complete path before exporting the entry.
+    return key == "path" and len(secret) < 8 and value != secret
 
-    A very short model credential can occur by chance inside a 64-hex digest;
-    hashes are metadata, not credential material.
-    """
+
+def _json_records(text):
+    """Read embedded native JSON or JSONL one record at a time."""
+    decoder = json.JSONDecoder()
+    pos = 0
+    while pos < len(text):
+        if text[pos].isspace():
+            pos += 1
+            continue
+        try:
+            record, pos = decoder.raw_decode(text, pos)
+        except ValueError:
+            # An incomplete preview may still contain other complete records.
+            newline = text.find("\n", pos)
+            if newline < 0:
+                return
+            pos = newline + 1
+        else:
+            yield record
+
+
+def _evidence_contains_secret(value, secret, *, field=None, embedded=False):
+    """Check native content including encoded JSON/JSONL, without matching hash prefixes."""
     if isinstance(value, dict):
-        return any(
-            _evidence_contains_secret(child, secret)
-            for key, child in value.items()
-            if key not in _NON_CONTENT_KEYS
-        )
+        metadata = not embedded and field in ("files", "contract")
+        for key, child in value.items():
+            if metadata and _archive_metadata(key, child, secret):
+                continue
+            # Inspect dynamic keys too, but not the envelope's fixed field names.
+            fixed_name = (not embedded and field is None) or (
+                metadata and key in ("content", "path", "size", "state", "format")
+            )
+            if (
+                not fixed_name
+                and isinstance(key, str)
+                and (key == secret or (len(secret) >= 8 and secret in key))
+            ):
+                return True
+            child_field = key if field is None else "evidence"
+            if _evidence_contains_secret(child, secret, field=child_field, embedded=embedded):
+                return True
+        return False
     if isinstance(value, (list, tuple)):
-        return any(_evidence_contains_secret(child, secret) for child in value)
-    return isinstance(value, str) and secret in value
+        return any(
+            _evidence_contains_secret(child, secret, field=field, embedded=embedded)
+            for child in value
+        )
+    if not isinstance(value, str):
+        return False
+    if secret in value:
+        # Short local keys can coincide with fragments of IDs and ordinary words.
+        if len(secret) >= 8 or value == secret:
+            return True
+        if re.search(r"(?<!\w)" + re.escape(secret) + r"(?!\w)", value):
+            return True
+    if not embedded and "\\" in value and value.lstrip().startswith(("{", "[", '"')):
+        # Native files are strings inside the envelope. Inspect decoded values once.
+        return any(
+            _evidence_contains_secret(row, secret, embedded=True) for row in _json_records(value)
+        )
+    return False
 
 
-async def archive_native_bundle(sessions, settings, run_id, child_id, kind, payload, secret):
+async def archive_native_bundle(
+    sessions, settings, run_id, child_id, kind, payload, secret, *, model_secret=None
+):
+    for key in {secret, model_secret}:
+        if key and _evidence_contains_secret(payload, key):
+            raise ValueError("Credential found in native evidence")
     bundle = {
         "run_id": str(run_id),
         "child_id": str(child_id),
         **payload,
     }
     raw = canonical_manifest(bundle)
-    # A very short (for example 4-character) local test credential is too
-    # ambiguous to use as a substring guard across real evidence; generated
-    # paths and preview metadata routinely contain such short strings.
-    if secret and len(secret) >= 8 and _evidence_contains_secret(bundle, secret):
-        raise ValueError("Credential found in native evidence")
     sha = digest(bundle)
     prefix = {
         "job-outputs": "job-outputs",

@@ -171,3 +171,116 @@ async def test_long_secret_in_evidence_content_blocks_archive(monkeypatch, paylo
             "abcdef12",
         )
     assert stored == {}
+
+
+@pytest.mark.parametrize("field", ["redacted_sha256", "original_sha256", "sample_sha256"])
+async def test_process_hash_prefix_is_not_credential_content(monkeypatch, field):
+    stored = _stub_storage(monkeypatch)
+    payload = {"files": [{field: "abcdef12" + "0" * 56, "content": "ok"}]}
+    await planning_observations.archive_native_bundle(
+        _Sessions(),
+        SimpleNamespace(s3_bucket="bucket"),
+        uuid.uuid4(),
+        uuid.uuid4(),
+        "job-outputs",
+        payload,
+        "abcdef12",
+    )
+    assert len(stored) == 1
+
+
+@pytest.mark.parametrize(
+    "evidence,secret",
+    [
+        ({"content": "Authorization: Bearer abcd"}, "abcd"),
+        ({"result": {"answer": "abcd"}}, "abcd"),
+        ({"content": '{"answer":"abc\\u0064ef12"}'}, "abcdef12"),
+        ({"content": '{"ok":1}\n{"note":"abc\\u0064"}\n'}, "abcd"),
+        ({"content": '{"digest":"abc\\u0064ef12"}'}, "abcdef12"),
+        ({"result": {"digest": "abcdef12"}}, "abcdef12"),
+        ({"sha256": {"log": "abcdef12"}}, "abcdef12"),
+        ({"file_sha256": "log containing abcdef12"}, "abcdef12"),
+        ({"nested": {"abcdef12": "value"}}, "abcdef12"),
+        ({"nested": {"abcd": "value"}}, "abcd"),
+        ({"abcdef12": "value"}, "abcdef12"),
+        ({"nested": {"files": {"digest": "abcdef12"}}}, "abcdef12"),
+    ],
+)
+async def test_native_content_cannot_bypass_credential_check(monkeypatch, evidence, secret):
+    stored = _stub_storage(monkeypatch)
+    with pytest.raises(ValueError, match="Credential found"):
+        await planning_observations.archive_native_bundle(
+            _Sessions(),
+            SimpleNamespace(s3_bucket="bucket"),
+            uuid.uuid4(),
+            uuid.uuid4(),
+            "job-outputs",
+            {"files": [evidence]},
+            secret,
+        )
+    assert not stored
+
+
+@pytest.mark.parametrize("secret", ["files", "content"])
+async def test_short_key_matching_archive_field_name_is_not_a_leak(monkeypatch, secret):
+    stored = _stub_storage(monkeypatch)
+    await planning_observations.archive_native_bundle(
+        _Sessions(),
+        SimpleNamespace(s3_bucket="bucket"),
+        uuid.uuid4(),
+        uuid.uuid4(),
+        "job-outputs",
+        {"files": [{"content": "clean evidence"}]},
+        secret,
+    )
+    assert len(stored) == 1
+
+
+async def test_native_trials_check_model_key_in_addition_to_route_key(monkeypatch):
+    stored = _stub_storage(monkeypatch)
+    child = SimpleNamespace(
+        id=uuid.uuid4(),
+        payload={
+            "compilation": {"config": {"subcommand": "pier_agent", "params": {}}},
+            "dataset": "AutomationBench",
+        },
+    )
+    with pytest.raises(ValueError, match="Credential found"):
+        await planning_observations.archive_native(
+            _Sessions(),
+            SimpleNamespace(s3_bucket="bucket"),
+            uuid.uuid4(),
+            child,
+            {"harbor_native_trials": [{"files": {"result.json": '{"note":"model-secret"}'}}]},
+            "route-secret",
+            model_secret="model-secret",
+        )
+    assert not stored
+
+
+async def test_json_preview_masks_both_keys_before_hashing_and_archive(monkeypatch):
+    stored = _stub_storage(monkeypatch)
+    content = json.dumps({"usage": {"input_tokens": 0}, "notes": ["abcd", "model-secret"]})
+    entry = {
+        "path": "output/metrics.json",
+        "state": "text",
+        "content": content,
+        "size": len(content),
+        "end": len(content),
+    }
+    child = SimpleNamespace(id=uuid.uuid4(), summary={}, payload={"dataset": "AutomationBench"})
+    await planning_observations.archive_native(
+        _Sessions(),
+        SimpleNamespace(s3_bucket="bucket", environment="test"),
+        uuid.uuid4(),
+        child,
+        {"job_outputs": [entry]},
+        "abcd",
+        model_secret="model-secret",
+    )
+    (saved,) = json.loads(next(iter(stored.values())))["files"]
+    assert json.loads(saved["content"]) == {
+        "usage": {"input_tokens": 0},
+        "notes": ["[REDACTED]", "[REDACTED]"],
+    }
+    assert saved["redacted_sha256"] == hashlib.sha256(saved["content"].encode()).hexdigest()

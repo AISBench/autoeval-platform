@@ -14,6 +14,7 @@ from botocore.exceptions import ClientError
 from sqlalchemy import select, text
 from sqlalchemy.orm import defer
 
+from autoeval.catalog import datasets
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, storage
 from autoeval.catalog.tokenizers import POINTER, load_frozen
 from autoeval.evaluation.models import EvaluationReport
@@ -56,7 +57,7 @@ class Supplements:
         self.created = 0
 
     def save(self, raw):
-        if len(raw) > 16 * 1024 * 1024:
+        if len(raw) > datasets.MAX_MANIFEST_BYTES:
             raise ValueError("Supplement too large")
         ref = reference(hashlib.sha256(raw).hexdigest())
         if self.apply:

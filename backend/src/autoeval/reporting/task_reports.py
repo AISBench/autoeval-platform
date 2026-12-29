@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import select
 
+from autoeval.catalog import datasets
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
 from autoeval.evaluation.models import (
     DatasetExecution,
@@ -542,7 +543,7 @@ async def archive_revision(session, settings, run_id, dataset, raw, *, reason, s
 
 
 def process_chunks(rows):
-    """Keep optional diagnostic objects below read_manifest's 16 MiB limit."""
+    """Target small pages, retaining an indivisible case up to the manifest read limit."""
     if not rows:
         return
     if len(rows) > 128:
@@ -550,7 +551,8 @@ def process_chunks(rows):
             yield from process_chunks(rows[start : start + 128])
         return
     raw = canonical_manifest({"cases": rows})
-    if len(raw) <= 12 * 1024 * 1024:
+    limit = datasets.MAX_MANIFEST_BYTES
+    if len(raw) <= limit and (len(rows) == 1 or len(raw) <= 12 * 1024 * 1024):
         yield raw
     elif len(rows) > 1:
         middle = len(rows) // 2

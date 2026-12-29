@@ -140,6 +140,10 @@ uv run --frozen python -m autoeval.entrypoints.worker planning-execution
 
 ## 过程证据与续跑兼容
 
+续跑合并后的统一输出、报告清单和过程指标补充对象按单个对象 64 MiB 校验。过程明细通常按 128 例、12 MiB 拆页。单例无法再拆分时，在清单上限内保留完整尝试，超过上限时省略尝试明细并标记 `detail_unavailable`，保留计数和正式成绩。执行器单次传输及预览仍使用各自的大小限制。
+
+归档预览时先脱敏，再计算脱敏件摘要。原生证据写入前同时检查路由凭据和模型凭据，含 JSON、JSONL 中的转义内容。短凭据按完整值或独立片段检查，文件与冻结契约中的合法摘要按元数据处理。发现凭据残留时拒绝写入该证据对象，错误信息不包含凭据值。
+
 `pier_agent` 首次、续跑及取消恢复的统一输出均使用 `tool=pier`。旧 Harbor 适配器的零用量须由相同任务、试次和完成时间的 `result.json` 或完整轨迹佐证。执行器在合并 Mini-SWE-Agent 轨迹前清理无证据占位零，当前过程适配器的原生零值保留。历史补充和在线报告采用同一校验。轮次冲突、总量冲突和分项超出输出分别报告 `conflicting_round`、`inconsistent_total`、`mismatch`。参见[过程指标和门禁](../reporting/process-metrics.md)。
 
 ### AutomationBench × Pier 请求预算耗尽
