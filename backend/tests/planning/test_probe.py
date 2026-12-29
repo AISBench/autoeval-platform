@@ -255,6 +255,22 @@ def test_fixed_probe_only_measures_requested_levels(monkeypatch):
     assert [level.concurrency for level in profile.levels] == [2, 8]
 
 
+def test_probe_request_budget_covers_fixed_and_adaptive_worst_case():
+    from autoeval_planner.probe import probe_request_budget
+
+    assert probe_request_budget([1, 2, 4, 8], requests_per_level=2) == 2 * (2 + 2 + 4 + 8)
+    assert probe_request_budget([8], requests_per_level=2) == 16
+    adaptive_budget = probe_request_budget(
+        [8], adaptive=True, max_concurrency=32, requests_per_level=2
+    )
+    # 初始 2 的幂档位 1/2/4/8/16/32 全部测量为 64 次（不含回退），
+    # 加二分中点（如 24/28/30）和每档非流式回退的最坏路径为 292 次。
+    assert adaptive_budget >= 64
+    assert adaptive_budget >= 2 * (2 + 2 + 4 + 8 + 16 + 32)
+    assert adaptive_budget == 292
+    assert probe_request_budget([], requests_per_level=2) == 0
+
+
 def test_probe_rejects_max_concurrency_above_protocol_limit():
     from autoeval_planner.errors import ProbeError
 

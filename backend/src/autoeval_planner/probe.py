@@ -32,6 +32,69 @@ RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
 USER_AGENT = "autoeval-planner/0.1"
 
 
+def _adaptive_planned_levels(levels: list[int], max_concurrency: int) -> set[int]:
+    planned = set(levels)
+    candidate = 1
+    while candidate <= max_concurrency:
+        planned.add(candidate)
+        candidate *= 2
+    return planned
+
+
+def probe_request_budget(
+    concurrency_levels: list[int],
+    *,
+    adaptive: bool = False,
+    max_concurrency: int = MAX_CONCURRENCY,
+    requests_per_level: int = 2,
+) -> int:
+    """Worst-case request count for registration metadata (including fallback).
+
+    Fixed levels keep the historical formula. For adaptive probes the returned
+    budget covers all powers-of-two levels, every binary-search midpoint path,
+    and a full non-stream fallback per measured level. This helper only reports
+    the budget; ``run_probe`` remains compatible and does not reject requests
+    based on it.
+    """
+    levels = sorted({int(level) for level in concurrency_levels})
+    if not levels:
+        return 0
+    rpl = max(1, int(requests_per_level))
+
+    def level_cost(concurrency: int) -> int:
+        return 2 * max(concurrency, rpl)
+
+    if not adaptive:
+        return sum(level_cost(level) for level in levels)
+
+    planned = sorted(_adaptive_planned_levels(levels, max(1, int(max_concurrency))))
+    cache: dict[tuple[int, int], int] = {}
+
+    def binary_cost(low: int, high: int) -> int:
+        if high - low <= max(1, int(low * 0.10)):
+            return 0
+        key = (low, high)
+        if key in cache:
+            return cache[key]
+        midpoint = (low + high) // 2
+        if midpoint == low:
+            cache[key] = 0
+            return 0
+        cost = level_cost(midpoint) + max(
+            binary_cost(midpoint, high), binary_cost(low, midpoint)
+        )
+        cache[key] = cost
+        return cost
+
+    worst = 0
+    prefix = 0
+    for index, concurrency in enumerate(planned):
+        prefix += level_cost(concurrency)
+        low = planned[index - 1] if index > 0 else 1
+        worst = max(worst, prefix + binary_cost(low, concurrency))
+    return worst
+
+
 @dataclass
 class ProbeResult:
     ok: bool
@@ -116,12 +179,9 @@ def run_probe(
     stream_used = stream
     measured: dict[int, Level | None] = {}
     completed: set[int] = set()
-    planned: set[int] = set(levels)
-    if adaptive:
-        candidate = 1
-        while candidate <= max_concurrency:
-            planned.add(candidate)
-            candidate *= 2
+    planned: set[int] = (
+        _adaptive_planned_levels(levels, max_concurrency) if adaptive else set(levels)
+    )
 
     def emit(stage: str, concurrency: int | None) -> None:
         if progress is not None:

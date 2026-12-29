@@ -239,13 +239,17 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
     async with sessions() as session:
         row = await session.get(PlanningJob, identifier)
         inputs, previous, kind, cancelled = row.payload, row.state, row.kind, row.cancel_requested
+        previous_result = dict(getattr(row, "result", None) or {})
+        local_plan = kind == "plan" and (
+            previous == "pending" or previous_result.get("execution_mode") == "local"
+        )
         if previous not in {"pending", "running"} and not (previous == "unresolved" and cancelled):
             return
         if kind == "preflight" and cancelled:
             await reconcile_cancelled(sessions, settings, identifier, inputs["tasks"])
             await set_job(sessions, identifier, state="cancelled")
             return
-        if cancelled and previous == "pending":
+        if cancelled and (previous == "pending" or local_plan):
             await set_job(sessions, identifier, state="cancelled")
             return
         isolated_preflight = (
@@ -538,13 +542,18 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
         if not snapshot or not snapshot.payload.get("planner_ready"):
             raise ValueError("Fresh pinned container preflight required")
         key = str(identifier)
-        if previous == "pending":
+        if local_plan:
             async with sessions() as session:
                 pending_row = await session.get(PlanningJob, identifier)
                 if pending_row and pending_row.cancel_requested:
                     await set_job(sessions, identifier, state="cancelled")
                     return
-            await set_job(sessions, identifier, state="running")
+            await set_job(
+                sessions,
+                identifier,
+                state="running",
+                result={"execution_mode": "local"},
+            )
             # Planning is a pure calculation over the already-fetched compact
             # history and throughput curve. Running it in-process avoids a
             # remote planning-container round trip, which otherwise dominates

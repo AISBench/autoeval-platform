@@ -311,7 +311,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const autoPlanAttemptRef = useRef(0);
   const autoPlanIntentRef = useRef<{ body: string; key: string } | null>(null);
   const curveVersionRef = useRef(0);
-  const autoProbeGrantRef = useRef<{ checkRequest: number; curveVersion: number } | null>(null);
+  const autoProbeGrantRef = useRef<{ checkRequest: number; curveVersion: number; totalConcurrency: number } | null>(null);
   const autoProbeContextRef = useRef<{ key: string; checkRequest: number; curveVersion: number } | null>(null);
   const currentCurveRef = useRef("");
   const currentCheckRequestRef = useRef(0);
@@ -728,11 +728,13 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     const current = latestAutoProbe.current;
     if (!current.ready || !current.validTotalConcurrency || current.invalidRepeat || current.curve || !current.target || !current.resource) return;
     const grant = autoProbeGrantRef.current;
-    if (!grant || grant.checkRequest !== current.checkRequest || grant.curveVersion !== curveVersionRef.current) return;
+    if (!grant || grant.checkRequest !== current.checkRequest || grant.curveVersion !== curveVersionRef.current || grant.totalConcurrency !== current.totalConcurrencyValue) return;
     const key = current.autoProbeKey;
     if (autoProbeAttemptedRef.current === key) return;
     autoProbeAttemptedRef.current = key;
-    autoProbeContextRef.current = { key, checkRequest: grant.checkRequest, curveVersion: grant.curveVersion };
+    const context = { key, checkRequest: grant.checkRequest, curveVersion: grant.curveVersion };
+    autoProbeContextRef.current = context;
+    autoProbeGrantRef.current = null;
     const concurrency = [current.totalConcurrencyValue];
     const promptTokens = Number.isInteger(current.promptTokens) && current.promptTokens >= 1 && current.promptTokens <= 4096 ? current.promptTokens : 512;
     const maxTokens = Number.isInteger(current.maxTokens) && current.maxTokens >= 1 && current.maxTokens <= 4096 ? current.maxTokens : 512;
@@ -753,7 +755,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     setAutoProbeMessage(`正在按总并发 ${current.totalConcurrencyValue} 自动探测吞吐曲线…`);
     try {
       const next = await apiPost<Job>("/planning/probes", body, autoProbeIntentRef.current.key);
-      if (latestAutoProbe.current.autoProbeKey !== key || latestAutoProbe.current.curve || autoProbeGrantRef.current?.curveVersion !== curveVersionRef.current) {
+      if (latestAutoProbe.current.autoProbeKey !== key || latestAutoProbe.current.curve || autoProbeContextRef.current !== context) {
         if (["pending", "running"].includes(next.state)) {
           void apiPost(`/planning/probes/${next.id}/cancel`, {}).catch(() => {});
         }
@@ -1085,7 +1087,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     <h2>3. 环境检查</h2>
 
     <div className="planning-actions">
-      <button disabled={busy || !ready || checking} onClick={() => { const nextCheck = checkRequest + 1; requestedCheck.current = preflightFingerprint; autoProbeGrantRef.current = curve ? null : { checkRequest: nextCheck, curveVersion: curveVersionRef.current }; setCheckRequest(nextCheck); }}>{checking ? "正在检查…" : preflight || checkExpired || checkError ? "重新检查" : "环境检查"}</button>
+      <button disabled={busy || !ready || checking} onClick={() => { const nextCheck = checkRequest + 1; requestedCheck.current = preflightFingerprint; autoProbeGrantRef.current = curve ? null : { checkRequest: nextCheck, curveVersion: curveVersionRef.current, totalConcurrency: validTotalConcurrency ? totalConcurrencyValue : NaN }; setCheckRequest(nextCheck); }}>{checking ? "正在检查…" : preflight || checkExpired || checkError ? "重新检查" : "环境检查"}</button>
       <label className="inline planning-total-concurrency"><span>总并发数</span><input aria-label="总并发数" type="number" min={1} max={1024} step={1} value={totalConcurrency} onChange={event => setTotalConcurrency(event.target.value)} /></label>
       <p className="muted">{!ready ? (blocker || "请先完成数据集配置和服务器选择。") : "环境检查通过后，按上方总并发数探测吞吐曲线并自动规划；探测只覆盖该预设并发，不再二分寻找最优并发。"}</p>
     </div>

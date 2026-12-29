@@ -386,6 +386,27 @@ def test_pier_planning_matches_execution_resource_demand(tmp_path):
     assert fits(demand_for(item), {}, node)
 
 
+def test_agent_resource_cap_above_total_concurrency_keeps_feasible_candidates(tmp_path):
+    inputs = _pier_inputs("deepswe", count=64)
+    inputs["total_concurrency"] = 8
+    node = _node_snapshot(cpu=31, mem=131072, disk=200, networks=10)
+    snapshot = {**node, "task_resources": {"deepswe": node}}
+    curve = {
+        "source": "probe",
+        "levels": [{"concurrency": 64, "decode_tps": 1000.0, "ttft_sec": 0.1, "error_rate": 0.0}],
+    }
+    report = calculate(
+        inputs,
+        curve,
+        snapshot,
+        [],
+        tmp_path / "agent-total-cap",
+        recommend=True,
+    )
+    assert report["conditional"] is False
+    assert 1 <= report["plan"]["case_concurrency"]["deepswe"] <= 8
+
+
 def test_multi_node_plan_respects_each_assigned_node_capacity(tmp_path):
     from autoeval.evaluation.resource_allocation import demand_for, fits
 

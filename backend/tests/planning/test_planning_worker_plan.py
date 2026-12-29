@@ -209,6 +209,89 @@ async def test_plan_wait_verifies_completed_preflight_snapshot_id(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_plan_local_running_restart_reuses_local_execution_without_remote_status(monkeypatch):
+    identifier = uuid.uuid4()
+    job = SimpleNamespace(
+        payload=_inputs(),
+        state="running",
+        kind="plan",
+        cancel_requested=False,
+        result={"execution_mode": "local"},
+    )
+    curve = SimpleNamespace(payload={"curve": {"decode_tps": 100, "max_concurrency": 4}})
+    session = _Session(job, curve)
+    adapter = SimpleNamespace(
+        submit=AsyncMock(),
+        cancel=AsyncMock(),
+        status=AsyncMock(),
+        collect=AsyncMock(),
+        cleanup=AsyncMock(),
+    )
+    set_job = AsyncMock()
+    monkeypatch.setattr(planning_worker, "transport", AsyncMock(return_value=adapter))
+    monkeypatch.setattr(planning_worker, "current_preflight", AsyncMock(return_value=_snapshot()))
+    monkeypatch.setattr(planning_worker, "set_job", set_job)
+    monkeypatch.setattr(
+        planning_worker, "artifact", AsyncMock(return_value=SimpleNamespace(id="artifact-id"))
+    )
+    calls = []
+
+    def calculate(*args, **kwargs):
+        calls.append(args)
+        return {"plan": {}}
+
+    monkeypatch.setattr("autoeval.planning.planning_engine.calculate", calculate)
+
+    await planning_worker.execute_job(_sessions(session), SimpleNamespace(), identifier)
+
+    assert len(calls) == 1
+    adapter.status.assert_not_awaited()
+    adapter.cleanup.assert_not_awaited()
+    assert any(call.kwargs.get("state") == "completed" for call in set_job.await_args_list)
+    assert any(
+        (call.kwargs.get("result") or {}).get("execution_mode") == "local"
+        for call in set_job.await_args_list
+    )
+
+
+@pytest.mark.asyncio
+async def test_plan_local_running_restart_cancel_skips_calculate_and_remote(monkeypatch):
+    identifier = uuid.uuid4()
+    job = SimpleNamespace(
+        payload=_inputs(),
+        state="running",
+        kind="plan",
+        cancel_requested=True,
+        result={"execution_mode": "local"},
+    )
+    curve = SimpleNamespace(payload={"curve": {"decode_tps": 100, "max_concurrency": 4}})
+    session = _Session(job, curve)
+    adapter = SimpleNamespace(
+        submit=AsyncMock(),
+        cancel=AsyncMock(),
+        status=AsyncMock(),
+        collect=AsyncMock(),
+        cleanup=AsyncMock(),
+    )
+    set_job = AsyncMock()
+    monkeypatch.setattr(planning_worker, "transport", AsyncMock(return_value=adapter))
+    monkeypatch.setattr(planning_worker, "current_preflight", AsyncMock(return_value=_snapshot()))
+    monkeypatch.setattr(planning_worker, "set_job", set_job)
+    monkeypatch.setattr(
+        planning_worker, "artifact", AsyncMock(return_value=SimpleNamespace(id="artifact-id"))
+    )
+    calculate = AsyncMock()
+    monkeypatch.setattr("autoeval.planning.planning_engine.calculate", calculate)
+
+    await planning_worker.execute_job(_sessions(session), SimpleNamespace(), identifier)
+
+    calculate.assert_not_awaited()
+    adapter.status.assert_not_awaited()
+    adapter.cancel.assert_not_awaited()
+    assert any(call.kwargs.get("state") == "cancelled" for call in set_job.await_args_list)
+
+
+@pytest.mark.asyncio
 async def test_plan_history_query_reads_only_needed_columns_and_filters_real_runs(monkeypatch):
     from datetime import UTC, datetime
 

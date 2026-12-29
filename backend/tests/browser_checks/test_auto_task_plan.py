@@ -340,6 +340,23 @@ def test_auto_probe_failure_alerts_user_and_skips_plan(browser_page):
     page.screenshot(path=artifacts / "auto-probe-failed.png", full_page=True)
 
 
+def test_editing_total_after_auto_probe_failure_does_not_restart_probe(browser_page):
+    page, url, artifacts = browser_page
+    writes = _setup(page, with_curve=False, probe_mode="failed")
+    _prepare_console(page, url, with_curve=False)
+    page.get_by_role("button", name="环境检查", exact=True).click()
+    expect(page.get_by_text("自动吞吐探测失败", exact=False)).to_be_visible(timeout=15000)
+    probes = [body for path, body in writes if path == "/planning/probes"]
+    assert len(probes) == 1
+    assert probes[0]["concurrency"] == [8]
+    page.get_by_label("总并发数", exact=True).fill("16")
+    page.wait_for_timeout(1200)
+    probes_after = [body for path, body in writes if path == "/planning/probes"]
+    assert len(probes_after) == 1
+    assert not [path for path, _ in writes if path == "/planning/plans"]
+    page.screenshot(path=artifacts / "auto-probe-total-edit-no-restart.png", full_page=True)
+
+
 def test_auto_probe_start_error_alerts_user(browser_page):
     page, url, artifacts = browser_page
     writes = _setup(page, with_curve=False, probe_mode="start_error")
