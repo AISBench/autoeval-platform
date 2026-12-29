@@ -61,6 +61,7 @@ class MemoryStore:
         }
 
 
+@pytest.mark.smoke("offline")
 @pytest.mark.asyncio
 async def test_native_outputs_archive_csv_and_preserve_early_eos(tmp_path, monkeypatch):
     root = tmp_path / "performances/autoeval"
@@ -228,6 +229,7 @@ async def test_smoke_preserves_native_verdict_and_missing_results(tmp_path, monk
     assert report_task_type({"task_type": "performance"}) == "performance"
 
 
+@pytest.mark.smoke("postgres")
 @pytest.mark.usefixtures("core_postgres_url")
 async def test_performance_submission_and_report_catalog_postgres(tmp_path, monkeypatch):
     import httpx

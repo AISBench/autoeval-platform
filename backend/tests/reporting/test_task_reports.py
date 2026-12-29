@@ -163,6 +163,7 @@ def partial_agent():
     return body, task
 
 
+@pytest.mark.smoke("offline")
 def test_observed_failed_cases_count_as_zero_only_for_complete_manifest():
     body, task = partial_agent()
     summary = tr.scored_summary(canonical_manifest(body), task)
@@ -473,6 +474,7 @@ def test_follow_up_requires_all_frozen_attempts():
     assert complete["metric_conversion"] == "verified_harbor_trial_accuracy"
 
 
+@pytest.mark.smoke("offline")
 async def test_one_report_multiple_datasets_idempotent_and_integrity(monkeypatch):
     task, original, native = inputs()
     abody, _ = tr.restore_native_scores(original, task, native)

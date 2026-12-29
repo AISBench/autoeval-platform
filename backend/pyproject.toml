@@ -39,6 +39,7 @@ autoeval-planner = "autoeval_planner.cli:main"
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = ["smoke(group): fast platform checks (offline, postgres or browser)"]
 
 [tool.ruff]
 target-version = "py312"

@@ -124,6 +124,7 @@ async def test_initial_detail_projects_current_native_dataset_summary(validity):
     assert data["datasets"][0]["state"] == "failed"
 
 
+@pytest.mark.smoke("offline")
 @pytest.mark.parametrize("observed,total", [(5, 5), (111, 113), (0, 5)])
 def test_terminal_progress_uses_archived_samples(observed, total):
     from autoeval.evaluation.sample_progress import with_terminal_progress
@@ -242,6 +243,7 @@ async def test_final_form_rejects_invalid_execution_inputs(monkeypatch, failure,
     assert compiled["config"]["params"]["batch_size"] == 1
 
 
+@pytest.mark.smoke("postgres")
 @pytest.mark.usefixtures("core_postgres_url")
 async def test_unified_tasks_isolated_postgres(monkeypatch):
     # Dedicated temporary DB: the running development dispatcher cannot see these intents.
@@ -342,7 +344,7 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                 return SimpleNamespace(
                     sha256="b" * 64,
                     payload={
-                        "execution_ready": True,
+                        "execution_ready": ready,
                         "execution_templates": {
                             task["task_id"]: task["execution_template"] for task in inputs["tasks"]
                         },
@@ -372,6 +374,15 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                         headers={"Idempotency-Key": key},
                     )
 
+                ready = False
+                blocked = await send("same-intent", body)
+                assert blocked.status_code == 409
+                assert "preflight" in blocked.json()["error"]["message"]
+                async with app.state.sessions() as session:
+                    for model in (EvaluationRun, Outbox):
+                        assert await session.scalar(select(func.count()).select_from(model)) == 0
+
+                ready = True
                 a, b = await asyncio.gather(send("same-intent", body), send("same-intent", body))
                 assert a.status_code == b.status_code == 202, (a.text, b.text)
                 rid = a.json()["data"]["run_id"]

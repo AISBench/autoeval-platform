@@ -44,6 +44,7 @@ def test_production_modes_are_explicit():
     )
 
 
+@pytest.mark.smoke("postgres")
 async def test_first_admin_login_and_duplicate_refusal(core_postgres_url):
     settings = production(auth_mode="password", database_url=core_postgres_url)
     engine, _ = create_database(settings)
