@@ -334,13 +334,16 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
             <tbody>{rows.map((row) => {
               const status = STATUS[row.state] ?? { label: "待确认", tone: "pending" };
               const identity = JSON.stringify([row.dataset_key, row.repeat_index, row.sample_id, row.attempt_no, row.round_no]);
-              const open = replyDetails && !revision && (expanded === identity || (expanded === "auto" && !!replyFilter && total === 1));
+              const provisional = row.observed_only || row.state === "started" || row.id.startsWith("live:");
+              const canView = replyDetails && !revision && (!provisional ||
+                !!(row.dataset_key && row.sample_id && row.repeat_index && row.attempt_no && row.round_no));
+              const open = canView && (expanded === identity || (expanded === "auto" && !!replyFilter && total === 1));
               return <Fragment key={identity}>
                 <tr>
                   {row.observed_only && onBatchRetry ? <td/> : selectionCell(row)}
                   {sampleCell(row)}
                   <td>{row.round_no != null && `第 ${row.round_no} 轮 · `}第 {row.attempt_no} 次
-                    {replyDetails && !revision && <small className="case-cell-note"><button className="link" aria-haspopup="dialog" aria-expanded={open}
+                    {canView && <small className="case-cell-note"><button className="link" aria-haspopup="dialog" aria-expanded={open}
                       onClick={() => setExpanded(open ? null : identity)}>{open ? "收起回复" : row.reply_count === 0 ? "查看尝试汇总" : "查看回复"}{row.reply_count != null && row.reply_count > 0 && `（${row.reply_count}）`}</button></small>}
                   </td>
                   <td>
@@ -363,7 +366,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
                 {open && <ManagementDrawer title="回复明细" open hideTrigger onOpenChange={value => { if (!value) setExpanded(null); }}>
                   <CaseReplies key={JSON.stringify([identity,replyFilter])} runId={initialRun} live={live}
                     dataset={row.dataset_key} repeatIndex={row.repeat_index} sample={row.sample_id} attempt={row.attempt_no} round={row.round_no}
-                    executionId={row.observed_only || row.state === "started" ? undefined : row.id}
+                    executionId={provisional ? undefined : row.id}
                     metric={replyFilter?.metric ?? "all"} basis={replyFilter?.basis ?? "all"}/>
                 </ManagementDrawer>}
               </Fragment>;

@@ -2328,10 +2328,10 @@ export interface paths {
         put?: never;
         /**
          * Review
-         * @description Mark one immutable report as an approved history source; never edits evidence.
+         * @description 按子任务审核报告历史来源；不修改报告证据本身。
          *
-         *     仅管理员可审核（approve）或撤销（revoke）；操作人与操作结果写入审计与
-         *     报告字段，普通用户调用会被角色守卫以 403 拒绝。
+         *     单子任务报告可沿用无 dataset_key 的旧调用；多子任务报告必须指定
+         *     dataset_key 与 repeat_index，避免把整个大任务一次性录入/排除。
          */
         post: operations["review_api_autoeval_v1_reports__report_id__review_post"];
         delete?: never;
@@ -4643,6 +4643,14 @@ export interface components {
             reviewed_at?: string | null;
             /** Review Note */
             review_note?: string | null;
+            /** Subtask Reviews */
+            subtask_reviews?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Subtask Review Targets */
+            subtask_review_targets?: {
+                [key: string]: unknown;
+            }[] | null;
         };
         /** ResolveVersion */
         ResolveVersion: {
@@ -4676,6 +4684,8 @@ export interface components {
             manifest_ids?: string[] | null;
             /** Blocking Reasons */
             blocking_reasons?: string[];
+            /** Subcommand */
+            subcommand?: string | null;
             /**
              * Version Id
              * Format: uuid
@@ -4711,6 +4721,10 @@ export interface components {
             decision: "approve" | "revoke";
             /** Note */
             note?: string | null;
+            /** Dataset Key */
+            dataset_key?: string | null;
+            /** Repeat Index */
+            repeat_index?: number | null;
         };
         /** RoundDatasetConfig */
         RoundDatasetConfig: {

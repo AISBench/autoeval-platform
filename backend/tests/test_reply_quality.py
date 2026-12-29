@@ -544,9 +544,9 @@ async def test_harbor_history_only_compares_matching_generation(monkeypatch, key
         "_section_cases_async",
         AsyncMock(return_value=({"A": {"score": 0, "attempt_no": 1}}, None)),
     )
-    ids, scores = await badcases.comparable_history(None, None, reports, "AutomationBench", view)
-    assert ids == ["matching"]
-    assert [row["score"] for row in scores["A"]] == [0]
+    history = await badcases.comparable_history(None, None, reports, "AutomationBench", view)
+    assert history["report_ids"] == ["matching"]
+    assert [row["score"] for row in history["scores"]["A"]] == [0]
 
 
 def test_quality_attempts_handles_unavailable_report(monkeypatch):
@@ -674,3 +674,46 @@ async def test_harbor_scan_to_published_sample_ids(tmp_path, monkeypatch, subcom
     assert len(snapshots) == 2
     await obs.publish_lifecycle(sessions, None, binding.run_id, child, "completed", final=True)
     assert binding.latest["finished_sample_ids"] == ["sample-b"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_partial_callback_matches_only_second_response(monkeypatch):
+    from autoeval_runtime.answer_quality import response_key
+
+    job = SimpleNamespace(id="child", payload={"dataset": "DeepSWE"})
+    monkeypatch.setattr(
+        "autoeval.evaluation.reply_quality.jobs_by_round", AsyncMock(return_value=[(1, job)])
+    )
+    stamp = datetime.now(UTC)
+    group = {
+        "sample": "A",
+        "trial": "trial",
+        "attempt": 1,
+        "replies": [
+            {
+                **reply({"finish_reason": "length", "output_tokens": 0}),
+                "response_key": response_key("b"),
+            }
+        ],
+    }
+    observations = merge_observations([], [group], stamp.isoformat())
+    monitor = SimpleNamespace(
+        identity={"child_id": "child"}, latest={"answer_observations": observations}
+    )
+    record = SimpleNamespace(
+        id="case",
+        dataset_key="DeepSWE",
+        sample_id="A",
+        attempt_no=1,
+        finished_at=stamp,
+        tool_metadata={
+            "quality_trial": "trial",
+            "quality_replies": [
+                {"tokens": 8, "response_key": response_key("a")},
+                {"tokens": 0, "response_key": response_key("b")},
+            ],
+        },
+    )
+    session = SimpleNamespace(scalars=AsyncMock(side_effect=[[monitor], [record]]))
+    rows = await quality_rows(session, None, SimpleNamespace(id="run", state="cancelled"), "latest")
+    assert [(r.tokens, r.reason) for r in rows] == [(8, None), (0, "length")]

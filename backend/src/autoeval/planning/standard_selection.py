@@ -296,6 +296,7 @@ class ResolveVersion(Strict):
 
 
 class ResolvedDataset(ConfiguredDataset):
+    subcommand: str | None = None
     version_id: uuid.UUID
     manifest_id: uuid.UUID
     manifest_name: str
@@ -372,6 +373,7 @@ async def resolve_custom_config(body: ResolveVersion, request: Request):
                 if compiled["blocking_reasons"]:
                     row.blocking_reasons = compiled["blocking_reasons"]
                     continue
+                row.subcommand = compiled["config"]["subcommand"]
                 standard_values = apply_custom_parameters(
                     compiled,
                     read_repository_config(source.payload["files"]["standard_config.json"]),

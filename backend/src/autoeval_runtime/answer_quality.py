@@ -232,8 +232,6 @@ def live_trials(output, journal, contract):
     for group in by_trial.values():
         # The journal is cumulative. Positions can change when a missing event arrives.
         group["complete_snapshot"] = True
-        for row in group["replies"]:
-            row.pop("response_key", None)
     return list(by_trial.values())
 
 

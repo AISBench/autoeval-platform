@@ -302,10 +302,14 @@ def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeyp
     app = create_app(
         Settings(environment="test", auth_mode="local", database_url=core_postgres_url)
     )
+    previews = []
     saved = []
     resolved = []
     node = uuid4()
     if pier:
+        monkeypatch.setattr(
+            "autoeval.resources.runtime_selection.preflight_selection", AsyncMock(return_value=None)
+        )
         monkeypatch.setattr(
             "autoeval.planning.standard_selection.registered_resources",
             AsyncMock(return_value={node}),
@@ -352,6 +356,8 @@ def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeyp
                 if request.method == "POST":
                     if path == "/test-configs":
                         saved.append(response)
+                    elif path == "/planning/resources/preview":
+                        previews.append(response)
                     elif path == "/planning/resolve-custom-config":
                         resolved.append(response)
                 route.fulfill(status=response.status_code, json=response.json())
@@ -457,7 +463,10 @@ def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeyp
         expect(page.get_by_text("全量 · full · 7 个样本")).to_be_visible()
         if pier:
             expect(page.get_by_text("Pier · 使用标准输入的模型设置")).to_be_visible()
-            expect(page.get_by_text("/data/pier/tasks", exact=False).first).to_be_visible()
+            expect(page.get_by_text("/data/pier/tasks", exact=False).first).to_be_visible(
+                timeout=15000
+            )
+            assert previews[-1].json()["data"][0]["execution_mode"] == result["subcommand"]
             expect(page.get_by_text("DeepSWE 3", exact=True)).to_be_visible()
             print(
                 "Pier preview",
@@ -468,3 +477,68 @@ def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeyp
             page.screenshot(path=artifacts / f"pier-console-{theme}.png")
         else:
             page.screenshot(path=artifacts / f"console-{theme}.png", full_page=True)
+
+
+def test_new_drawer_service_keeps_unbound_launch_for_same_model(browser_page):
+    page, url, _ = browser_page
+    page.add_init_script("""history.replaceState({customConfigLaunch: {
+        versionId:'v1',name:'首个服务验证',scopes:{GPQA:'lite'},versionLabel:'第一版',modelId:'model',datasets:['GPQA']
+    }},'')""")
+    available = []
+    resolutions = []
+
+    def api(route):
+        path = urlparse(route.request.url).path.split("/v1")[-1]
+        data = []
+        if path == "/auth/me":
+            data = {
+                "id": "fixture",
+                "login": "fixture",
+                "display_name": "Test",
+                "role": "regular",
+                "provider": "local",
+            }
+        elif path == "/system/capabilities":
+            data = {"workspace_mode": "single", "foundation": True}
+        elif path == "/target-bindings":
+            data = available
+        elif path == "/planning/options":
+            data = {"compilations": [], "manifests": [], "curves": []}
+        elif path == "/planning/active-probe":
+            data = None
+        elif path == "/planning/resolve-custom-config":
+            resolutions.append(route.request.post_data_json)
+            data = [
+                {
+                    "dataset": "GPQA",
+                    "version_id": "v1",
+                    "scope": "lite",
+                    "sample_count": 5,
+                    "manifest_name": "首个服务",
+                    "manifest_id": "five",
+                    "compilation_id": "custom",
+                    "parameters": {"output": 2048, "concurrency": 2},
+                    "blocking_reasons": [],
+                }
+            ]
+        route.fulfill(json={"data": data, "next_offset": None})
+
+    page.route("**/api/autoeval/v1/**", api)
+    page.goto(url + "/#console")
+    page.get_by_label("规划模型服务", exact=True).click()
+    expect(page.get_by_text("暂无匹配选项", exact=True)).to_be_visible()
+    available.append(
+        {
+            "id": "new",
+            "model_id": "model",
+            "remote_model": "model",
+            "service_name": "new",
+            "model_key": "model",
+            "base_url": "https://fixture.invalid",
+        }
+    )
+    page.get_by_role("button", name="新增模型服务", exact=True).click()
+    page.get_by_role("button", name="使用此服务", exact=True).click()
+    expect(page.get_by_text("Lite · 首个服务 · 5 个样本")).to_be_visible()
+    assert resolutions[-1]["config_version_id"] == "v1"
+    assert resolutions[-1]["target_id"] == "new"

@@ -315,7 +315,7 @@ async def archive_output(
         await asyncio.to_thread(write_manifest, settings, key, raw)
         from autoeval_runtime.answer_quality import agent_output_total, archived_replies
 
-        agent = json.loads(raw).get("subcommand") == "harbor_agent"
+        agent = TOOLS[json.loads(raw)["subcommand"]].uses_trials
         for case, evidence, evidence_sha in pending:
             identifier = uuid.uuid4()
             evidence_key = f"case-evidence/{run_id}/{identifier}/{evidence_sha}.json"

@@ -106,9 +106,12 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
         source_input = await session.get(StandardInputVersion, compilation.input_id)
         if source_input.benchmark != ("GPQA_Diamond" if spec.dataset == "GPQA" else spec.dataset):
             raise HTTPException(422, "Compilation dataset identity mismatch")
-        if spec.concurrency is not None:
+        concurrency = spec.concurrency
+        if concurrency is None and custom and compiled_config.get("subcommand") == "harbor_agent":
+            concurrency = compiled_config["params"]["n_concurrent_trials"]
+        if concurrency is not None:
             try:
-                compiled = apply_concurrency(compiled, spec.concurrency)
+                compiled = apply_concurrency(compiled, concurrency)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
         config = compiled["config"]

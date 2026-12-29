@@ -247,9 +247,10 @@ export function TaskPlanning({ poolRevision, onManagePool, initialVersion, initi
   const [launch] = useState(initialVersion);
   const [target, setTarget] = useState(launch ? "" : initialTarget);
   const [managingServices, setManagingServices] = useState(false);
-  function changeService(id: string) {
-    const next = targets.rows.find(t => t.id === id);
-    if (next?.model_id !== (currentService?.model_id || pendingModel)) {
+  function changeService(id: string, modelId?: string) {
+    const nextModel = modelId ?? targets.rows.find(t => t.id === id)?.model_id;
+    const previousModel = currentService?.model_id || pendingModel;
+    if (nextModel && previousModel && nextModel !== previousModel) {
       if (Object.keys(sources).length) setConfigNotice("已移除其他模型的自定义版本，请重新选择。");
       setEnabled(rows => rows.filter(d => !sources[d]));
       setSources({});
@@ -258,8 +259,8 @@ export function TaskPlanning({ poolRevision, onManagePool, initialVersion, initi
     setSelection({});
     setConcurrency({});
   }
-  function useService(id: string) {
-    changeService(id);
+  function useService(id: string, modelId?: string) {
+    changeService(id, modelId);
     setAddingService(false);
     setManagingServices(false);
     targets.retry();
@@ -1080,7 +1081,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialVersion, initi
         <td>{d}</td>
         <td data-label="执行配置">
           {sources[d] ? <div><strong>自定义 · {sources[d].name}{sources[d].versionLabel && " · " + sources[d].versionLabel}</strong>
-            {resolved[d]?.row && (resolved[d].row?.parameters.output == null ? <small>Pier · 使用标准输入的模型设置</small> : <small>输出上限 {String(resolved[d].row?.parameters.output)} Token · 温度 {String(resolved[d].row?.parameters.temperature)} · top_p {String(resolved[d].row?.parameters.top_p)}</small>)}
+            {resolved[d]?.row && (resolved[d].row?.subcommand === "pier_agent" ? <small>Pier · 使用标准输入的模型设置</small> : <small>输出上限 {String(resolved[d].row?.parameters.output)} Token · 温度 {String(resolved[d].row?.parameters.temperature)} · top_p {String(resolved[d].row?.parameters.top_p)}</small>)}
             <small role="status">{resolved[d]?.error || resolved[d]?.row?.blocking_reasons?.map(missingLabel).join("、") || (!resolved[d] && (target ? "正在解析…" : "待选择模型服务"))}</small>
             <button type="button" className="link" onClick={() => clearSource(d)}>切换到标准配置</button>
           </div> : <>

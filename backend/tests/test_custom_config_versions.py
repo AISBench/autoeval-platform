@@ -540,7 +540,7 @@ def test_custom_and_batch_lock_shared_inputs_in_same_order(monkeypatch, core_pos
 @pytest.mark.parametrize(
     "dataset,built_in", [("GPQA", True), ("DeepSWE", True), ("DeepSWE", False)]
 )
-def test_repository_templates_and_agent_defaults(core_postgres_url, dataset, built_in):
+def test_repository_templates_and_agent_defaults(core_postgres_url, dataset, built_in, monkeypatch):
     from autoeval.catalog.adaptor_versions import DEEPSWE_ADAPTOR
 
     app = create_app(
@@ -595,6 +595,52 @@ def test_repository_templates_and_agent_defaults(core_postgres_url, dataset, bui
         actual = compiled["config"]["params"]
         assert actual["max_num_workers"] == (1 if built_in else 3)
         if dataset == "DeepSWE":
+            assert row["subcommand"] == "harbor_agent"
+            monkeypatch.setattr(
+                "autoeval.resources.runtime_selection.preflight_selection",
+                AsyncMock(return_value=None),
+            )
+            monkeypatch.setattr(
+                "autoeval.planning.planning_transport.select_execution_template",
+                lambda settings, candidates, supported, task: (
+                    str(candidates[0]),
+                    {"image_id": "fixture", "readonly_mounts": []},
+                ),
+            )
+            monkeypatch.setattr(
+                "autoeval.evaluation.inputs.read_manifest",
+                lambda settings, m: {
+                    "samples": [
+                        {"sample_id": f"id-{i}", "sha256": digest(i)} for i in range(m.sample_count)
+                    ]
+                },
+            )
+
+            async def verify():
+                plan = PlanInput(
+                    target_id=targets[0],
+                    resource_kind="customer_ssh",
+                    resource_id=uuid.uuid4(),
+                    tasks=[
+                        {
+                            "dataset": dataset,
+                            "task_id": "agent",
+                            "manifest_id": row["manifest_id"],
+                            "compilation_id": row["compilation_id"],
+                        }
+                    ],
+                )
+                async with app.state.sessions() as db:
+                    default = await resolve_inputs(db, app.state.settings, plan)
+                    plan.tasks[0].concurrency = 2
+                    explicit = await resolve_inputs(db, app.state.settings, plan)
+                    assert default["tasks"][0]["compilation"] == explicit["tasks"][0]["compilation"]
+                    assert (
+                        default["tasks"][0]["compilation"]["config"]["params"]["max_num_workers"]
+                        == 1
+                    )
+
+            client.portal.call(verify)
             assert compiled["adaptor_revision"] == DEEPSWE_ADAPTOR
             assert actual["deps_path"].endswith("mini-swe-agent.tar.gz")
             assert actual["llm_kwargs"] == {"temperature": 1, "top_p": 1, "max_tokens": 2048}
@@ -640,6 +686,7 @@ def test_pier_scoped_profile_survives_derived_compilation(core_postgres_url, mon
         assert resolved.status_code == 200, resolved.text
         row = resolved.json()["data"][0]
         assert row["compilation_id"] and not row["blocking_reasons"], row
+        assert row["subcommand"] == "pier_agent"
         assert row["parameters"] == body["items"]["DeepSWE"]
         plan = PlanInput(
             target_id=targets[0],

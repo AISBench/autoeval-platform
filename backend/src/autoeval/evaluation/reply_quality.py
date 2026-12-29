@@ -1,6 +1,7 @@
 """Per-reply metrics from this execution's monitor and archived case evidence."""
 
 import asyncio
+import re
 from collections import defaultdict
 from datetime import datetime
 
@@ -15,6 +16,7 @@ from autoeval.reporting.models import CaseExecutionRecord, UnifiedArtifact, Unif
 from autoeval_runtime.answer_quality import (
     agent_output_total,
     archived_replies,
+    combine_streams,
     measured,
     merge_reply,
 )
@@ -113,6 +115,9 @@ def merge_observations(old, observed, stamp):
                 },
                 "observed_at": safe_stamp(value.get("observed_at")),
             }
+            identifier = value.get("response_key")
+            if isinstance(identifier, str) and re.fullmatch("[0-9a-f]{64}", identifier):
+                row["response_key"] = identifier
             if not row["observed_at"]:
                 old = prev[i] if i < len(prev) else None
                 if old and (not snapshot or {**row, "observed_at": old["observed_at"]} == old):
@@ -285,6 +290,12 @@ async def quality_rows(session, settings, run, basis, *, dataset_key=None, sampl
         stamp = record.finished_at.isoformat() if record.finished_at else None
         if agent and meta.get("quality_snapshot"):
             previous = []
+        if agent and replies and previous:
+            # Cancellation can leave only the last callback. Join within the trial
+            # before assigning display numbers, never by the callback's position.
+            callbacks = [{**item, "source": "mixed"} for item in previous]
+            replies = combine_streams(replies, callbacks)
+            previous = []
         merged = list(previous)
         for i, reply in enumerate(replies or []):
             live = previous[i] if i < len(previous) else {}
@@ -295,7 +306,7 @@ async def quality_rows(session, settings, run, basis, *, dataset_key=None, sampl
             )
             row = {
                 **merge_reply(live, values),
-                "source": "mixed" if supplemented else "archived",
+                "source": "mixed" if supplemented else reply.get("source", "archived"),
                 "observed_at": safe_stamp(reply.get("observed_at"))
                 or live.get("observed_at")
                 or stamp,

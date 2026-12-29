@@ -299,7 +299,8 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
                           items: Object.keys(items),
                           data: { ...target?.data, [versionName.trim()]: structuredClone(items) },
                         };
-                        setProfiles(target ? profiles.map((p) => p.id === key ? saved : p) : [...profiles, saved]);
+                        setProfiles(target ? profiles.map((p) => p.id === key ? saved : p) : [saved, ...profiles]);
+                        setPage(1);
                         setVersions(current => ({...current, [key]: versionName.trim()}));
                         setUnboundOnly(false);
                         setEditing(null);
