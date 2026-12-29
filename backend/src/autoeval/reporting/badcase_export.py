@@ -399,8 +399,8 @@ def readme(data, body, count):
             f"- 导出范围：`{body.scope}`，共 `{count}` 个 case",
             f"- 子任务：{subtasks}",
             (
-                "- 历史来源：同模型服务、同数据集、同清单、同工具版本、同执行参数、同重复序号的完整真实历史报告；"
-                "已审核报告优先，未撤销的待审核历史结果同样参与对比，已撤销报告不参与。"
+                "- 历史来源：标准配置（standard_config.json 摘要、来源模型与数据集）一致且已审核的完整真实历史报告；"
+                "待审核需先确认有效历史，已撤销报告不参与。"
             ),
             "- 本包不包含 API Key、Authorization、密码、凭据引用或模型服务地址。",
             "",
@@ -789,7 +789,7 @@ async def build_package(session, settings, run_id, body):
                     "analysis_prompt": "ANALYSIS_PROMPT.md",
                     "redactions": ["credentials", "base_url"],
                     "notes": [
-                        "历史包含同配置、未撤销的完整真实历史结果（已审核优先，待审核结果默认参与）",
+                        "历史包含标准配置一致且已审核的完整真实历史结果（待审核需先确认，已撤销不参与）",
                         "无历史时不推断本不该失败",
                         "LLM 推理输出在 inference.json；Agent 轨迹在 trajectory/",
                         "同一任务包含多个子任务时按 manifest.json 的 subtasks 与目录前缀区分",
