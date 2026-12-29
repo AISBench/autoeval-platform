@@ -128,7 +128,15 @@ def test_aisbench_shm_size_uses_node_memory_with_floor(raw, expected):
 
 @pytest.mark.parametrize(
     "effect",
-    [RuntimeError("docker unavailable"), b"", b"not-a-number", b"0", b"-1", b"\xff"],
+    [
+        RuntimeError("docker unavailable"),
+        TimeoutError("docker info timed out"),
+        b"",
+        b"not-a-number",
+        b"0",
+        b"-1",
+        b"\xff",
+    ],
 )
 def test_aisbench_shm_size_rejects_unavailable_or_invalid_memory(effect):
     adapter = object.__new__(IsolatedPlanningContainer)
@@ -137,8 +145,10 @@ def test_aisbench_shm_size_rejects_unavailable_or_invalid_memory(effect):
         adapter.control.command.side_effect = effect
     else:
         adapter.control.command.return_value = effect
-    with pytest.raises(NodeEnvironmentUnavailable, match="environment_memory_unavailable"):
+    with pytest.raises(NodeEnvironmentUnavailable, match="environment_memory_unavailable") as excinfo:
         adapter._aisbench_shm_size(object())
+    if isinstance(effect, Exception):
+        assert excinfo.value.__cause__ is effect
 
 
 def test_account_preflight_identifies_host_dependency():
