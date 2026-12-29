@@ -4140,8 +4140,22 @@ export interface components {
             /** Metered */
             metered: boolean;
         };
+        /**
+         * ListFilters
+         * @description 列表筛选可选项：创建人登录名与数据集名称。
+         */
+        ListFilters: {
+            /** Creators */
+            creators?: string[];
+            /** Datasets */
+            datasets?: string[];
+        };
         /** ReportFilters */
         ReportFilters: {
+            /** Creators */
+            creators?: string[];
+            /** Datasets */
+            datasets?: string[];
             /** Models */
             models: string[];
             /** Analysis Statuses */
@@ -4587,6 +4601,7 @@ export interface components {
             /** Data */
             data: components["schemas"]["TaskListItem"][];
             statistics: components["schemas"]["TaskStatistics"];
+            filters: components["schemas"]["ListFilters"];
             /** Next Offset */
             next_offset: number | null;
             /** Request Id */
@@ -6876,6 +6891,10 @@ export interface operations {
                 query?: string;
                 include_test?: boolean;
                 mine?: boolean;
+                /** @description 创建人登录名 */
+                creator?: string | null;
+                /** @description 数据集名称 */
+                dataset?: string | null;
             };
             header?: never;
             path?: never;
@@ -9244,6 +9263,10 @@ export interface operations {
                 review_status?: string | null;
                 task_type?: ("accuracy" | "performance" | "other") | null;
                 mine?: boolean;
+                /** @description 创建人登录名 */
+                creator?: string | null;
+                /** @description 数据集名称 */
+                dataset?: string | null;
             };
             header?: never;
             path?: never;

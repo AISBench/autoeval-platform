@@ -7,7 +7,13 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 from sqlalchemy import String, case, cast, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONB
 
+from autoeval.catalog.dataset_identity import (
+    TASK_DATASET_PATH,
+    dataset_array,
+    dataset_option_names,
+)
 from autoeval.evaluation.execution_outcomes import public_outcome
 from autoeval.evaluation.models import EvaluationReport, ExecutionRound, ExecutionShard
 from autoeval.evaluation.orchestration import child_view
@@ -27,6 +33,7 @@ from autoeval.evaluation.submission import submit_planned_run
 from autoeval.identity.guards import (
     Principal,
     actor_label,
+    creator_condition,
     owner_condition,
     owner_login,
     require_user,
@@ -309,6 +316,16 @@ async def submit(
     return envelope(data, request)
 
 
+def frozen_task_datasets(frozen):
+    """展开子任务数据集名称，供按数据集筛选与选项提取复用。"""
+    item = (
+        func.jsonb_array_elements(dataset_array(frozen["inputs"]["tasks"]))
+        .table_valued("value")
+        .alias("dataset_task")
+    )
+    return item, cast(item.c.value, JSONB)["dataset"].astext
+
+
 @router.get("", response_model=TaskListEnvelope[TaskListItem])
 async def list_tasks(
     request: Request,
@@ -322,6 +339,8 @@ async def list_tasks(
     query: str = "",
     include_test: bool = False,
     mine: bool = False,
+    creator: Annotated[str | None, Query(max_length=256, description="创建人登录名")] = None,
+    dataset: Annotated[str | None, Query(max_length=128, description="数据集名称")] = None,
     principal: Principal = USER_GUARD,
 ):
     if offset < 0 or not 1 <= limit <= 200:
@@ -381,21 +400,50 @@ async def list_tasks(
         .scalar_subquery()
     )
     async with request.app.state.sessions() as session:
-        base = (
-            select(
-                EvaluationRun, RunSnapshot, EvaluationReport.id, updated_at, task_outcome, visible_state
+
+        def scoped(*columns):
+            return (
+                select(*columns)
+                .select_from(EvaluationRun)
+                .join(RunSnapshot, RunSnapshot.run_id == EvaluationRun.id)
+                .outerjoin(
+                    EvaluationReport,
+                    (EvaluationReport.run_id == EvaluationRun.id) & EvaluationReport.is_current,
+                )
+                .where(*conditions)
             )
-            .join(RunSnapshot, RunSnapshot.run_id == EvaluationRun.id)
-            .outerjoin(
-                EvaluationReport,
-                (EvaluationReport.run_id == EvaluationRun.id) & EvaluationReport.is_current,
-            )
-            .where(*conditions)
-        )
-        counts = (
+
+        # 筛选项覆盖当前其他条件，但不包含创建人与数据集本身，便于切换选项。
+        task_array = dataset_array(body["inputs"]["tasks"])
+        creator_rows = (
+            await session.execute(scoped(EvaluationRun.created_by).distinct())
+        ).scalars()
+        dataset_rows = (
             await session.execute(
-                base.with_only_columns(visible_state, func.count()).group_by(visible_state)
+                scoped(
+                    body["dataset_key"].astext,
+                    cast(
+                        func.jsonb_path_query_array(task_array, TASK_DATASET_PATH), String
+                    ),
+                ).distinct()
             )
+        ).all()
+        filters = {
+            "creators": sorted({owner_login(value) for value in creator_rows if value}),
+            "datasets": dataset_option_names(dataset_rows),
+        }
+        if creator:
+            conditions.append(creator_condition(EvaluationRun.created_by, creator))
+        if dataset:
+            task_item, task_name = frozen_task_datasets(body)
+            conditions.append(
+                or_(
+                    body["dataset_key"].astext == dataset,
+                    select(1).select_from(task_item).where(task_name == dataset).exists(),
+                )
+            )
+        counts = (
+            await session.execute(scoped(visible_state, func.count()).group_by(visible_state))
         ).all()
         statistics = {
             "total": sum(n for _, n in counts),
@@ -413,7 +461,15 @@ async def list_tasks(
             ] += n
         rows = (
             await session.execute(
-                base.order_by(EvaluationRun.created_at.desc(), EvaluationRun.id.desc())
+                scoped(
+                    EvaluationRun,
+                    RunSnapshot,
+                    EvaluationReport.id,
+                    updated_at,
+                    task_outcome,
+                    visible_state,
+                )
+                .order_by(EvaluationRun.created_at.desc(), EvaluationRun.id.desc())
                 .offset(offset)
                 .limit(limit + 1)
             )
@@ -452,6 +508,7 @@ async def list_tasks(
                 request,
             ),
             "statistics": statistics,
+            "filters": filters,
             "next_offset": offset + limit if len(rows) > limit else None,
         }
 

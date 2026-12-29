@@ -160,6 +160,12 @@ def owner_login(created_by: str | None) -> str:
     return parts[-1] if len(parts) >= 2 else created_by
 
 
+def creator_condition(column, name: str):
+    """按创建人登录名筛选，与 owner_login 的取值口径保持一致。"""
+    escaped = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return or_(column == name, column.like(f"%:{escaped}", escape="\\"))
+
+
 async def require_user(request: Request) -> Principal:
     principal = await resolve_principal(request)
     if principal is None:

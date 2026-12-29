@@ -5,7 +5,7 @@ import { ListPagination } from "../../shared/ui/ListPagination";
 import { useEffect, useRef, useState } from "react";
 import { Ellipsis, RefreshCw, Search } from "lucide-react";
 import { ReportView, type Report } from "./ReportView";
-import { apiGetPage, apiPost } from "../../shared/api";
+import { apiGetPage, apiPost, type PageFilters } from "../../shared/api";
 
 const reviewLabels: Record<string, string> = {
   pending: "待审核",
@@ -179,6 +179,7 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
   const [query, setQuery] = useState("");
   const [model, setModel] = useState("");
   const [owner, setOwner] = useState("all");
+  const [datasetFilter, setDatasetFilter] = useState("");
   const [taskType, setTaskType] = useState("");
   const [analysis, setAnalysis] = useState("");
   const [rows, setRows] = useState<Report[]>([]);
@@ -192,7 +193,7 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
   const loadedQuery = useRef("");
   const [total, setTotal] = useState<number>();
   const [nextOffset, setNextOffset] = useState<number | null>(null);
-  const [filters, setFilters] = useState<{ models: string[]; analysis_statuses: string[] }>({models: [], analysis_statuses: []});
+  const [filters, setFilters] = useState<PageFilters>({});
 
   useEffect(() => {
     if (reportId) return;
@@ -205,6 +206,8 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
     if (analysis) params.set("analysis_status", analysis);
     if (query) params.set("query", query);
     if (owner === "mine") params.set("mine", "true");
+    else if (owner.startsWith("user:")) params.set("creator", owner.slice(5));
+    if (datasetFilter) params.set("dataset", datasetFilter);
     const path = `/reports?${params}`;
     if (loadedQuery.current !== path) {
       setRows([]);
@@ -233,7 +236,7 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
       }
     });
     return () => controller.abort();
-  }, [refresh, reportId, taskType, model, analysis, query, owner, offset, pageSize]);
+  }, [refresh, reportId, taskType, model, analysis, query, owner, datasetFilter, offset, pageSize]);
 
 
   if (reportId) {
@@ -249,6 +252,7 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
     );
   }
 
+  const hasFilters = Boolean(query || taskType || model || analysis || datasetFilter || owner !== "all");
   const review = async (row: Report, decision: "approve" | "revoke") => {
     setReviewing(row.id);
     setMessage("");
@@ -265,7 +269,7 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
     <div className="stack report-catalog" data-testid="real-report-catalog">
       <section className="card table-card">
         <div className="report-toolbar" role="region" aria-label="报告筛选">
-          <h2>{query || taskType || model || analysis || owner === "mine" ? "筛选结果" : "全部报告"} <span className="badge">{total ?? "…"}</span></h2>
+          <h2>{hasFilters ? "筛选结果" : "全部报告"} <span className="badge">{total ?? "…"}</span></h2>
           <label className="report-search">
             <Search size={15} aria-hidden="true" />
             <input aria-label="搜索报告或任务" placeholder="搜索报告或任务" value={query}
@@ -274,6 +278,7 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
           <label className="select-field"><span>创建人</span>
             <select aria-label="报告创建人筛选" value={owner} onChange={event => { setOffset(0); setOwner(event.target.value); }}>
               <option value="all">所有人</option><option value="mine">只看我</option>
+              {(filters.creators ?? []).map(name => <option key={name} value={`user:${name}`}>{name}</option>)}
             </select>
           </label>
           <label className="select-field"><span>任务类型</span>
@@ -284,13 +289,19 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
           <label className="select-field"><span>模型</span>
             <select value={model} onChange={event => { setOffset(0); setModel(event.target.value); }}>
               <option value="">全部模型</option>
-              {[...new Set([...filters.models, ...(model ? [model] : [])])].map(value => <option key={value}>{value}</option>)}
+              {[...new Set([...(filters.models ?? []), ...(model ? [model] : [])])].map(value => <option key={value}>{value}</option>)}
+            </select>
+          </label>
+          <label className="select-field"><span>数据集</span>
+            <select aria-label="报告数据集筛选" value={datasetFilter} onChange={event => { setOffset(0); setDatasetFilter(event.target.value); }}>
+              <option value="">全部数据集</option>
+              {(filters.datasets ?? []).map(name => <option key={name}>{name}</option>)}
             </select>
           </label>
           <label className="select-field report-analysis-filter"><span>分析状态</span>
             <select value={analysis} onChange={event => { setOffset(0); setAnalysis(event.target.value); }}>
               <option value="">全部分析状态</option>
-              {[...new Set([...filters.analysis_statuses, ...(analysis ? [analysis] : [])])].map(value => <option key={value} value={value}>{analysisLabel(value)}</option>)}
+              {[...new Set([...(filters.analysis_statuses ?? []), ...(analysis ? [analysis] : [])])].map(value => <option key={value} value={value}>{analysisLabel(value)}</option>)}
             </select>
           </label>
           <button onClick={() => setRefresh(value => value + 1)}><RefreshCw size={14} />刷新</button>

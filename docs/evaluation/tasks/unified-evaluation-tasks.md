@@ -21,7 +21,7 @@ Task Planner 仅用于估算耗时和建议执行顺序、数据集并发及 cas
 | 操作 | 接口 | 约定 |
 | --- | --- | --- |
 | 提交 | `POST /evaluation-tasks` | `Idempotency-Key` 必填；同键同内容返回已有运行，内容变化返回409 |
-| 列表 | `GET /evaluation-tasks` | `offset/limit` 分页，支持 `state`（含 `active`）、`resource_kind`、`query` 筛选。`statistics` 覆盖全部匹配任务。每行的 `sample_count` 为提交时各数据集选中样本数之和，重试沿用原数，性能任务及缺少清单的历史任务返回 `null`。 |
+| 列表 | `GET /evaluation-tasks` | `offset/limit` 分页，支持 `state`（含 `active`）、`resource_kind`、`query`、`mine`、`creator`（创建人登录名）、`dataset`（数据集名称）筛选。`statistics` 覆盖全部匹配任务，`filters.creators` 与 `filters.datasets` 提供当前范围内可选的创建人和数据集，覆盖其他条件但不含自身筛选。每行的 `sample_count` 为提交时各数据集选中样本数之和，重试沿用原数，性能任务及缺少清单的历史任务返回 `null`。 |
 | 详情 | `GET /evaluation-tasks/{id}` | 公共任务状态、冻结快照、各数据集状态/结果，旧任务投影成单数据集 |
 | 取消 | `POST /evaluation-tasks/{id}/cancel` | 保存取消意图；不把请求接受当作进程已终止 |
 | 报告证据 | `GET /evaluation-tasks/{id}/report` | 复用对象完整性校验；各数据集成绩独立，不生成综合分 |

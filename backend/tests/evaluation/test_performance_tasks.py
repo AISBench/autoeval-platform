@@ -401,6 +401,18 @@ async def test_performance_submission_and_report_catalog_postgres(tmp_path, monk
                 state = first["data"][0]["analysis_status"]
                 assert "fixture" in first["filters"]["models"]
                 assert state in first["filters"]["analysis_statuses"]
+                assert "Synthetic" in first["filters"]["datasets"]
+                creator_name = first["data"][0]["created_by_name"]
+                assert creator_name in first["filters"]["creators"]
+                for params, expected in (
+                    ({"dataset": "Synthetic"}, 1),
+                    ({"creator": creator_name}, 1),
+                    ({"dataset": "NoSuchDataset"}, 0),
+                    ({"creator": "no-such-user"}, 0),
+                ):
+                    assert (
+                        await client.get(url, params=filters | params)
+                    ).json()["total"] == expected
                 for extra in ({"analysis_status": "failed"}, {"query": "%"}, {"model": "absent"}):
                     assert (await client.get(url, params=filters | extra)).json()["total"] == 0
                 empty = (

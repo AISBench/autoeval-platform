@@ -7,11 +7,11 @@ from contextlib import closing
 from datetime import UTC, datetime
 from functools import partial
 from time import perf_counter
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import anyio
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import String, and_, case, cast, func, literal_column, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
@@ -19,19 +19,31 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from autoeval.analysis import ReportAnalysis, analysis_status_for
 from autoeval.catalog.benchmarks import compare_baseline
-from autoeval.catalog.dataset_identity import report_dataset
+from autoeval.catalog.dataset_identity import (
+    REPORT_DATASET_PATH,
+    TASK_DATASET_PATH,
+    dataset_array,
+    dataset_option_names,
+    report_dataset,
+)
 from autoeval.catalog.datasets import read_manifest, storage
 from autoeval.catalog.models import BenchmarkBaseline
 from autoeval.evaluation.models import EvaluationReport
 from autoeval.identity.guards import (
     Principal,
+    creator_condition,
     owner_condition,
+    owner_login,
     require_admin,
     require_user,
 )
 from autoeval.infrastructure.audit import record_audit
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
-from autoeval.infrastructure.responses import Envelope, TotalPageEnvelope
+from autoeval.infrastructure.responses import (
+    Envelope,
+    ListFilters,
+    TotalPageEnvelope,
+)
 from autoeval.reporting.report_integrity import verified_report_body, verify_report_body_sync
 from autoeval.reporting.report_view import ACCURACY_DATASETS, report_data, report_task_type
 from autoeval.reporting.subtask_reviews import (
@@ -126,9 +138,35 @@ def task_type_expression(frozen):
     )
 
 
-class ReportFilters(BaseModel):
+class ReportFilters(ListFilters):
     models: list[str]
     analysis_statuses: list[str]
+
+
+def report_result_datasets():
+    """报告归档摘要中的子数据集名称展开。"""
+    return dataset_array(EvaluationReport.summary["dataset_results"])
+
+
+def report_dataset_condition(dataset: str):
+    """按数据集名称筛选：匹配归档摘要、冻结任务与根数据集标识。"""
+    result_item = (
+        func.jsonb_array_elements(report_result_datasets())
+        .table_valued("value")
+        .alias("dataset_result")
+    )
+    result_name = cast(result_item.c.value, JSONB)["dataset_key"].astext
+    task_item = (
+        func.jsonb_array_elements(dataset_array(RunSnapshot.canonical_body["inputs"]["tasks"]))
+        .table_valued("value")
+        .alias("dataset_task")
+    )
+    task_name = cast(task_item.c.value, JSONB)["dataset"].astext
+    return or_(
+        RunSnapshot.canonical_body["dataset_key"].astext == dataset,
+        select(1).select_from(result_item).where(result_name == dataset).exists(),
+        select(1).select_from(task_item).where(task_name == dataset).exists(),
+    )
 
 
 class ReportPage(TotalPageEnvelope[ReportView]):
@@ -181,6 +219,8 @@ async def catalog(
     review_status: str | None = None,
     task_type: Literal["accuracy", "performance", "other"] | None = None,
     mine: bool = False,
+    creator: Annotated[str | None, Query(max_length=256, description="创建人登录名")] = None,
+    dataset: Annotated[str | None, Query(max_length=128, description="数据集名称")] = None,
     principal: Principal = USER_GUARD,
 ):
 
@@ -224,10 +264,42 @@ async def catalog(
             options = (await session.execute(
                 catalog_query.with_only_columns(model_name, status).distinct()
             )).all()
+            # 筛选项覆盖当前其他条件，但不包含创建人与数据集本身，便于切换选项。
+            creator_rows = (await session.execute(
+                catalog_query.with_only_columns(EvaluationRun.created_by).distinct()
+            )).scalars()
+            dataset_rows = (await session.execute(
+                catalog_query.with_only_columns(
+                    cast(
+                        func.jsonb_path_query_array(
+                            report_result_datasets(), REPORT_DATASET_PATH
+                        ),
+                        String,
+                    ),
+                    cast(
+                        func.jsonb_path_query_array(
+                            dataset_array(RunSnapshot.canonical_body["inputs"]["tasks"]),
+                            TASK_DATASET_PATH,
+                        ),
+                        String,
+                    ),
+                    RunSnapshot.canonical_body["dataset_key"].astext,
+                ).distinct()
+            )).all()
+            filters = {
+                "creators": sorted({owner_login(value) for value in creator_rows if value}),
+                "datasets": dataset_option_names(dataset_rows),
+            }
             if model:
                 catalog_query = catalog_query.where(model_name == model)
             if analysis_status:
                 catalog_query = catalog_query.where(status == analysis_status)
+            if creator:
+                catalog_query = catalog_query.where(
+                    creator_condition(EvaluationRun.created_by, creator)
+                )
+            if dataset:
+                catalog_query = catalog_query.where(report_dataset_condition(dataset))
             if query:
                 searchable = func.concat_ws(
                     " ", cast(EvaluationReport.id, String), cast(EvaluationRun.id, String), model_name
@@ -276,6 +348,7 @@ async def catalog(
         "data": data,
         "total": total,
         "filters": {
+            **filters,
             "models": sorted({name for name, _ in options if name}),
             "analysis_statuses": sorted({state for _, state in options}),
         },

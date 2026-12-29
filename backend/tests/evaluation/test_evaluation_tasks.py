@@ -416,6 +416,19 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                 assert detail["snapshot"]["dataset_concurrency"] == 2
                 first = (await c.get("/api/autoeval/v1/evaluation-tasks?limit=1")).json()
                 assert first["statistics"]["total"] == 2 and first["next_offset"] == 1
+                assert {"GPQA", "MMMU-Pro"} <= set(first["filters"]["datasets"])
+                creator_name = first["data"][0]["created_by_name"]
+                assert creator_name in first["filters"]["creators"]
+                for params, expected in (
+                    ({"creator": creator_name}, 2),
+                    ({"dataset": "MMMU-Pro"}, 2),
+                    ({"creator": "no-such-user"}, 0),
+                    ({"dataset": "NoSuchDataset"}, 0),
+                ):
+                    page = (
+                        await c.get("/api/autoeval/v1/evaluation-tasks", params=params)
+                    ).json()
+                    assert page["statistics"]["total"] == expected
                 second = (await c.get("/api/autoeval/v1/evaluation-tasks?limit=1&offset=1")).json()
                 assert first["data"][0]["id"] != second["data"][0]["id"]
                 assert first["data"][0]["sample_count"] == second["data"][0]["sample_count"] == 2
