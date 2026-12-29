@@ -708,10 +708,9 @@ async def transport(session, settings, inputs):
         row = await session.get(SSHResourceBinding, inputs["resource_id"])
         if row is None:
             raise ValueError("SSH binding missing")
-        bindings = planning_config(settings)
-        binding = bindings.get(str(row.id))
-        if not binding:
-            raise ValueError("Selected SSH resource has no pinned planning container")
+        from autoeval.resources.planning_containers import pinned_planning_binding
+
+        binding = pinned_planning_binding(settings, row.id)
         return PlanningRemoteContainer(
             connection_for(row, settings),
             binding["container_id"],

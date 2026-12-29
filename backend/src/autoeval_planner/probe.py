@@ -26,7 +26,7 @@ from .throughput import Level, ThroughputProfile, now_iso
 
 DEFAULT_PREFILL_TPS = 8000.0
 DEFAULT_ENDPOINT_SUFFIX = "/chat/completions"
-MAX_CONCURRENCY = 64
+MAX_CONCURRENCY = 1024
 RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
 USER_AGENT = "autoeval-planner/0.1"
 
