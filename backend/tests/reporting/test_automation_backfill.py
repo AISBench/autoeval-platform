@@ -494,7 +494,9 @@ def test_executor_enriches_before_preview_redaction(sample, tmp_path, monkeypatc
 @pytest.mark.parametrize("redacted", [False, True])
 @pytest.mark.parametrize("prior", ["none", "verified", "conflict"])
 @pytest.mark.parametrize("command", ["harbor_agent", "pier_agent"])
-async def test_automatic_publication_without_backfill(sample, redacted, prior, monkeypatch, command):
+async def test_automatic_publication_without_backfill(
+    sample, redacted, prior, monkeypatch, command
+):
     from datetime import UTC, datetime
     from unittest.mock import AsyncMock
 
@@ -701,3 +703,58 @@ def test_pier_live_zero_is_not_an_absent_counter(sample, tmp_path):
     assert case["input_tokens"] == 0 and case["score"] == 0
     assert "events_sha256" not in case["process"]
     assert case["process"]["judging_seconds"] == 4
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "audit", "trial", "sequence", "missing", "status", "zero", "duplicate"]
+)
+def test_pier_budget_failure_preserves_only_audited_usage(sample, tmp_path, monkeypatch, fault):
+    from autoeval_runtime import automation_events as ae
+
+    monkeypatch.setattr(ae, "configured_tokenizer", lambda: BINDING)
+    directory = tmp_path / "trial"
+    folder = directory / "agent"
+    folder.mkdir(parents=True)
+    native = json.loads(sample.case["harbor_artifact"]["files"]["result.json"])
+    native["exception_info"] = {"exception_type": "RuntimeError"}
+    native.pop("verifier")
+    if fault == "zero":
+        native["agent_result"]["n_input_tokens"] = 0
+    request, response, _ = sample.events
+    events = [
+        {"kind": "running", "model": "model"},
+        request,
+        response,
+        dict(request),
+        {"kind": "infra_error", "error_type": "RuntimeError"},
+    ]
+    for i, event in enumerate(events, 1):
+        event.update(sequence=i, trial_id="id")
+    if fault == "trial":
+        events[-1]["trial_id"] = "other"
+    if fault == "sequence":
+        events[-1]["sequence"] = 9
+    audit = [
+        {"event": "request", "number": 1, "model": "model"},
+        {"event": "response", "number": 1, "status": 500 if fault == "status" else 200},
+        {"event": "blocked", "reason": "request_budget" if fault != "audit" else "duplicate"},
+    ]
+    if fault == "duplicate":
+        audit.insert(1, audit[0])
+    for name, records in [("events", events), ("budget-audit", audit)]:
+        if fault != "missing" or name == "events":
+            (folder / (name + ".jsonl")).write_text(chr(10).join(map(json.dumps, records)))
+    case = dict(sample.case, status="failed", score=None)
+    case.update(ae.live_fields(directory, case, json.dumps(native), legacy_zeros=False))
+    assert case["status"] == "failed" and case["score"] is None
+    if fault:
+        assert case["input_tokens"] == (0 if fault == "zero" else None)
+        assert case["output_tokens"] is None
+        assert not case.get("process")
+    else:
+        assert (case["input_tokens"], case["output_tokens"]) == (10, 5)
+        assert len(case["process"]["generations"]) == 1
+        assert case["process"]["content_tokens"] == 2
+        assert not any(
+            s in json.dumps(case["process"]) for s in ("private", "hidden", "short reply")
+        )

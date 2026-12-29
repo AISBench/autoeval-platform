@@ -82,7 +82,7 @@ def _seconds(request, event):
     return end - start if start is not None and end is not None and end >= start else None
 
 
-def parse_events(payload, completion, binding):
+def parse_events(payload, completion, binding, *, blocked_after=None):
     rounds, generations, times, messages = [], [], [], []
     seen = set()
     request = None
@@ -115,6 +115,12 @@ def parse_events(payload, completion, binding):
             )
         elif kind == "running":
             routed = False
+        if blocked_after is not None:
+            require((sequence == 1) == (kind == "running"))
+            if kind == "infra_error":
+                require(request is not None and sequence == completion["last_event_sequence"])
+                require(event["error_type"] == "RuntimeError")
+                continue
         if kind == "model_request":
             require(request is None and event.get("model", model) == model)
             routed = routed and event.get("model") == model
@@ -184,7 +190,11 @@ def parse_events(payload, completion, binding):
             )
         else:
             require(request is None)
-    require(kind == "frozen" and rounds and sequence == number(completion["last_event_sequence"]))
+    require(rounds and sequence == number(completion["last_event_sequence"]))
+    if blocked_after is None:
+        require(kind == "frozen")
+    else:
+        require(kind == "infra_error" and len(rounds) == blocked_after)
     proc = {
         "iterations": rounds,
         "iterations_complete": True,
@@ -238,6 +248,42 @@ def _bounded(path, root, limit):
     return data
 
 
+def _budget_observations(directory, native, case):
+    """A blocked request never went to the model. Require the entire HTTP audit."""
+    root = directory.resolve()
+    folder = directory / "agent"
+    require(not folder.is_symlink() and not (folder / "completion.json").exists())
+    require(native["exception_info"]["exception_type"] == "RuntimeError")
+    require(isinstance(native["id"], str) and native["id"])
+    audit = [
+        json.loads(line)
+        for line in _bounded(folder / "budget-audit.jsonl", root, 65536).splitlines()
+    ]
+    require(audit.pop() == {"event": "blocked", "reason": "request_budget"})
+    require(0 < len(audit) <= 64 and len(audit) % 2 == 0)
+    model = audit[0]["model"]
+    for index, (sent, received) in enumerate(zip(audit[::2], audit[1::2], strict=True), 1):
+        require(sent["event"] == "request" and sent["model"] == model)
+        require(number(sent["number"]) == index)
+        require(received["event"] == "response" and number(received["number"]) == index)
+        require(received["status"] == 200)
+    payload = _bounded(folder / "events.jsonl", root, MAX_BYTES)
+    lines = payload.splitlines()
+    require(json.loads(lines[0])["model"] == model)
+    terminal = {"model": model, "trial_id": native["id"], "last_event_sequence": len(lines)}
+    proc, _ = parse_events(payload, terminal, configured_tokenizer(), blocked_after=len(audit) // 2)
+    proc["rule_version"] = "automationbench-budget-v1"
+    proc["events_sha256"] = hashlib.sha256(payload).hexdigest()
+    require(
+        all(
+            number(r[k]) is not None
+            for r in proc["iterations"]
+            for k in ("input_tokens", "output_tokens")
+        )
+    )
+    return _totals(proc, native, case)
+
+
 def _observations(directory, native, case):
     folders = [d for d in (directory / "agent", directory) if (d / "completion.json").is_file()]
     (folder,) = folders
@@ -260,6 +306,10 @@ def _observations(directory, native, case):
             require(prior.get(key) is None or prior[key] == proc.get(key))
     proc["events_sha256"] = digest
     proc.setdefault("rule_version", "automationbench-events-v1")
+    return _totals(proc, native, case)
+
+
+def _totals(proc, native, case):
     totals = {}
     for key in ("input_tokens", "output_tokens", "reasoning_tokens"):
         total = complete(r[key] for r in proc["iterations"])
@@ -297,7 +347,15 @@ def live_fields(directory, raw, text, *, legacy_zeros=True):
         for key in ("input_tokens", "output_tokens"):
             count = number(counters.get("n_" + key))
             # The released adapter exports 0 when the optional counter is absent.
-            if raw.get(key) is None or (legacy_zeros and not previous and raw.get(key) == 0):
+            missing_failure = (
+                raw.get("status") == "failed"
+                and native.get("exception_info")
+                and "n_" + key in counters
+                and counters["n_" + key] is None
+            )
+            if raw.get(key) is None or (
+                (legacy_zeros or missing_failure) and not previous and raw.get(key) == 0
+            ):
                 updates[key] = count
     except INVALID:
         return {}
@@ -309,7 +367,16 @@ def live_fields(directory, raw, text, *, legacy_zeros=True):
     except INVALID:
         pass
     try:
-        updates.update(_observations(directory, native, {**raw, **updates}))
+        if (
+            not legacy_zeros
+            and not previous
+            and raw.get("status") == "failed"
+            and not (directory / "completion.json").exists()
+            and not (directory / "agent/completion.json").exists()
+        ):
+            updates.update(_budget_observations(directory, native, {**raw, **updates}))
+        else:
+            updates.update(_observations(directory, native, {**raw, **updates}))
     except INVALID:
         # Partial trials retain independent native counters, timing and the original score.
         pass
