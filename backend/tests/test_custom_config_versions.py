@@ -761,4 +761,5 @@ def test_runtime_and_custom_migrations_have_one_shared_head():
     head = scripts.get_current_head()
     assert head
     revisions = {rev.revision for rev in scripts.iterate_revisions(head, "base")}
+    assert {"0061_merge_runtime_custom", "0062_merge_asset_report_heads"} <= revisions
     assert {"0060_merge_runtime_dataset_heads", "0057_merge_repeats_custom"} <= revisions

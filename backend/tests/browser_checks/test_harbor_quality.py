@@ -119,7 +119,12 @@ async def seed_trial(app, root):
     projected = await publish(sessions, app.state.settings, run_id, child, progress)
     async with sessions.begin() as db:
         stored = await db.get(DatasetExecution, child_id)
-        stored.summary = {"progress": projected}
+        stored.summary = {
+            "progress": {
+                **projected,
+                "cases": [{"sample_id": "sample-a", "state": "succeeded"}],
+            }
+        }
     return run_id, observations[0]["replies"]
 
 
@@ -145,7 +150,9 @@ def test_harbor_task_and_partial_callback(browser_page, core_postgres_url, monke
                 return
             parsed = urlparse(route.request.url)
             path = parsed.path.split("/v1")[-1]
-            if path.startswith(f"/evaluation-tasks/{run}") or path == f"/runs/{run}/monitor":
+            if path.startswith(f"/evaluation-tasks/{run}") or path in (
+                f"/runs/{run}/monitor", f"/runs/{run}/case-executions"
+            ):
                 response = client.get(parsed.path + "?" + parsed.query)
                 route.fulfill(status=response.status_code, json=response.json())
             else:
@@ -166,6 +173,18 @@ def test_harbor_task_and_partial_callback(browser_page, core_postgres_url, monke
         expect(section).to_contain_text("DeepSWE 已结束的样本（1）")
         expect(section.get_by_role("listitem").filter(has_text="sample-a")).to_be_visible()
         section.screenshot(path=artifacts / "progress.png")
+        with page.expect_response(lambda r: "/answer-quality/replies?" in r.url) as detail:
+            page.get_by_role("button", name="查看回复", exact=True).first.click()
+        assert detail.value.status == 200
+        assert "case_execution_id=" not in detail.value.url
+        assert all(
+            k in detail.value.url
+            for k in ("repeat_index=1", "round_no=1", "attempt_no=1", "sample_id=sample-a")
+        )
+        live = page.get_by_role("region", name="回答明细")
+        expect(live).to_contain_text("回复 2 · 0 Token")
+        live.screenshot(path=artifacts / "live-replies.png")
+        page.keyboard.press("Escape")
         summary.get_by_role("button", name="4 / 8", exact=True).click()
         drawer = page.get_by_role("region", name="回答明细")
         for index, tokens in [(1, 8), (2, 0)]:

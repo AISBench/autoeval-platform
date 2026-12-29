@@ -306,6 +306,8 @@ def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeyp
     saved = []
     resolved = []
     node = uuid4()
+    create_first = pier and theme == "金黄色"
+    service_ready = not create_first
     if pier:
         monkeypatch.setattr(
             "autoeval.resources.runtime_selection.preflight_selection", AsyncMock(return_value=None)
@@ -333,6 +335,7 @@ def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeyp
         )
 
         def api(route):
+            nonlocal service_ready
             if client.portal is None:
                 route.abort()
                 return
@@ -385,7 +388,13 @@ def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeyp
                 ]
             elif path == "/models":
                 data = [{"id": model, "name": "测试模型", "model_id": "deepseek-flash"}]
-            elif path == "/target-bindings":
+            elif path == f"/models/{model}/versions":
+                data = [{"id": "version", "version": "v1"}]
+            elif path == "/target-bindings" and request.method == "POST":
+                assert request.post_data_json["model_version_id"] == "version"
+                service_ready = True
+                data = {"id": targets[0]}
+            elif path == "/target-bindings" and service_ready:
                 data = [
                     {
                         "id": targets[0],
@@ -424,7 +433,7 @@ def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeyp
         temperature = (
             panel.locator(".adapter-fields label").filter(has_text="temperature").locator("input")
         )
-        name = ("Pier 回归 " if pier else "DeepSWE 回归 ") + theme
+        name = ("Pier 回归 " if pier else "DeepSWE 回归 ") + theme + "-" + node.hex[:6]
         page.get_by_placeholder("例如：多模态验证-第三版").fill(name)
         save = page.get_by_role("button", name="保存配置", exact=True)
         if pier:
@@ -453,9 +462,29 @@ def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeyp
         with page.expect_response("**/test-configs"):
             save.click()
         assert saved[-1].status_code == 201, saved[-1].text
+        page.get_by_placeholder("搜索配置名称或来源").fill(name)
         row = page.get_by_role("row").filter(has_text=name)
-        with page.expect_response("**/planning/resolve-custom-config"):
+        if create_first:
             row.get_by_role("button", name="发起测评").click()
+            expect(page.get_by_text("此配置所属模型暂无可用服务", exact=False)).to_be_visible()
+            page.screenshot(path=artifacts / "no-service.png")
+            page.get_by_label("规划模型服务", exact=True).click()
+            page.get_by_role("button", name="新增模型服务", exact=True).click()
+            drawer = page.get_by_role("dialog", name="新增模型服务")
+            drawer.locator("summary").nth(0).click()
+            drawer.get_by_label("服务绑定模型", exact=True).select_option(model)
+            drawer.locator("summary").nth(1).click()
+            drawer.get_by_label("服务绑定模型版本", exact=True).select_option("version")
+            drawer.get_by_label("本地服务 Base URL").fill("https://fixture.invalid/v1")
+            drawer.get_by_label("部署的模型名").fill("deepseek-flash")
+            drawer.get_by_role("button", name="保存服务绑定").click()
+            expect(drawer.get_by_text("服务绑定已保存，尚未检测。")).to_be_visible()
+            drawer.screenshot(path=artifacts / "new-service.png")
+            with page.expect_response("**/planning/resolve-custom-config"):
+                drawer.get_by_role("button", name="使用此服务").click()
+        else:
+            with page.expect_response("**/planning/resolve-custom-config"):
+                row.get_by_role("button", name="发起测评").click()
         assert resolved[-1].status_code == 200, resolved[-1].text
         result = resolved[-1].json()["data"][0]
         assert result["compilation_id"] and not result["blocking_reasons"]

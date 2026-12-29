@@ -195,7 +195,11 @@ def runtime_files():
     source = (PACKAGE_ROOT / "catalog" / "standard_compilation.py").read_text(encoding="utf-8")
     from autoeval.catalog.adaptor_versions import RUNTIME_FIELDS
 
-    names = {"compilation_fields", "COMMON", "ACCURACY", "AGENT", "digest", "leaves", "validate_config", "reject_secrets"}
+    names = {
+        "COMMON", "ACCURACY", "AGENT", "PIER_TOOL_FIELDS", "PIER_PLATFORM_FIELDS", "PIER",
+        "SUBCOMMAND_ALLOWED", "TOOL_BY_SUBCOMMAND", "digest", "leaves", "validate_config",
+        "reject_secrets", "compilation_fields",
+    }
     pieces = []
     for node in ast.parse(source).body:
         name = getattr(node, "name", None)

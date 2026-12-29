@@ -350,7 +350,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
                     <span className={`case-status ${status.tone}`}>{taskView && row.state === "failed" && <CircleAlert size={14} aria-hidden="true" />}{status.label}</span>
                     {row.error_code && <small className="case-cell-note">{errorCategories[row.error_code] ?? row.error_code}</small>}
                   </td>
-                  <td>{caseScore(row.tool_metadata)}{row.metadata_provenance && <small className="muted">恢复评分已核验</small>}</td>
+                  <td>{caseScore(row.tool_metadata)}{!provisional && row.metadata_provenance && <small className="muted">恢复评分已核验</small>}</td>
                   {!taskView && <td>{time(row.created_at)}</td>}
                   <td className={taskView ? "run-sample-duration" : undefined}>{attemptDuration(row.tool_metadata?.duration_sec, taskView, "未采集")}</td>
                   {!taskView && <td>{row.tool_metadata ? row.tool_metadata.input_tokens == null && row.tool_metadata.output_tokens == null ? "未采集" : `${row.tool_metadata.input_tokens ?? "未采集"} / ${row.tool_metadata.output_tokens ?? "未采集"}` : "未采集"}</td>}
