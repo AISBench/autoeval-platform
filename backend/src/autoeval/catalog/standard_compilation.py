@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from autoeval.catalog.adaptor_versions import (
     DEEPSWE_ADAPTOR,
     PIER_ADAPTOR,
+    RUNTIME_FIELDS,
     separate_runtime,
 )
 
@@ -395,8 +396,6 @@ def leaves(value, prefix=""):
 
 def compilation_fields(compiled):
     """Locks may refer to settings moved out of params by the pinned adapter."""
-    from autoeval.catalog.adaptor_versions import RUNTIME_FIELDS
-
     runtime = compiled.get("runtime_config") or {}
     fields = leaves(compiled["config"])
     for key in RUNTIME_FIELDS & runtime.keys():

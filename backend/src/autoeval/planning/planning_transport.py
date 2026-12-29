@@ -193,7 +193,9 @@ def planner_package_files():
 def runtime_files():
     """Ship exact calculation and validation source without importing the API in containers."""
     source = (PACKAGE_ROOT / "catalog" / "standard_compilation.py").read_text(encoding="utf-8")
-    names = {"COMMON", "ACCURACY", "AGENT", "digest", "leaves", "validate_config", "reject_secrets"}
+    from autoeval.catalog.adaptor_versions import RUNTIME_FIELDS
+
+    names = {"compilation_fields", "COMMON", "ACCURACY", "AGENT", "digest", "leaves", "validate_config", "reject_secrets"}
     pieces = []
     for node in ast.parse(source).body:
         name = getattr(node, "name", None)
@@ -202,10 +204,12 @@ def runtime_files():
         if name in names:
             pieces.append(ast.get_source_segment(source, node))
     contract = "import hashlib\nimport json\n" + "\n\n".join(pieces)
+    contract += f"\nRUNTIME_FIELDS = set({sorted(RUNTIME_FIELDS)!r})\n"
     engine = (
         Path(__file__)
         .with_name("planning_engine.py")
         .read_text(encoding="utf-8")
+        .replace("from autoeval.catalog.standard_compilation import", "from planning_contract import")
         .replace("from autoeval.catalog.standard_inputs import", "from planning_contract import")
         .replace("from autoeval.evaluation.repetitions import", "from repetitions import")
     )
