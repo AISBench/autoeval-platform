@@ -239,13 +239,17 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
     async with sessions() as session:
         row = await session.get(PlanningJob, identifier)
         inputs, previous, kind, cancelled = row.payload, row.state, row.kind, row.cancel_requested
+        previous_result = dict(getattr(row, "result", None) or {})
+        local_plan = kind == "plan" and (
+            previous == "pending" or previous_result.get("execution_mode") == "local"
+        )
         if previous not in {"pending", "running"} and not (previous == "unresolved" and cancelled):
             return
         if kind == "preflight" and cancelled:
             await reconcile_cancelled(sessions, settings, identifier, inputs["tasks"])
             await set_job(sessions, identifier, state="cancelled")
             return
-        if cancelled and previous == "pending":
+        if cancelled and (previous == "pending" or local_plan):
             await set_job(sessions, identifier, state="cancelled")
             return
         isolated_preflight = (
@@ -538,24 +542,51 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
         if not snapshot or not snapshot.payload.get("planner_ready"):
             raise ValueError("Fresh pinned container preflight required")
         key = str(identifier)
-        if previous == "pending":
+        if local_plan:
             async with sessions() as session:
                 pending_row = await session.get(PlanningJob, identifier)
                 if pending_row and pending_row.cancel_requested:
                     await set_job(sessions, identifier, state="cancelled")
                     return
-            await set_job(sessions, identifier, state="running")
-            job = await adapter.submit(
-                {
-                    "kind": "planner_plan",
-                    "credential": "",
-                    "inputs": inputs,
-                    "curve": profile,
-                    "resource": resource,
-                    "history": history,
-                },
-                key,
+            await set_job(
+                sessions,
+                identifier,
+                state="running",
+                result={"execution_mode": "local"},
             )
+            # Planning is a pure calculation over the already-fetched compact
+            # history and throughput curve. Running it in-process avoids a
+            # remote planning-container round trip, which otherwise dominates
+            # the user-visible estimate latency.
+            import tempfile
+
+            from autoeval.planning.planning_engine import calculate
+
+            with tempfile.TemporaryDirectory(prefix="autoeval-plan-") as work:
+                report = await asyncio.to_thread(
+                    calculate,
+                    inputs,
+                    profile,
+                    resource,
+                    history,
+                    work,
+                    recommend=inputs.get("recommend", True),
+                )
+            async with sessions() as session, session.begin():
+                saved = await artifact(
+                    session, settings, "plan", {"inputs": inputs, "report": report}
+                )
+            await set_job(
+                sessions,
+                identifier,
+                state="completed",
+                result={
+                    "artifact_id": str(saved.id),
+                    "report": report,
+                    "resource_sha256": resource_sha,
+                },
+            )
+            return
         else:
             from autoeval.infrastructure.contracts import JobRef
 
@@ -609,6 +640,7 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
         snapshot = await current_preflight(
             session, inputs, probe_container=[getattr(adapter, "container_id", None), getattr(adapter, "image_id", None)]
         )
+        maximum = 1024
         if previous == "pending":
             # Selection preflight may expire while users review budgets. Refresh read-only
             # environment evidence here; never let a stale check imply a model was called.
@@ -639,6 +671,8 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
                 "base_url": target.base_url,
                 "model": target.remote_model,
                 "concurrency_levels": inputs["concurrency"],
+                "adaptive": bool(inputs.get("adaptive", False)),
+                "max_concurrency": maximum,
                 **{k: inputs[k] for k in ("requests_per_level", "prompt_tokens", "max_tokens")},
             },
         }
@@ -974,7 +1008,7 @@ async def serve_queues(engine, sessions, settings, kinds, probe_ids, cutoff):
                         candidates(ordinary, probe_ids, cutoff),
                         run,
                         1,
-                        settings.poll_seconds,
+                        min(settings.poll_seconds, 0.5),
                         refill=False,
                     )
                 )

@@ -166,6 +166,7 @@ class Library:
         except (OSError, sqlite3.Error) as exc:
             raise LibraryError(f"无法打开数据集库 {self.path}: {exc}") from exc
         self._conn.row_factory = sqlite3.Row
+        self._defer_commits = False
         try:
             self._conn.executescript(SCHEMA)
             self._ensure_column(
@@ -189,6 +190,17 @@ class Library:
 
     def commit(self) -> None:
         self._conn.commit()
+
+    def begin_bulk(self) -> None:
+        """Defer per-statement commits while importing a plan history batch."""
+        self._defer_commits = True
+
+    def end_bulk(self, *, commit: bool = True) -> None:
+        self._defer_commits = False
+        if commit:
+            self._conn.commit()
+        else:
+            self._conn.rollback()
 
     # -- 写入 -------------------------------------------------------------
     def upsert_run(
@@ -249,6 +261,8 @@ class Library:
         run_id: str,
         dataset_key: str,
         cases: Iterable[CaseRecord],
+        *,
+        commit: bool = True,
     ) -> int:
         """通用入库 API（供后续接入其它测评工具使用），按主键幂等覆盖。"""
         rows = [
@@ -277,7 +291,8 @@ class Library:
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows,
             )
-            self._conn.commit()
+            if commit and not self._defer_commits:
+                self._conn.commit()
         except sqlite3.Error as exc:
             raise LibraryError(f"写入 case 失败: {exc}") from exc
         return len(rows)
@@ -477,7 +492,8 @@ class Library:
     def _execute(self, sql: str, params: Sequence[object] = ()) -> None:
         try:
             self._conn.execute(sql, params)
-            self._conn.commit()
+            if not self._defer_commits:
+                self._conn.commit()
         except sqlite3.Error as exc:
             raise LibraryError(f"数据库写入失败: {exc}") from exc
 

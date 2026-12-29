@@ -311,7 +311,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const autoPlanAttemptRef = useRef(0);
   const autoPlanIntentRef = useRef<{ body: string; key: string } | null>(null);
   const curveVersionRef = useRef(0);
-  const autoProbeGrantRef = useRef<{ checkRequest: number; curveVersion: number } | null>(null);
+  const autoProbeGrantRef = useRef<{ checkRequest: number; curveVersion: number; totalConcurrency: number } | null>(null);
   const autoProbeContextRef = useRef<{ key: string; checkRequest: number; curveVersion: number } | null>(null);
   const currentCurveRef = useRef("");
   const currentCheckRequestRef = useRef(0);
@@ -341,6 +341,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const probeDialog = useRef<HTMLDialogElement>(null);
   const [curveText, setCurveText] = useState("");
   const [levels, setLevels] = useState("1,2,4,8");
+  const [totalConcurrency, setTotalConcurrency] = useState("8");
   const [promptTokens, setPromptTokens] = useState(512);
   const [maxTokens, setMaxTokens] = useState(512);
   const generation = useRef(0);
@@ -388,13 +389,16 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const [repeats, setRepeats] = useState<Record<string, string>>({});
   const repeatCount = (dataset: string) => Number(repeats[dataset] ?? 1);
   const invalidRepeat = enabled.some(d => !Number.isInteger(repeatCount(d)) || repeatCount(d) < 1 || repeatCount(d) > 10);
+  const totalConcurrencyValue = Number(totalConcurrency);
+  const validTotalConcurrency = Number.isInteger(totalConcurrencyValue) && totalConcurrencyValue >= 1 && totalConcurrencyValue <= 1024;
   const jobCount = enabled.reduce((sum, d) => sum + repeatCount(d), 0);
   const maxParallel = invalidRepeat ? 1 : Math.max(1, Math.min(jobCount, 4));
   const parallel = Math.min(requestedParallel, maxParallel);
   const allParallel = parallel > 1 && parallel === jobCount;
   const payload = { target_id: target, resource_id: resource, resource_kind: resourceKind,
     resource_ids: resourceIds,
-    throughput_profile_id: curve || null, dataset_concurrency: parallel, recommend: false,
+    throughput_profile_id: curve || null, dataset_concurrency: parallel,
+    total_concurrency: validTotalConcurrency ? totalConcurrencyValue : null, recommend: false,
     tasks: enabled.filter(d => datasets.includes(d) && selection[d]?.compilation && selection[d]?.manifest).map(d => ({
       ...(repeatCount(d) > 1 && { repeat_count: repeatCount(d) }),
       task_id: d.replaceAll("-", "_"), dataset: d, concurrency: concurrency[d] ?? null, compilation_id: selection[d].compilation, manifest_id: selection[d].manifest,
@@ -405,6 +409,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const autoPlanInputFingerprint = JSON.stringify({
     target_id: target, resource_id: resource, resource_kind: resourceKind, resource_ids: resourceIds,
     throughput_profile_id: curve || null,
+    total_concurrency: validTotalConcurrency ? totalConcurrencyValue : null,
     tasks: payload.tasks.map(({ task_id, dataset, compilation_id, manifest_id, repeat_count }) => ({
       task_id, dataset, compilation_id, manifest_id, repeat_count: repeat_count ?? 1,
     })).sort((a, b) => a.task_id.localeCompare(b.task_id)),
@@ -487,8 +492,11 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       autoProbeContextRef.current = null;
     } else if (autoProbe && ["pending", "running"].includes(row.state)) {
       if (contextValid) {
+        const progress = row.result?.progress;
+        const currentLevel = progress?.current_concurrency ? `当前并发 ${progress.current_concurrency} · ` : "";
+        const levels = progress ? `已完成 ${progress.completed_levels}/${progress.total_levels} 档` : "等待档位进度";
         setAutoProbeFailed(false);
-        setAutoProbeMessage("正在自动探测吞吐曲线…");
+        setAutoProbeMessage(`正在自动探测吞吐曲线… ${currentLevel}${levels}`);
       }
     }
   }, true);
@@ -612,7 +620,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     return () => { cancelled = true; clearTimeout(timer); };
   }, [batch]);
   const accuracyEnabled = enabled.some(d => d === "GPQA" || d === "MMMU-Pro");
-  const ready = !invalidRepeat && !!target && !!resource && payload.tasks.length > 0 && !incomplete;
+  const ready = !invalidRepeat && validTotalConcurrency && !!target && !!resource && payload.tasks.length > 0 && !incomplete;
   const report = job?.state === "completed" ? job.result?.report : undefined;
   const advice = adviceJob?.state === "completed" ? adviceJob.result?.report : undefined;
   const adviceQueued = adviceJob?.state === "pending";
@@ -659,7 +667,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     : configuring ? "正在按标准生成执行配置…"
     : incomplete ? `请补全 ${enabled.filter(d => !configured(d)).join("、")} 的配置或样本范围`
     : "";
-  const blocker = invalidRepeat ? "测评次数须为 1 至 10 的整数。" : missingInput || checkError || (checkExpired ? "环境检查已过期，请重新检查。" : blocked ? failureReason : "");
+  const blocker = invalidRepeat ? "测评次数须为 1 至 10 的整数。" : !validTotalConcurrency ? "总并发数须为 1 至 1024 的整数。" : missingInput || checkError || (checkExpired ? "环境检查已过期，请重新检查。" : blocked ? failureReason : "");
   function revealBlocker() {
     const details = checkDetails.current;
     if (!details) return;
@@ -669,14 +677,14 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     target.querySelector("summary")?.focus();
     target.scrollIntoView({ block: "center" });
   }
-  const autoProbeKey = `${checkRequest}:${preflight?.id || ""}:${target}:${resource}:${resourceKind}`;
+  const autoProbeKey = `${checkRequest}:${preflight?.id || ""}:${target}:${resource}:${resourceKind}:${validTotalConcurrency ? totalConcurrencyValue : "invalid"}`;
   currentCurveRef.current = curve;
   currentCheckRequestRef.current = checkRequest;
   preflightReadyRef.current = Boolean(preflight?.result?.execution_ready && !checkExpired);
   const latestAutoPlan = useRef({ ready, curve, invalidRepeat, maxParallel, payload, fingerprint: autoPlanInputFingerprint });
   latestAutoPlan.current = { ready, curve, invalidRepeat, maxParallel, payload, fingerprint: autoPlanInputFingerprint };
-  const latestAutoProbe = useRef({ ready, invalidRepeat, target, resource, resourceKind, curve, autoProbeKey, checkRequest, validLevels, probeLevels, promptTokens, maxTokens });
-  latestAutoProbe.current = { ready, invalidRepeat, target, resource, resourceKind, curve, autoProbeKey, checkRequest, validLevels, probeLevels, promptTokens, maxTokens };
+  const latestAutoProbe = useRef({ ready, invalidRepeat, target, resource, resourceKind, curve, autoProbeKey, checkRequest, validLevels, probeLevels, promptTokens, maxTokens, validTotalConcurrency, totalConcurrencyValue });
+  latestAutoProbe.current = { ready, invalidRepeat, target, resource, resourceKind, curve, autoProbeKey, checkRequest, validLevels, probeLevels, promptTokens, maxTokens, validTotalConcurrency, totalConcurrencyValue };
 
   function clearAutoPlan() {
     const active = autoPlanJobRef.current;
@@ -718,14 +726,16 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
 
   async function startAutoProbe() {
     const current = latestAutoProbe.current;
-    if (!current.ready || current.invalidRepeat || current.curve || !current.target || !current.resource) return;
+    if (!current.ready || !current.validTotalConcurrency || current.invalidRepeat || current.curve || !current.target || !current.resource) return;
     const grant = autoProbeGrantRef.current;
-    if (!grant || grant.checkRequest !== current.checkRequest || grant.curveVersion !== curveVersionRef.current) return;
+    if (!grant || grant.checkRequest !== current.checkRequest || grant.curveVersion !== curveVersionRef.current || grant.totalConcurrency !== current.totalConcurrencyValue) return;
     const key = current.autoProbeKey;
     if (autoProbeAttemptedRef.current === key) return;
     autoProbeAttemptedRef.current = key;
-    autoProbeContextRef.current = { key, checkRequest: grant.checkRequest, curveVersion: grant.curveVersion };
-    const concurrency = current.validLevels ? current.probeLevels : [1, 2, 4, 8];
+    const context = { key, checkRequest: grant.checkRequest, curveVersion: grant.curveVersion };
+    autoProbeContextRef.current = context;
+    autoProbeGrantRef.current = null;
+    const concurrency = [current.totalConcurrencyValue];
     const promptTokens = Number.isInteger(current.promptTokens) && current.promptTokens >= 1 && current.promptTokens <= 4096 ? current.promptTokens : 512;
     const maxTokens = Number.isInteger(current.maxTokens) && current.maxTokens >= 1 && current.maxTokens <= 4096 ? current.maxTokens : 512;
     const body = {
@@ -733,6 +743,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       resource_id: current.resource,
       resource_kind: current.resourceKind,
       concurrency,
+      adaptive: false,
       prompt_tokens: promptTokens,
       max_tokens: maxTokens,
     };
@@ -741,10 +752,10 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       autoProbeIntentRef.current = { body: serialized, key: crypto.randomUUID() };
     }
     setAutoProbeFailed(false);
-    setAutoProbeMessage("正在自动探测吞吐曲线…");
+    setAutoProbeMessage(`正在按总并发 ${current.totalConcurrencyValue} 自动探测吞吐曲线…`);
     try {
       const next = await apiPost<Job>("/planning/probes", body, autoProbeIntentRef.current.key);
-      if (latestAutoProbe.current.autoProbeKey !== key || latestAutoProbe.current.curve || autoProbeGrantRef.current?.curveVersion !== curveVersionRef.current) {
+      if (latestAutoProbe.current.autoProbeKey !== key || latestAutoProbe.current.curve || autoProbeContextRef.current !== context) {
         if (["pending", "running"].includes(next.state)) {
           void apiPost(`/planning/probes/${next.id}/cancel`, {}).catch(() => {});
         }
@@ -1076,8 +1087,9 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     <h2>3. 环境检查</h2>
 
     <div className="planning-actions">
-      <button disabled={busy || !ready || checking} onClick={() => { const nextCheck = checkRequest + 1; requestedCheck.current = preflightFingerprint; autoProbeGrantRef.current = curve ? null : { checkRequest: nextCheck, curveVersion: curveVersionRef.current }; setCheckRequest(nextCheck); }}>{checking ? "正在检查…" : preflight || checkExpired || checkError ? "重新检查" : "环境检查"}</button>
-      <p className="muted">{!ready ? (blocker || "请先完成数据集配置和服务器选择。") : "仅检查环境，不发起测评。"}</p>
+      <button disabled={busy || !ready || checking} onClick={() => { const nextCheck = checkRequest + 1; requestedCheck.current = preflightFingerprint; autoProbeGrantRef.current = curve ? null : { checkRequest: nextCheck, curveVersion: curveVersionRef.current, totalConcurrency: validTotalConcurrency ? totalConcurrencyValue : NaN }; setCheckRequest(nextCheck); }}>{checking ? "正在检查…" : preflight || checkExpired || checkError ? "重新检查" : "环境检查"}</button>
+      <label className="inline planning-total-concurrency"><span>总并发数</span><input aria-label="总并发数" type="number" min={1} max={1024} step={1} value={totalConcurrency} onChange={event => setTotalConcurrency(event.target.value)} /></label>
+      <p className="muted">{!ready ? (blocker || "请先完成数据集配置和服务器选择。") : "环境检查通过后，按上方总并发数探测吞吐曲线并自动规划；探测只覆盖该预设并发，不再二分寻找最优并发。"}</p>
     </div>
     {preflight && <PreflightNodes hosts={hosts} selectedIds={resourceIds} datasets={enabled} job={preflight} />}
     {terminal && <details key={preflight.id} ref={checkDetails} className="planning-management preflight-details" open={blocked}>
@@ -1152,7 +1164,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       <label>并发档位<input value={levels} onChange={e => { setLevels(e.target.value); setProbeReview(false); }} /></label>
       <label>输入 token<input type="number" min={1} max={4096} value={promptTokens} onChange={e => { setPromptTokens(Number(e.target.value)); setProbeReview(false); }} /></label>
       <label>最大输出 token<input type="number" min={1} max={4096} value={maxTokens} onChange={e => { setMaxTokens(Number(e.target.value)); setProbeReview(false); }} /></label>
-      </div><p className="probe-budget">包含非流式回退在内最多 {validLevels ? requestBudget : "—"} 次请求，最多 {validLevels ? requestBudget * maxTokens : "—"} 个输出 token；可能产生模型调用费用。</p>
+      </div><p className="probe-budget">包含非流式回退在内最多 {validLevels ? requestBudget : "—"} 次请求，最多 {validLevels ? requestBudget * maxTokens : "—"} 个输出 token；可能产生模型调用费用。自动探测按上方总并发数执行；这里的档位仅用于手动探测。</p>
       <div className="probe-actions"><button disabled={busy || !target || !resource || !validLevels || probeBlocked || probeLookup || probeLookupFailed} onClick={() => setProbeReview(true)}>启动吞吐探测</button></div>
       {probe && <ProbeProgress job={probe} />}
       {probeBlocked && <div className="inline"><button disabled={busy} onClick={() => void action(async () => { setCloseAcknowledged(false); setProbe(await apiPost<Job>(`/planning/probes/${probe!.id}/reconcile`, {})); })}>查询探测状态</button><button disabled={busy} onClick={() => void action(async () => { await apiPost(`/planning/probes/${probe!.id}/cancel`, {}); setProbe(await apiGet<Job>(`/planning/probes/${probe!.id}`)); })}>取消探测</button></div>}
@@ -1202,6 +1214,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     {autoPlanJob && ["pending", "running"].includes(autoPlanJob.state) && <p role="status">正在自动计算最优 task plan…</p>}
     {autoPlanMessage && <p role="status">{autoPlanMessage}</p>}
     {autoProbeMessage && <p role={autoProbeFailed ? "alert" : "status"} className={autoProbeFailed ? "notice" : undefined}>{autoProbeMessage}</p>}
+    {probe && autoProbeIdRef.current === probe.id && ["pending", "running"].includes(probe.state) && <ProbeProgress job={probe} />}
     {autoPlanApplied && autoPlanReport && <section className="stack" aria-label="已自动应用的最优 task plan"><h3>最优 task plan 已自动应用{autoPlanAdjusted ? "（已手动调整）" : ""}</h3><PlanEstimate report={autoPlanReport} /></section>}
     {adviceNotice && <p role="status">{adviceNotice}{adviceJob?.result?.reason && ` · ${adviceJob.result.reason}`}</p>}
     {advice && <section className="stack"><h3>优化建议（尚未采纳）</h3><details className="estimate-disclosure"><summary>查看优化建议与参数差异</summary><PlanEstimate report={advice} /><p>同时运行作业 {parallel} → {advice.plan.dataset_concurrency}</p>{advice.plan.dataset_order.map(id => <p key={id}>{id}：样本并发 {currentConcurrency(datasets.find(d => d.replaceAll("-", "_") === id) || id)} → {advice.plan.case_concurrency[id]}</p>)}</details><button disabled={busy || advice.conditional} onClick={() => {
