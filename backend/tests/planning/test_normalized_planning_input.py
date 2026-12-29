@@ -439,7 +439,10 @@ def test_runtime_files_include_new_planner_modules_and_run_isolated(tmp_path):
     )
     script = (
         "import json, tempfile\n"
-        "from planning_calculation import calculate\n"
+        "from planning_calculation import apply_concurrency, calculate\n"
+        "pier = {'config': {'tool':'pier','subcommand':'pier_agent','params':{}}, "
+        "'runtime_config':{'mounts':['/tasks']}, 'locked_fields':{'params.mounts':['/tasks']}}\n"
+        "assert apply_concurrency(pier, 2)['config']['params'] == {'n_concurrent':2}\n"
         "payload = json.load(open('request.json', encoding='utf-8'))\n"
         "report = calculate(payload['inputs'], payload['curve'], None, [], tempfile.mkdtemp(), recommend=True)\n"
         "print(json.dumps({'sha': report['input_sha256'], 'order': report['plan']['dataset_order']}))\n"

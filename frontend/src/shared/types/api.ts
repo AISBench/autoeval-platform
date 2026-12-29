@@ -2660,6 +2660,13 @@ export interface components {
         /** CaseExecutionItem */
         CaseExecutionItem: {
             /**
+             * Observed Only
+             * @default false
+             */
+            observed_only: boolean;
+            /** Round No */
+            round_no?: number | null;
+            /**
              * Repeat Index
              * @default 1
              */
@@ -4452,6 +4459,13 @@ export interface components {
         /** QualityAttempt */
         QualityAttempt: {
             /**
+             * Observed Only
+             * @default false
+             */
+            observed_only: boolean;
+            /** Round No */
+            round_no: number;
+            /**
              * Repeat Index
              * @default 1
              */
@@ -4494,15 +4508,8 @@ export interface components {
             tool_metadata: {
                 [key: string]: unknown;
             } | null;
-            /** Round No */
-            round_no: number;
             /** Reply Count */
             reply_count: number;
-            /**
-             * Observed Only
-             * @default false
-             */
-            observed_only: boolean;
         };
         /** QualityView */
         QualityView: {

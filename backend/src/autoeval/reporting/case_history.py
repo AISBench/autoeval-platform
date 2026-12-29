@@ -131,6 +131,8 @@ async def finish_attempt(sessions, settings, identifier: uuid.UUID, evidence: At
 
 
 class CaseExecutionItem(BaseModel):
+    observed_only: bool = False
+    round_no: int | None = None
     repeat_index: int = 1
     metadata_provenance: dict | None = None
     trace_status: str
@@ -194,7 +196,7 @@ async def attempt_items(session, request, run_id, rows, evidence_version):
     ]
 
 
-async def live_cases(session, settings, run_id, dataset_key, sample_id, state):
+async def live_cases(session, settings, run_id, dataset_key, sample_id, state, repeat_index=None):
     """运行中尚无归档记录时，用执行进度里的逐样本状态占位（无证据）。"""
     from autoeval.evaluation.models import DatasetExecution
     from autoeval.reporting.langfuse_integration import trace_view
@@ -212,6 +214,9 @@ async def live_cases(session, settings, run_id, dataset_key, sample_id, state):
         dataset = str((row.payload or {}).get("dataset") or "")
         if dataset_key is not None and dataset != dataset_key:
             continue
+        index = row.payload.get("repeat_index", 1)
+        if repeat_index is not None and index != repeat_index:
+            continue
         progress = (row.summary or {}).get("progress") or {}
         observed = progress.get("observed_at")
         for entry in progress.get("cases") or []:
@@ -225,6 +230,9 @@ async def live_cases(session, settings, run_id, dataset_key, sample_id, state):
                 {
                     **trace_view(None, settings),
                     "id": f"live:{row.id}:{case_id}",
+                    "observed_only": True,
+                    "round_no": 1 if row.payload.get("attempts", 1) == 1 else None,
+                    "repeat_index": index,
                     "dataset_key": dataset,
                     "sample_id": case_id,
                     "attempt_no": 1,
@@ -301,6 +309,7 @@ async def history(
                     dataset_key,
                     sample_id,
                     state,
+                    repeat_index,
                 )
                 if live:
                     return {

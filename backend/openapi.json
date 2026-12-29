@@ -9240,6 +9240,22 @@
       },
       "CaseExecutionItem": {
         "properties": {
+          "observed_only": {
+            "type": "boolean",
+            "title": "Observed Only",
+            "default": false
+          },
+          "round_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Round No"
+          },
           "repeat_index": {
             "type": "integer",
             "title": "Repeat Index",
@@ -14419,6 +14435,15 @@
       },
       "QualityAttempt": {
         "properties": {
+          "observed_only": {
+            "type": "boolean",
+            "title": "Observed Only",
+            "default": false
+          },
+          "round_no": {
+            "type": "integer",
+            "title": "Round No"
+          },
           "repeat_index": {
             "type": "integer",
             "title": "Repeat Index",
@@ -14568,22 +14593,14 @@
             ],
             "title": "Tool Metadata"
           },
-          "round_no": {
-            "type": "integer",
-            "title": "Round No"
-          },
           "reply_count": {
             "type": "integer",
             "title": "Reply Count"
-          },
-          "observed_only": {
-            "type": "boolean",
-            "title": "Observed Only",
-            "default": false
           }
         },
         "type": "object",
         "required": [
+          "round_no",
           "trace_status",
           "trace_id",
           "trace_url",
@@ -14598,7 +14615,6 @@
           "created_at",
           "finished_at",
           "tool_metadata",
-          "round_no",
           "reply_count"
         ],
         "title": "QualityAttempt"

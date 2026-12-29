@@ -48,6 +48,11 @@ async def test_live_cases_exposes_running_samples_without_evidence():
     assert items[0]["evidence_sha256"] is None
     assert items[0]["id"].startswith("live:")
     assert items[0]["tool_metadata"]["live"] is True
+    assert items[0]["observed_only"] and items[0]["round_no"] == 1
+    row.payload.update(repeat_index=2, attempts=2)
+    assert not await live_cases(session_with([row]), settings, uuid.uuid4(), None, None, None, 1)
+    repeated = await live_cases(session_with([row]), settings, uuid.uuid4(), None, None, None, 2)
+    assert repeated[0]["repeat_index"] == 2 and repeated[0]["round_no"] is None
     assert items[0]["trace_status"] == "unsupported"
 
 
