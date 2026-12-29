@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import errno
 import json
+import os
 import uuid
 from types import SimpleNamespace
 
@@ -9,6 +11,7 @@ import pytest
 from autoeval.planning import planning_worker
 from autoeval.resources.planning_containers import (
     PlanningContainerError,
+    _atomic_update_config,
     ensure_planning_container,
     pinned_planning_binding,
     planning_container_identity_error,
@@ -52,6 +55,12 @@ class PlanningNode:
                 "Config": {"Labels": {label[0]: label[1]}},
             }
             return CONTAINER_ID + "\n"
+        if argv[:3] == ["docker", "rm", "-f"]:
+            if self.identity is not None:
+                name_label = str(self.identity.get("Name") or "").lstrip("/")
+                if not name_label or argv[-1] in {name_label, self.identity["Id"]}:
+                    self.identity = None
+            return ""
         if argv[:2] == ["docker", "start"]:
             if self.identity is not None:
                 self.identity["State"]["Running"] = True
@@ -184,9 +193,93 @@ def test_ensure_planning_container_reuses_and_starts_existing_container(tmp_path
     path = tmp_path / "planning-containers.json"
     result = ensure_planning_container(node, _settings(path), resource_id, IMAGE_ID)
     assert result["created"] is False
+    assert result["recreated"] is False
     assert result["registered"] is True
     assert any(cmd[:2] == ["docker", "start"] for cmd in node.commands)
     assert not any(cmd[:2] == ["docker", "run"] for cmd in node.commands)
+
+
+def test_ensure_planning_container_recreates_existing_container_with_old_image(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("AE_PLANNING_CONTAINER_CONFIG", raising=False)
+    resource_id = uuid.uuid4()
+    name = planning_container_name(resource_id)
+    old_image = "sha256:" + "c" * 64
+    existing = {
+        "Id": CONTAINER_ID,
+        "Image": old_image,
+        "Name": "/" + name,
+        "State": {"Running": True, "Status": "running"},
+        "Config": {"Labels": {"autoeval.planning.resource_id": str(resource_id)}},
+    }
+    node = PlanningNode(existing=existing)
+    path = tmp_path / "planning-containers.json"
+    path.write_text(
+        json.dumps(
+            {
+                str(resource_id): {
+                    "container_id": CONTAINER_ID,
+                    "image_id": old_image,
+                    "executors": {"aisbench": {"revision": "keep"}},
+                }
+            }
+        )
+    )
+    result = ensure_planning_container(node, _settings(path), resource_id, IMAGE_ID)
+    assert result["created"] is True
+    assert result["recreated"] is True
+    assert result["image_id"] == IMAGE_ID
+    assert result["registered"] is True
+    assert node.commands[0] == ["docker", "rm", "-f", name]
+    create = node.commands[1]
+    assert create[:2] == ["docker", "run"]
+    assert create[create.index("--entrypoint") + 2] == IMAGE_ID
+    saved = json.loads(path.read_text())
+    assert saved[str(resource_id)]["image_id"] == IMAGE_ID
+    assert saved[str(resource_id)]["executors"] == {"aisbench": {"revision": "keep"}}
+
+
+def test_config_update_and_remove_fall_back_in_place_on_exdev(tmp_path, monkeypatch):
+    monkeypatch.delenv("AE_PLANNING_CONTAINER_CONFIG", raising=False)
+    resource_id = uuid.uuid4()
+    other_id = uuid.uuid4()
+    path = tmp_path / "planning-containers.json"
+    path.write_text(
+        json.dumps(
+            {
+                "aisbench_runtime": {"version": "v1"},
+                str(other_id): {"container_id": "e" * 64, "image_id": IMAGE_ID},
+            }
+        )
+    )
+    inode = path.stat().st_ino
+
+    def raise_exdev(_src, _dst):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    monkeypatch.setattr(os, "replace", raise_exdev)
+    _atomic_update_config(
+        _settings(path),
+        resource_id,
+        container_id=CONTAINER_ID,
+        image_id=IMAGE_ID,
+    )
+    updated = json.loads(path.read_text())
+    assert updated[str(resource_id)] == {
+        "container_id": CONTAINER_ID,
+        "image_id": IMAGE_ID,
+    }
+    assert updated["aisbench_runtime"] == {"version": "v1"}
+    assert path.stat().st_ino == inode
+    assert not list(tmp_path.glob("*.tmp"))
+
+    assert remove_planning_container_binding(_settings(path), other_id) is True
+    after_remove = json.loads(path.read_text())
+    assert str(other_id) not in after_remove
+    assert str(resource_id) in after_remove
+    assert path.stat().st_ino == inode
+    assert not list(tmp_path.glob("*.tmp"))
 
 
 def test_ensure_planning_container_surfaces_unwritable_config_without_losing_identity(

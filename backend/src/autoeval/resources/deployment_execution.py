@@ -357,9 +357,10 @@ class SSHNodeTransport:
             return results
         script = (
             'for path in "$@"; do '
-            'digest=$(sha256sum -- "$path" 2>/dev/null) || digest=""; '
-            'printf "%s\\t%s\\n" "$path" "$digest"; '
-            'done'
+            'digest=$(sha256sum -z -- "$path" 2>/dev/null | cut -d" " -f1); '
+            "digest=${digest%% *}; "
+            'printf "%s\\000%s\\000" "$path" "$digest"; '
+            "done"
         )
         for start in range(0, len(paths), chunk_size):
             chunk = paths[start : start + chunk_size]
@@ -371,11 +372,13 @@ class SSHNodeTransport:
                 for path in chunk:
                     results.setdefault(path, None)
                 continue
-            for line in out.splitlines():
-                path, _, payload = line.partition("\t")
+            # NUL 分隔可安全处理包含制表符或换行的路径。
+            tokens = out.split("\0")
+            for index in range(0, len(tokens) - 1, 2):
+                path = tokens[index]
                 if not path:
                     continue
-                parts = payload.strip().split()
+                parts = tokens[index + 1].strip().split()
                 results[path] = parts[0] if parts else None
             for path in chunk:
                 results.setdefault(path, None)

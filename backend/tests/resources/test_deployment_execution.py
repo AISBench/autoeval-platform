@@ -1385,23 +1385,29 @@ def test_remote_sha256_many_chunks_and_keeps_missing_as_none():
     def fake_run(_client, argv, _timeout):
         calls.append(list(argv))
         chunk = argv[4:]
-        lines = [
-            f"{path}\t{(HEX_A if path.endswith('ok') else '')}\n" for path in chunk
+        records = [
+            f"{path}\0{(HEX_A if path.endswith('ok') else '')}\0" for path in chunk
         ]
-        return 0, "".join(lines), ""
+        return 0, "".join(records), ""
 
     transport._run = fake_run
-    paths = ["/data/one/ok", "/data/two/missing", "/data/three/ok"]
-    result = transport.remote_sha256_many(paths, chunk_size=2)
-    assert [call[:4] for call in calls] == [
-        ["bash", "-c", calls[0][2], "_"],
-        ["bash", "-c", calls[1][2], "_"],
+    paths = [
+        "/data/one/ok",
+        "/data/two/missing",
+        "/data/three/ok",
+        "/data/tab\tfour/ok",
+        "/data/newline\nfive/ok",
     ]
-    assert [call[4:] for call in calls] == [paths[:2], paths[2:]]
+    result = transport.remote_sha256_many(paths, chunk_size=2)
+    assert len(calls) == 3
+    assert all(call[:4] == ["bash", "-c", call[2], "_"] for call in calls)
+    assert [call[4:] for call in calls] == [paths[:2], paths[2:4], paths[4:]]
     assert result == {
         "/data/one/ok": HEX_A,
         "/data/two/missing": None,
         "/data/three/ok": HEX_A,
+        "/data/tab\tfour/ok": HEX_A,
+        "/data/newline\nfive/ok": HEX_A,
     }
 
 

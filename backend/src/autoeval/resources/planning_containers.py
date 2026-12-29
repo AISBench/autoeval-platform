@@ -17,6 +17,11 @@ import threading
 import uuid
 from pathlib import Path
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows 本地开发环境
+    fcntl = None
+
 from autoeval.resources.node_inventory import planning_config, planning_config_path
 
 PLANNING_CONTAINER_PREFIX = "autoeval-planning-"
@@ -196,6 +201,107 @@ def _normalize_image_id(image_id: str) -> str:
     return value
 
 
+def _acquire_target_lock(target: Path) -> int | None:
+    """对配置文件本身加跨进程排他锁（含单文件 bind mount 场景）。"""
+    if fcntl is None or not target.exists():
+        return None
+    fd = os.open(target, os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _release_target_lock(fd: int | None) -> None:
+    if fd is None:
+        return
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _write_locked_fd(fd: int, payload: str) -> None:
+    data = payload.encode("utf-8")
+    os.lseek(fd, 0, os.SEEK_SET)
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("short write to planning container config")
+        view = view[written:]
+    os.ftruncate(fd, len(data))
+    os.fsync(fd)
+
+
+def _write_config_payload(target: Path, payload: str, locked_fd: int | None) -> None:
+    mode = target.stat().st_mode & 0o777 if target.exists() else 0o600
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp_name, mode)
+        try:
+            os.replace(temp_name, target)
+            return
+        except OSError as exc:
+            # 单文件 bind mount 时 /app 与挂载目标不在同一文件系统，os.replace 返回 EXDEV。
+            # 此时已在 _mutate_config 中对目标文件本身持有 fcntl.flock 排他锁，锁内原地
+            # 截断写入并 fsync；可保证并发写入互斥，但崩溃时的原子性弱于同文件系统 rename。
+            if exc.errno != errno.EXDEV:
+                raise
+        if locked_fd is not None:
+            _write_locked_fd(locked_fd, payload)
+        else:
+            with target.open("w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _mutate_config(settings, mutate) -> bool:
+    path = planning_config_path(settings)
+    if not path:
+        raise OSError("planning container config path is not configured")
+    target = Path(path)
+    with _CONFIG_WRITE_LOCK:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        locked_fd = _acquire_target_lock(target)
+        try:
+            try:
+                raw = target.read_text(encoding="utf-8-sig")
+                config = json.loads(raw) if raw.strip() else {}
+            except FileNotFoundError:
+                config = {}
+            if not isinstance(config, dict):
+                raise TypeError("planning container config must be a JSON object")
+            updated = mutate(config)
+            if updated is None:
+                return False
+            payload = json.dumps(updated, ensure_ascii=False, indent=2) + "\n"
+            _write_config_payload(target, payload, locked_fd)
+            return True
+        finally:
+            _release_target_lock(locked_fd)
+
+
 def _atomic_update_config(
     settings,
     resource_id: uuid.UUID,
@@ -207,15 +313,8 @@ def _atomic_update_config(
     path = planning_config_path(settings)
     if not path:
         raise OSError("planning container config path is not configured")
-    target = Path(path)
-    with _CONFIG_WRITE_LOCK:
-        try:
-            raw = target.read_text(encoding="utf-8-sig")
-            config = json.loads(raw) if raw.strip() else {}
-        except FileNotFoundError:
-            config = {}
-        if not isinstance(config, dict):
-            raise TypeError("planning container config must be a JSON object")
+
+    def mutate(config: dict) -> dict:
         key = str(resource_id)
         current = config.get(key)
         entry = dict(current) if isinstance(current, dict) else {}
@@ -228,40 +327,10 @@ def _atomic_update_config(
                     continue
                 if _UUID_RE.fullmatch(existing) and existing not in active_resource_ids:
                     config.pop(existing, None)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        mode = target.stat().st_mode & 0o777 if target.exists() else 0o600
-        payload = json.dumps(config, ensure_ascii=False, indent=2) + "\n"
-        fd, temp_name = tempfile.mkstemp(
-            prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.chmod(temp_name, mode)
-            try:
-                os.replace(temp_name, target)
-            except OSError as exc:
-                # 单文件 bind mount 时 /app 与挂载目标不在同一文件系统，原子替换会返回 EXDEV；
-                # 此时退化为带文件锁的原地覆盖，仍保留完整 JSON 写入与 fsync。
-                if exc.errno != errno.EXDEV:
-                    raise
-                with target.open("w", encoding="utf-8") as handle:
-                    handle.write(payload)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                try:
-                    os.unlink(temp_name)
-                except OSError:
-                    pass
-        except BaseException:
-            try:
-                os.unlink(temp_name)
-            except OSError:
-                pass
-            raise
-    return str(target)
+        return config
+
+    _mutate_config(settings, mutate)
+    return str(Path(path))
 
 
 def ensure_planning_container(
@@ -274,15 +343,36 @@ def ensure_planning_container(
 ) -> dict:
     """确保资源拥有确定性命名的固定规划容器，并登记到 planning config。
 
-    已有同名运行容器会被复用并登记实际 ``Id``/``Image``；容器不存在时从已部署
-    Runtime 镜像创建。配置写入失败会作为结果返回而不是丢弃容器身份，由调用方
-    记录明确告警，并由预检阻止后续探测/规划。
+    已有同名容器且镜像与本次部署 Runtime 一致时复用（未运行时拉起）；镜像不一致
+    时先移除旧容器再按新 Runtime 镜像重建，保证固定规划容器与已部署 Runtime 身份
+    一致。容器不存在时从已部署 Runtime 镜像创建。配置写入失败会作为结果返回而不是
+    丢弃容器身份，由调用方记录明确告警，并由预检阻止后续探测/规划。
     """
     resource_key = str(resource_id)
     normalized_image = _normalize_image_id(image_id)
     name = planning_container_name(resource_id)
     identity = node.container_identity(name)
     created = False
+    recreated = False
+    if identity is not None:
+        labels = (identity.get("Config") or {}).get("Labels") or {}
+        owner = labels.get("autoeval.planning.resource_id") if isinstance(labels, dict) else None
+        if owner and str(owner) != resource_key:
+            raise PlanningContainerError(
+                "planning_container_identity_mismatch",
+                "Planning container belongs to another resource",
+                {"resource_id": resource_key, "name": name, "owner": str(owner)},
+            )
+        actual_image = str(identity.get("Image") or "").strip()
+        if actual_image != normalized_image:
+            node.run(["docker", "rm", "-f", name], timeout=60)
+            identity = None
+            recreated = True
+        else:
+            state = identity.get("State") if isinstance(identity.get("State"), dict) else {}
+            if state and not state.get("Running"):
+                node.run(["docker", "start", name], timeout=60)
+                identity = node.container_identity(name)
     if identity is None:
         node.run(
             [
@@ -309,11 +399,6 @@ def ensure_planning_container(
         )
         created = True
         identity = node.container_identity(name)
-    else:
-        state = identity.get("State") if isinstance(identity.get("State"), dict) else {}
-        if state and not state.get("Running"):
-            node.run(["docker", "start", name], timeout=60)
-            identity = node.container_identity(name)
     if not isinstance(identity, dict):
         raise PlanningContainerError(
             "planning_container_identity_mismatch",
@@ -349,6 +434,7 @@ def ensure_planning_container(
         "container_id": actual_id,
         "image_id": actual_image,
         "created": created,
+        "recreated": recreated,
         "registered": False,
         "config_path": planning_config_path(settings),
         "registration_error": None,
@@ -394,46 +480,14 @@ def ensure_planning_container(
 def remove_planning_container_binding(settings, resource_id: uuid.UUID) -> bool:
     """从 planning config 中移除指定资源条目。"""
     path = planning_config_path(settings)
-    if not path:
+    if not path or not Path(path).exists():
         return False
-    target = Path(path)
-    with _CONFIG_WRITE_LOCK:
-        if not target.exists():
-            return False
-        config = json.loads(target.read_text(encoding="utf-8-sig") or "{}")
-        if not isinstance(config, dict):
-            return False
-        removed = config.pop(str(resource_id), None) is not None
-        if not removed:
-            return False
-        mode = target.stat().st_mode & 0o777
-        payload = json.dumps(config, ensure_ascii=False, indent=2) + "\n"
-        fd, temp_name = tempfile.mkstemp(
-            prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.chmod(temp_name, mode)
-            try:
-                os.replace(temp_name, target)
-            except OSError as exc:
-                if exc.errno != errno.EXDEV:
-                    raise
-                with target.open("w", encoding="utf-8") as handle:
-                    handle.write(payload)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                try:
-                    os.unlink(temp_name)
-                except OSError:
-                    pass
-        except BaseException:
-            try:
-                os.unlink(temp_name)
-            except OSError:
-                pass
-            raise
-    return True
+
+    def mutate(config: dict) -> dict | None:
+        key = str(resource_id)
+        if key not in config:
+            return None
+        config.pop(key)
+        return config
+
+    return _mutate_config(settings, mutate)
