@@ -1,6 +1,6 @@
 # 模型与精度测评配置路由核验
 
-[提案 #27](https://github.com/AISBench/autoeval-platform/issues/27) 第二阶段从 [#9](https://github.com/AISBench/autoeval-platform/pull/9) 的 `88a5a88` 分出，包含主干 `4a7400e`。本页记录候选版本的隔离验证。真实节点、固定镜像和付费模型的端到端验收仍待执行。
+[提案 #27](https://github.com/AISBench/autoeval-platform/issues/27) 第二阶段从 [#9](https://github.com/AISBench/autoeval-platform/pull/9) 的 `88a5a88` 分出，随后同步其 `db8fe8f` 的实时回复定位与独立规划器修复，包含主干 `4a7400e`。本页记录候选版本的隔离验证。真实节点、固定镜像和付费模型的端到端验收仍待执行。
 
 ## 如何复核一个作业
 
@@ -42,7 +42,7 @@
 
 ### 2026-12-29 实测数据
 
-候选代码 `94ddd94` 的路由、续跑界面与自定义版本专项合计 23 项通过。持久化 S3 的隔离夹具任务为 `e8d5eb91-780f-4348-9467-22d86ec4bd26`，作业为 `38e9a25a-7e2f-4a09-8855-2337ccb43f83`，回读 SHA-256 为 `f5cfbb3156a2927052f8c4c61ee22e076c963c521ab422fe77100d8b868a7dbb`。该任务由测试创建，未实际派发模型。
+候选代码 `94ddd94` 在临时 PostgreSQL 上运行默认 pytest，747 项通过，66 项因外部环境、专项开关等前置条件跳过。[该版前后端检查](https://github.com/AISBench/autoeval-platform/actions/runs/52504095168)通过。路由、续跑界面与自定义版本专项合计 23 项通过。持久化 S3 的隔离夹具任务为 `e8d5eb91-780f-4348-9467-22d86ec4bd26`，作业为 `38e9a25a-7e2f-4a09-8855-2337ccb43f83`，回读 SHA-256 为 `f5cfbb3156a2927052f8c4c61ee22e076c963c521ab422fe77100d8b868a7dbb`。该任务由测试创建，未实际派发模型。
 
 | Chrome 模拟接口 | 平台日志首次可见 | 所选作业工具日志首次可见 |
 | --- | ---: | ---: |
