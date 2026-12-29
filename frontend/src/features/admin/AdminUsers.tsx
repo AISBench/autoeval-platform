@@ -189,7 +189,7 @@ export function AdminUsers({
                         <span className="user-mini-avatar">{user.display_name.slice(0, 1)}</span>
                         <span>
                           <b>{user.display_name}</b>
-                          <small className="user-login-cell">@{user.login}</small>
+                          <small className="user-login-cell" title={user.id}>@{user.login} · ID {user.id.slice(0, 8)}</small>
                         </span>
                       </span>
                     </td>

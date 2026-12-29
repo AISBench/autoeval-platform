@@ -2653,6 +2653,7 @@ a.login-button:hover { border-color: var(--accent-border); background: var(--acc
   min-width: 220px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
   background: #fff; color: inherit; font-size: 13px;
 }
+.permission-user-identity { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .permission-search { display: inline-flex; align-items: center; gap: 8px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: #fafaff; color: var(--muted); }
 .permission-search input { min-width: 240px; padding: 9px 0; border: 0; background: transparent; color: inherit; font-size: 13px; }
 .permission-search input:focus { outline: none; }

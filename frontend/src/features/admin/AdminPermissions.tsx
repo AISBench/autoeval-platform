@@ -15,6 +15,17 @@ const roleLabels = {
   regular: "普通用户",
 } as const;
 
+const providerLabels: Record<string, string> = {
+  password: "用户名",
+  github: "GitHub",
+  gitcode: "GitCode",
+  aiclusterhub: "AiClusterHub",
+};
+
+const providerLabel = (provider: string) => providerLabels[provider] ?? provider;
+// AiClusterHub 等来源会把姓名同时写进登录名，同名用户只能靠用户 ID 区分。
+const shortUserId = (id: string) => id.slice(0, 8);
+
 function GroupCheckbox({
   items,
   disabled,
@@ -148,11 +159,17 @@ export function AdminPermissions({ notify }: { notify: (message: string) => void
             {users.length === 0 && <option value="">暂无普通用户</option>}
             {users.map((user) => (
               <option key={user.id} value={user.id}>
-                {user.display_name}（@{user.login}）
+                {user.display_name}（@{user.login}） · {providerLabel(user.provider)} · ID {shortUserId(user.id)}
               </option>
             ))}
           </select>
         </label>
+        {selectedUser && (
+          <span className="permission-user-identity">
+            来源 {providerLabel(selectedUser.provider)} · @{selectedUser.login} · 用户 ID{" "}
+            <code title={selectedUser.id}>{shortUserId(selectedUser.id)}</code>
+          </span>
+        )}
         <div className="permission-search">
           <Search size={15} />
           <input
