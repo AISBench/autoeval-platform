@@ -4257,6 +4257,142 @@
         }
       }
     },
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/route-events": {
+      "get": {
+        "tags": [
+          "executor files"
+        ],
+        "summary": "Route Events",
+        "operationId": "route_events_api_autoeval_v1_evaluation_tasks__run_id__route_events_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "After"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_list_RouteEvent__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/route-check": {
+      "get": {
+        "tags": [
+          "executor files"
+        ],
+        "summary": "Route Check",
+        "operationId": "route_check_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__route_check_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_RouteCheck_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/autoeval/v1/evaluation-tasks/{run_id}/executor-files": {
       "get": {
         "tags": [
@@ -11384,6 +11520,23 @@
         ],
         "title": "Envelope[ReportView]"
       },
+      "Envelope_RouteCheck_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/RouteCheck"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "Envelope[RouteCheck]"
+      },
       "Envelope_SubmittedRun_": {
         "properties": {
           "data": {
@@ -11706,6 +11859,27 @@
           "request_id"
         ],
         "title": "Envelope[list[RoundDatasetConfig]]"
+      },
+      "Envelope_list_RouteEvent__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/RouteEvent"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "Envelope[list[RouteEvent]]"
       },
       "Envelope_list_StandardConfigOption__": {
         "properties": {
@@ -15325,6 +15499,235 @@
           "status"
         ],
         "title": "RoundDatasetConfig"
+      },
+      "RouteCheck": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "matched",
+              "mismatch",
+              "pending",
+              "not_applicable"
+            ],
+            "title": "Status"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "archive",
+              "live",
+              "missing",
+              "unverified"
+            ],
+            "title": "Source"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/RouteField"
+            },
+            "type": "array",
+            "title": "Fields"
+          },
+          "expected_samples": {
+            "type": "integer",
+            "title": "Expected Samples"
+          },
+          "observed_samples": {
+            "type": "integer",
+            "title": "Observed Samples",
+            "default": 0
+          },
+          "affected_samples": {
+            "type": "integer",
+            "title": "Affected Samples",
+            "default": 0
+          },
+          "requests": {
+            "type": "integer",
+            "title": "Requests",
+            "default": 0
+          },
+          "send_errors": {
+            "type": "integer",
+            "title": "Send Errors",
+            "default": 0
+          },
+          "workers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Workers"
+          },
+          "first_difference": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Difference"
+          },
+          "first_sample": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Sample"
+          },
+          "observation_failed": {
+            "type": "boolean",
+            "title": "Observation Failed",
+            "default": false
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "source",
+          "fields",
+          "expected_samples"
+        ],
+        "title": "RouteCheck"
+      },
+      "RouteEvent": {
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "title": "Seq"
+          },
+          "job_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Job Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "details": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Details"
+          }
+        },
+        "type": "object",
+        "required": [
+          "seq",
+          "job_id",
+          "created_at",
+          "kind",
+          "details"
+        ],
+        "title": "RouteEvent"
+      },
+      "RouteField": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "expected": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected"
+          },
+          "actual": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "matched",
+              "mismatch",
+              "pending",
+              "not_applicable"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "field",
+          "expected",
+          "actual",
+          "status"
+        ],
+        "title": "RouteField"
       },
       "RunListItem": {
         "properties": {

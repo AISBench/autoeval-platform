@@ -1283,6 +1283,7 @@ def validate_spec(spec):
             "case_contract",
             "harbor_dispatch_contract",
             "skip_aisbench_warmup",
+            "route_target",
             "http_endpoint",
         } or not {
             "kind",
@@ -2046,6 +2047,9 @@ def execute(folder, spec):
             environment["TMPDIR"] = str(pier_tmp)
         contract = spec.get("case_contract")
         tool_root = config["params"].get("ais_bench_root")
+        route_folder = folder / "route-observation"
+        observe_route = bool(contract and spec.get("route_target"))
+        route_seen = set()
         if config.get("subcommand") == "llm_accuracy" and contract:
             with (compatibility / "sitecustomize.py").open("a", encoding="utf-8") as stream:
                 stream.write(
@@ -2055,6 +2059,21 @@ def execute(folder, spec):
                     "import GenInferencer\n"
                     f"    install(GenInferencer, {str(folder / 'sample-dispatch')!r}, {contract!r})\n"
                 )
+                if observe_route:
+                    stream.write(
+                        "    try:\n"
+                        "        import route_observer\n"
+                        f"        route_observer.install(GenInferencer, {str(route_folder)!r}, "
+                        f"{contract!r}, {spec['route_target']!r})\n"
+                        "    except Exception:\n"
+                        "        import pathlib\n"
+                        "        try:\n"
+                        f"            _route = pathlib.Path({str(route_folder)!r})\n"
+                        "            _route.mkdir(exist_ok=True, mode=0o700)\n"
+                        "            (_route / 'failed').touch(mode=0o600)\n"
+                        "        except OSError:\n"
+                        "            pass\n"
+                    )
         if config.get("subcommand") == "harbor_agent":
             params = config["params"]
             prepare_automation_sampling(params)
@@ -2157,7 +2176,7 @@ def execute(folder, spec):
         from native_predictions import collect, selected
 
         start = datetime.now(UTC).timestamp()
-        with (folder / "tool.log").open("wb") as log:
+        with (folder / "tool.log").open("ab") as log:
             retained = private != folder
             proc = subprocess.Popen(
                 command, stdout=subprocess.PIPE if retained else log,
@@ -2211,6 +2230,17 @@ def execute(folder, spec):
                         )
                     except (OSError, ValueError):
                         value["collection_error"] = "trajectory_observation_failed"
+                if observe_route:
+                    try:
+                        if __package__:
+                            from .route_observer import publish as route_progress
+                        else:
+                            from route_observer import publish as route_progress
+                        value["route_observation"] = route_progress(
+                            route_folder, len(contract["case_ids"]), final, log, route_seen
+                        )
+                    except Exception:  # noqa: BLE001 - optional telemetry
+                        value["route_observation"] = {"failed": True, "final": final, "groups": []}
                 temporary = folder / "progress.tmp"
                 temporary.write_text(json.dumps(value))
                 temporary.replace(folder / "progress.json")

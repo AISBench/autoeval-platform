@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 
+from autoeval.evaluation import route_checks
 from autoeval.evaluation.archived_executor_files import archived_files, archived_job_log
 from autoeval.evaluation.evaluation_tasks import READ_SCOPES
 from autoeval.evaluation.models import (
@@ -16,6 +17,7 @@ from autoeval.evaluation.models import (
     ExecutionRound,
     ExecutionShard,
     ExecutionShardEnvironment,
+    JobRouteEvent,
 )
 from autoeval.evaluation.output_downloads import attachment, collect_file
 from autoeval.evaluation.repetitions import repetition_fields
@@ -112,6 +114,42 @@ async def require_task(run_id: uuid.UUID, request: Request, response: Response):
         if run is None or run.trigger_scope not in READ_SCOPES:
             raise HTTPException(404, "Evaluation task not found")
         request.state.task_terminal = run.state in {"completed", "failed", "cancelled"}
+
+
+@router.get(
+    "/{run_id}/route-events",
+    response_model=Envelope[list[route_checks.RouteEvent]],
+    dependencies=[Depends(require_task)],
+)
+async def route_events(
+    run_id: uuid.UUID,
+    request: Request,
+    job_id: uuid.UUID | None = None,
+    after: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
+):
+    async with request.app.state.sessions() as session:
+        query = select(JobRouteEvent).where(
+            JobRouteEvent.run_id == run_id, JobRouteEvent.seq > after
+        )
+        if job_id is not None:
+            await route_checks.lookup(session, run_id, job_id)
+            query = query.where(JobRouteEvent.job_id == job_id)
+        rows = await session.scalars(query.order_by(JobRouteEvent.seq).limit(limit))
+        return envelope([
+            route_checks.RouteEvent.model_validate(row, from_attributes=True) for row in rows
+        ], request)
+
+
+@router.get(
+    "/{run_id}/jobs/{job_id}/route-check",
+    response_model=Envelope[route_checks.RouteCheck],
+    dependencies=[Depends(require_task)],
+)
+async def route_check(run_id: uuid.UUID, job_id: uuid.UUID, request: Request):
+    async with request.app.state.sessions() as session:
+        job = await route_checks.lookup(session, run_id, job_id)
+        return envelope(await route_checks.check(session, request.app.state.settings, run_id, job), request)
 
 
 @router.get(

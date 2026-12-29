@@ -216,10 +216,12 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
             sha256=digest(frozen),
         )
     )
+    from autoeval.evaluation.route_checks import freeze
     from autoeval.evaluation.task_monitor import MonitorBinding
 
     for index, item in enumerate(inputs["tasks"], 1):
         child_id = uuid.uuid4()
+        await freeze(session, run.id, child_id, item, frozen)
         session.add(
             DatasetExecution(id=child_id, run_id=run.id, task_id=item["task_id"], payload=item, launch_sha256=digest(item))
         )

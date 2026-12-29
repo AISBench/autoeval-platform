@@ -221,6 +221,7 @@ def runtime_files():
         "answer_quality.py": RUNTIME.with_name("answer_quality.py").read_bytes(),
         "native_predictions.py": RUNTIME.with_name("native_predictions.py").read_bytes(),
         "aisbench_native.py": RUNTIME.with_name("aisbench_native.py").read_bytes(),
+        "route_observer.py": RUNTIME.with_name("route_observer.py").read_bytes(),
         "sample_dispatch.py": RUNTIME.with_name("sample_dispatch.py").read_bytes(),
         **planner_package_files(),
     }
@@ -251,7 +252,8 @@ async def read_container_progress(adapter, job):
             adapter.command,
             ["exec", adapter.container_id, "python3", "-c", script, root + "/" + key],
         )
-        value = {**json.loads(extra), "answer_observations": value.get("answer_observations", [])}
+        value = {**json.loads(extra), "answer_observations": value.get("answer_observations", []),
+                 **({"route_observation": value["route_observation"]} if "route_observation" in value else {})}
     if value and value.get("job_id") != key:
         raise ValueError("Progress belongs to another job")
     return value
