@@ -287,11 +287,11 @@ def test_job_events_and_archive(core_postgres_url, monkeypatch):
                     terminal=True,
                 )
 
-    async def break_link():
+    async def verify_archive():
         async with app.state.sessions() as session, session.begin():
             row = await session.scalar(select(UnifiedArtifact).filter_by(run_id=run_id))
             assert SECRET not in json.dumps(row.manifest)
-            row.object_key += ".missing"
+            assert row.sha256
 
     with TestClient(app) as client:
         client.portal.call(seed)
@@ -319,6 +319,76 @@ def test_job_events_and_archive(core_postgres_url, monkeypatch):
         assert result["sha256"]
         if durable:
             print("Durable archive verified", run_id, jobs[0], result["sha256"])
-        client.portal.call(break_link)
+        client.portal.call(verify_archive)
+
+        def unavailable(settings, row):
+            raise ValueError("Manifest integrity mismatch")
+
+        monkeypatch.setattr(route, "read_manifest", unavailable)
         result = client.get(path).json()["data"]
         assert result["source"] == "unverified" and result["status"] == "pending"
+
+
+def test_native_diagnostics_are_redacted_across_chunks():
+    from autoeval_runtime.planning_runtime import SafeToolLog
+
+    log = io.BytesIO()
+    writer = SafeToolLog(log)
+    for part in (
+        b"ready\nRequest bo",
+        b"dy: {'messages':['hidden prompt']}\nUsing custom URL: ht",
+        b"tps://protected.invalid/v1\napi_key=fixture-key\n",
+        b"finished",
+    ):
+        writer.write(part)
+    writer.finish()
+    content = log.getvalue().decode()
+    assert "ready" in content and "finished" in content
+    assert all(
+        word not in content for word in ("fixture-key", "protected.invalid", "hidden prompt")
+    )
+
+
+def test_incompatible_transport_keeps_original_methods(tmp_path):
+    class Task:
+        pass
+
+    class Infer:
+        async def do_request(self, data):
+            return data
+
+        async def warmup(self):
+            pass
+
+    class Model:
+        async def text_infer(self, altered_signature):
+            return altered_signature
+
+        stream_infer = text_infer
+
+    original = (Task.__init__, Infer.do_request, Infer.warmup, Model.text_infer)
+    with pytest.raises(TypeError, match="Unsupported chat transport"):
+        observer.patch(Task, Infer, Model, tmp_path, {"case_ids": ["0"]}, None)
+    assert original == (Task.__init__, Infer.do_request, Infer.warmup, Model.text_infer)
+
+
+def test_process_journal_replay_and_inflight_progress(tmp_path):
+    (tmp_path / "installed").touch()
+    for index in (0, 1):
+        value = {
+            "values": {"model": "example/chat", "max_tokens": 10, "service": True},
+            "index": index,
+            "at": f"2026-11-30T10:20:3{1 - index}+00:00",
+            "sequence": 0,
+        }
+        path = tmp_path / f"{index}.jsonl"
+        path.write_text(json.dumps(value) + chr(10))
+    (group,) = observer.snapshot(tmp_path, 2)["groups"]
+    assert group["sending"] == 2
+    assert group["first_index"] == 1
+    assert group["indices"] == [0, 1]
+    for file in tmp_path.glob("*.jsonl"):
+        with file.open("a") as stream:
+            stream.write(json.dumps({"completion": 0, "returned": True}) + chr(10))
+    (group,) = observer.snapshot(tmp_path, 2, True)["groups"]
+    assert group["requests"] == 2 and group["sending"] == group["errors"] == 0

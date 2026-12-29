@@ -56,6 +56,7 @@ class RouteCheck(BaseModel):
     affected_samples: int = 0
     requests: int = 0
     send_errors: int = 0
+    sending: int = 0
     workers: list[int] = Field(default_factory=list)
     first_difference: datetime | None = None
     first_sample: int | None = None
@@ -70,14 +71,18 @@ def supported(task):
 
 def expected(task, frozen, compilation):
     params = compilation["config"]["params"]
-    generation = (params.get("model_overrides") or {}).get(
-        "generation_kwargs", params.get("generation_kwargs", params.get("sampling_args"))
-    ) or {}
+    overrides = params.get("model_overrides") or {}
+    generation = (
+        overrides.get(
+            "generation_kwargs", params.get("generation_kwargs", params.get("sampling_args"))
+        )
+        or {}
+    )
     return {
         "model": label(frozen.get("remote_model")),
         "service": label(frozen.get("target_id")),
         "dataset": task["dataset"],
-        "max_tokens": numeric(params.get("max_out_len")),
+        "max_tokens": numeric(overrides.get("max_out_len", params.get("max_out_len"))),
         "concurrency": numeric(task.get("concurrency")),
         "temperature": numeric(generation.get("temperature")),
         "top_p": numeric(generation.get("top_p")),
@@ -172,6 +177,8 @@ class Group(BaseModel):
     indices: list[int] = Field(min_length=1, max_length=100000)
     requests: int = Field(ge=1)
     errors: int = Field(ge=0)
+    sending: int = Field(default=0, ge=0)
+    first_index: int | None = None
 
 
 class Evidence(BaseModel):
@@ -192,7 +199,8 @@ def sanitize(raw, total):
             min(group.indices) < 0
             or max(group.indices) >= total
             or len(group.indices) > group.requests
-            or group.errors > group.requests
+            or group.errors + group.sending > group.requests
+            or (group.first_index is not None and group.first_index not in group.indices)
             or group.first.tzinfo is None
         ):
             raise ValueError("Unbound observation")
@@ -225,8 +233,15 @@ def compare(task, sent, evidence, source="missing"):
         observed.update(group["indices"])
         result.requests += group["requests"]
         result.send_errors += group["errors"]
+        result.sending += group.get("sending", 0)
     result.observed_samples = len(observed)
-    complete = bool(total and len(observed) == total and not result.observation_failed)
+    complete = bool(
+        total
+        and len(observed) == total
+        and not result.observation_failed
+        and not result.sending
+        and not result.send_errors
+    )
     if source == "archive" and not evidence.get("final"):
         complete = False
     for field in FIELDS:
@@ -240,7 +255,7 @@ def compare(task, sent, evidence, source="missing"):
                 value = wanted if value is True else "目标不匹配" if value is False else None
             equal = value == wanted
             if field == "dataset" and wanted:
-                aliases = {wanted, ALIASES.get(wanted), sent.get("dataset_abbr")} - {None}
+                aliases = {wanted, ALIASES.get(wanted)} - {None}
                 equal = value in aliases
                 if allocation.get("dataset") and allocation["dataset"] not in aliases:
                     value, equal = allocation["dataset"], False
@@ -256,7 +271,11 @@ def compare(task, sent, evidence, source="missing"):
                 when = datetime.fromisoformat(group["first"])
                 if result.first_difference is None or when < result.first_difference:
                     result.first_difference = when
-                    result.first_sample = group["indices"][0] + 1
+                    result.first_sample = (
+                        group["first_index"]
+                        if group.get("first_index") is not None
+                        else group["indices"][0]
+                    ) + 1
         status = "mismatch" if mismatch else "matched" if complete and not missing else "pending"
         result.fields.append(RouteField(field=field, expected=wanted, actual=actual, status=status))
     result.affected_samples = len(affected)
@@ -288,10 +307,16 @@ async def decisions(session, run_id, job_id):
 
 async def observe(sessions, settings, run_id, job, progress, *, terminal=False):
     """Consume only this execution's native progress. Keep storage faults out of scoring."""
-    if not supported(job.payload) or not progress or progress.get("job_id") != str(job.id):
+    if (
+        not supported(job.payload)
+        or not isinstance(progress, dict)
+        or progress.get("job_id") != str(job.id)
+    ):
         return
     raw = progress.pop("route_observation", None)
     if not raw:
+        if terminal:
+            await record(sessions, run_id, job, "observation_failed", stage="observer")
         return
     try:
         evidence = sanitize(raw, len(job.payload["samples"]))
@@ -307,7 +332,7 @@ async def observe(sessions, settings, run_id, job, progress, *, terminal=False):
                 first_sample=result.first_sample,
                 fields="、".join(f.field for f in result.fields if f.status == "mismatch"),
             )
-        if evidence["failed"]:
+        if evidence["failed"] or (terminal and not evidence["final"]):
             await record(sessions, run_id, job, "observation_failed", stage="observer")
         if not terminal:
             progress["route_observation"] = evidence
@@ -372,5 +397,12 @@ async def check(session, settings, run_id, job):
     except Exception:  # noqa: BLE001 - telemetry must not change execution
         source, data = "unverified", {}
     result = compare(task, sent or frozen, data if sent else {}, source)
+    if source == "missing" and sent.get("observed"):
+        failure = await session.scalar(
+            select(JobRouteEvent.id).filter_by(
+                run_id=run_id, job_id=job.id, kind="observation_failed"
+            )
+        )
+        result.observation_failed = failure is not None
     result.sha256 = sha
     return result

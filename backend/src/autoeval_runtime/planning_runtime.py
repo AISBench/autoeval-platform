@@ -1819,6 +1819,42 @@ class OnlineBadcaseObserver:
         return detail
 
 
+class SafeToolLog:
+    """Strip request diagnostics across pipe chunks before writing a readable log."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.pending = b""
+        self.discard = False
+
+    def write(self, data):
+        if __package__:
+            from .debug_files import clean_log, text_preview
+        else:
+            from debug_files import clean_log, text_preview
+        *lines, self.pending = (self.pending + data).split(b"\n")
+        for line in lines:
+            if self.discard:
+                self.discard = False
+                continue
+            safe = clean_log(line.decode("utf-8", "replace"))
+            text = text_preview(safe, 0, len(line), len(line)).get("content", "[REDACTED]")
+            self.stream.write(text.encode() + b"\n")
+        if len(self.pending) > 65536:
+            self.pending = b""
+            if not self.discard:
+                self.stream.write(b"[REDACTED long diagnostic]\n")
+            self.discard = True
+
+    def flush(self):
+        self.stream.flush()
+
+    def finish(self):
+        if self.pending:
+            self.write(b"\n")
+        self.flush()
+
+
 def capture_tool_log(proc, log, credential, publish):
     """Drain combined tool output while publishing progress on a two-second cadence."""
     import selectors
@@ -2066,7 +2102,13 @@ def execute(folder, spec):
                     "import GenInferencer\n"
                     f"    install(GenInferencer, {str(folder / 'sample-dispatch')!r}, {contract!r})\n"
                 )
-                if observe_route:
+                if observe_route and "tool_version_differs" in warnings:
+                    try:
+                        route_folder.mkdir(exist_ok=True, mode=0o700)
+                        (route_folder / "failed").touch(mode=0o600)
+                    except OSError:
+                        pass
+                elif observe_route:
                     stream.write(
                         "    try:\n"
                         "        import route_observer\n"
@@ -2184,7 +2226,7 @@ def execute(folder, spec):
 
         start = datetime.now(UTC).timestamp()
         with (folder / "tool.log").open("ab") as log:
-            retained = private != folder
+            retained = private != folder or observe_route
             proc = subprocess.Popen(
                 command, stdout=subprocess.PIPE if retained else log,
                 stderr=subprocess.STDOUT, env=environment,
@@ -2253,7 +2295,12 @@ def execute(folder, spec):
                 temporary.replace(folder / "progress.json")
 
             if retained:
-                capture_tool_log(proc, log, key, publish)
+                if observe_route:
+                    safe_log = SafeToolLog(log)
+                    capture_tool_log(proc, safe_log, key, publish)
+                    safe_log.finish()
+                else:
+                    capture_tool_log(proc, log, key, publish)
             else:
                 while proc.poll() is None:
                     publish()

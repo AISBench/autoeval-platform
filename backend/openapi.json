@@ -15553,6 +15553,11 @@
             "title": "Send Errors",
             "default": 0
           },
+          "sending": {
+            "type": "integer",
+            "title": "Sending",
+            "default": 0
+          },
           "workers": {
             "items": {
               "type": "integer"

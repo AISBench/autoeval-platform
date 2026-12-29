@@ -319,6 +319,12 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                 )
                 child.state = "unresolved"
                 continue
+            if child.state in {"submitting", "unresolved"}:
+                await route_checks.record(
+                    sessions, run_id, child, "dispatched", result="reconciled",
+                    round=route_round, repeat_index=child.payload.get("repeat_index", 1),
+                    repeat_count=child.payload.get("repeat_count", 1),
+                )
             if observation.state not in TERMINAL:
                 from autoeval.planning.planning_observations import publish_lifecycle
 
@@ -584,7 +590,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
 
                 compilation = execution_compilation(compilation)
                 execution_secret = route["api_key"] if route else secret
-                observation = route_checks.observation_options(settings, contract, frozen, route)
+                observation_spec = route_checks.observation_options(settings, contract, frozen, route)
                 if contract:
                     await route_checks.record(
                         sessions, run_id, child, "routed",
@@ -592,7 +598,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                         dataset_abbr=contract["dataset_abbr"],
                         mode="gateway" if route else "direct",
                         resource=route_checks.label(child.payload.get("assigned_resource_id")),
-                        observed=bool(observation),
+                        observed=bool(observation_spec),
                     )
                 stage = "environment"
                 if isolated:
@@ -651,6 +657,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                         await reclaim_child(sessions, settings, child.id, model=env_model)
                         break
                 stage = "dispatch"
+                await route_checks.record(sessions, run_id, child, "dispatching", round=route_round)
                 await adapter.submit(
                     {
                         "kind": "adaptor",
@@ -668,7 +675,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                             {"harbor_dispatch_contract": harbor_contract} if harbor_contract else {}
                         ),
                         **({"case_contract": contract} if contract else {}),
-                        **observation,
+                        **observation_spec,
                     },
                     str(child.id),
                 )
@@ -739,6 +746,10 @@ async def archive_terminal_child(
                 for value in (secret, child_secret):
                     if value:
                         content = content.replace(value, "[REDACTED]")
+                if route_checks.supported(child.payload):
+                    from autoeval_runtime.debug_files import clean_log, text_preview
+
+                    content = text_preview(clean_log(content), 0, 0, 0).get("content", "[REDACTED]")
                 file = {
                     "path": "job.log",
                     "content": content,

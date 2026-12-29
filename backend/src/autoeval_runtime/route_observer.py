@@ -1,6 +1,7 @@
 """Observe the pinned AISBench chat path without touching payloads or scheduling."""
 
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -8,6 +9,7 @@ import re
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from functools import wraps
+from itertools import count
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -83,9 +85,19 @@ def patch(task_base, inferencer, model, folder, contract, target):
     request = inferencer.do_request
     warmup = inferencer.warmup
     methods = {name: getattr(model, name) for name in ("text_infer", "stream_infer")}
+    # Validate every hook before installing any of them. Unknown APIs keep
+    # their own inference path and sitecustomize marks the job as unobserved.
+    if not all(inspect.iscoroutinefunction(fn) for fn in (request, warmup, *methods.values())):
+        raise TypeError("Unsupported async inference hooks")
+    for fn in methods.values():
+        if list(inspect.signature(fn).parameters) != ["self", "request_body", "output"]:
+            raise TypeError("Unsupported chat transport")
+    if list(inspect.signature(request).parameters)[:2] != ["self", "data"]:
+        raise TypeError("Unsupported inference request")
     indices = {v: i for i, v in enumerate(contract["case_ids"])}
     folder.mkdir(mode=0o700, exist_ok=True)
     last = {}
+    serial = count()
 
     def emit(row):
         try:
@@ -170,6 +182,9 @@ def patch(task_base, inferencer, model, folder, contract, target):
                     )
                 except Exception:  # noqa: BLE001 - telemetry must not change execution
                     failed(folder)
+            if values is not None:
+                sequence = next(serial)
+                emit({"index": sample[0], "values": values, "sequence": sequence})
             returned = False
             try:
                 result = await send(self, request_body, output)
@@ -177,7 +192,7 @@ def patch(task_base, inferencer, model, folder, contract, target):
                 return result
             finally:
                 if values is not None:
-                    emit({"index": sample[0], "values": values, "returned": returned})
+                    emit({"completion": sequence, "returned": returned})
 
         return wrapped
 
@@ -200,12 +215,19 @@ def snapshot(folder, total, final=False):
             bad = True
             continue
         current = None
+        pending = {}
         with file.open(encoding="utf-8") as stream:
             for line in stream:
                 if not line.endswith("\n"):
                     bad |= final
                     break
                 row = json.loads(line)
+                if "completion" in row:
+                    group = pending.pop(row["completion"], None)
+                    if group is not None:
+                        group["sending"] -= 1
+                        group["errors"] += row.get("returned") is not True
+                    continue
                 if "workers" in row:
                     workers = row["workers"]
                     if (
@@ -253,12 +275,16 @@ def snapshot(folder, total, final=False):
                         "indices": set(),
                         "requests": 0,
                         "errors": 0,
+                        "sending": 0,
+                        "first_index": index,
                     },
                 )
-                group["first"] = min(group["first"], stamp)
+                if stamp < group["first"]:
+                    group.update(first=stamp, first_index=index)
                 group["indices"].add(index)
                 group["requests"] += 1
-                group["errors"] += row.get("returned") is not True
+                group["sending"] += 1
+                pending[row["sequence"]] = group
 
     ordered = sorted(groups.values(), key=lambda g: g["first"])
     for group in ordered:
