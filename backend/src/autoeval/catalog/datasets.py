@@ -17,6 +17,37 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from autoeval.catalog.models import Asset, AssetVersion, DatasetManifest
 
+# 平台业务数据集名 → 部署库存/发布索引中的规范资产键
+DATASET_ASSET_KEYS = {
+    "GPQA": "gpqa",
+    "MMMU-Pro": "mmmu_pro",
+    "DeepSWE": "deepswe",
+    "AutomationBench": "automation_bench",
+}
+# 兼容历史目录资产键与部署资产键；options、范围校验与提交校验共用同一集合
+DATASET_ASSET_ALIASES = {
+    "GPQA": frozenset({"gpqa", "gpqa-diamond", "GPQA_Diamond", "GPQA"}),
+    "MMMU-Pro": frozenset({"mmmu_pro", "MMMU-Pro"}),
+    "DeepSWE": frozenset({"deepswe", "DeepSWE"}),
+    "AutomationBench": frozenset({"automation_bench", "AutomationBench"}),
+}
+
+
+def dataset_asset_key(dataset: str | None) -> str | None:
+    """返回数据集的规范部署资产键。"""
+    return DATASET_ASSET_KEYS.get(str(dataset or "").strip())
+
+
+def dataset_asset_aliases(dataset: str | None) -> set[str]:
+    """返回数据集的全部兼容资产键别名。"""
+    name = str(dataset or "").strip()
+    return set(DATASET_ASSET_ALIASES.get(name, {name}))
+
+
+def manifest_dataset_matches(dataset: str | None, asset_key: str | None) -> bool:
+    """清单所属资产键是否与数据集身份一致（兼容历史别名）。"""
+    return str(asset_key or "") in dataset_asset_aliases(dataset)
+
 
 class SampleRef(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -47,14 +78,22 @@ def canonical_manifest(body):
     return json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
 
 
-def storage(settings):
+def storage(settings, *, max_pool_connections=10):
     return boto3.client(
         "s3",
         endpoint_url=settings.s3_endpoint,
         aws_access_key_id=settings.s3_access_key.get_secret_value(),
         aws_secret_access_key=settings.s3_secret_key.get_secret_value(),
         region_name="us-east-1",
-        config=Config(connect_timeout=3, read_timeout=5, retries={"max_attempts": 1}),
+        config=Config(
+            connect_timeout=3,
+            read_timeout=5,
+            retries={"max_attempts": 1},
+            # 兼容 Moto S3：分段上传对象的校验和头与整对象不一致，按需计算/校验避免误报
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+            max_pool_connections=max_pool_connections,
+        ),
     )
 
 

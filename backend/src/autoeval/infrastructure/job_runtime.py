@@ -137,7 +137,8 @@ def child(folder):
         def cancel_controlled(signum, frame):
             result_path = folder / "result.json"
             harbor = (
-                spec.get("compilation", {}).get("config", {}).get("subcommand") == "harbor_agent"
+                spec.get("compilation", {}).get("config", {}).get("subcommand")
+                in {"harbor_agent", "pier_agent"}
             )
             try:
                 if not result_path.exists() and spec.get("kind") == "adaptor":
@@ -423,7 +424,7 @@ def main():
                 saved_spec = json.loads(spec_path.read_text()) if spec_path.exists() else {}
                 harbor = (
                     saved_spec.get("compilation", {}).get("config", {}).get("subcommand")
-                    == "harbor_agent"
+                    in {"harbor_agent", "pier_agent"}
                 )
                 if (
                     harbor

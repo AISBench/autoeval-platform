@@ -12,7 +12,8 @@ import autoeval.infrastructure.cleanup
 import autoeval.planning.models
 import autoeval.reporting.langfuse_integration
 import autoeval.reporting.models
-import autoeval.resources.models  # noqa: F401
+import autoeval.resources.models
+import autoeval.resources.runtime_deployments  # noqa: F401
 from autoeval.infrastructure.models import Base
 
 target_metadata = Base.metadata

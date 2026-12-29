@@ -373,7 +373,7 @@ def browse_job(root, request):
             start = request.get("offset", 0)
             if not 0 <= start <= info.st_size or request.get("version", identity) != identity:
                 return {"state": "changed"}
-            end = min(start + 256 * 1024, info.st_size)
+            end = min(start + 512 * 1024, info.st_size)
             overlap = fingerprint["length"] - 1
             begin = max(0, start - overlap)
             raw = os.pread(fd, min(info.st_size, end + overlap) - begin, begin)

@@ -8,3 +8,5 @@ deploy/executors/deepswe/host-socket/** text eol=lf
 deploy/executors/harbor/*.py text eol=lf
 deploy/executors/harbor/Dockerfile.r13-runner text eol=lf
 deploy/executors/deepswe/native/** text eol=lf
+
+adaptor/docker/** text eol=lf

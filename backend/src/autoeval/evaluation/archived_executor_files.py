@@ -246,7 +246,10 @@ async def archived_files(
                 add(((f["path"], f["content"]) for f in bundle["files"]), row.created_at)
             else:
                 add(trial_files(bundle["trials"]), row.created_at)
-        if collection and job.payload["compilation"]["config"]["subcommand"] == "harbor_agent":
+        if collection and job.payload["compilation"]["config"]["subcommand"] in {
+            "harbor_agent",
+            "pier_agent",
+        }:
             result = await asyncio.to_thread(read_manifest, settings, collection)
             add(
                 trial_files(c.get("harbor_artifact") for c in result["cases"]),

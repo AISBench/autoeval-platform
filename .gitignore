@@ -12,6 +12,12 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 
+# 构建期本地载荷（wheelhouse 与 harbor agent-deps 复制件，不入库）
+/adaptor/docker/pier/pier_agent/wheels/*
+!/adaptor/docker/pier/pier_agent/wheels/.gitkeep
+/adaptor/docker/pier/pier_agent/miniswe/*
+!/adaptor/docker/pier/pier_agent/miniswe/.gitkeep
+
 # Local settings and credentials
 *.local
 .env

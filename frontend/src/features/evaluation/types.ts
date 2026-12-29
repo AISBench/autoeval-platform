@@ -67,6 +67,7 @@ export type ReportMetricSummary = Record<string, unknown> & {
   accuracy?: number | null;
   metric_scope?: string;
   metric_conversion?: string;
+  failed_samples_scored_zero?: boolean;
   successful_samples?: number;
   expected_samples?: number;
   executed_attempts?: number;

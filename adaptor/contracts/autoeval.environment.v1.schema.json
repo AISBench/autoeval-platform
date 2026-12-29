@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "autoeval.environment.v1.schema.json",
+  "title": "autoeval.environment.v1 信封",
+  "description": "平台与执行节点共用的 CLI 输出契约：stdout 每次一份 JSON，成功含 ok/data/warnings，失败含 ok/error。",
+  "type": "object",
+  "required": ["protocol", "node_protocol_version", "ok"],
+  "properties": {
+    "protocol": {"const": "autoeval.environment.v1"},
+    "node_protocol_version": {"type": "string"},
+    "ok": {"type": "boolean"},
+    "data": {"type": "object"},
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "error": {"$ref": "#/$defs/error"}
+  },
+  "oneOf": [
+    {"required": ["ok", "data"], "properties": {"ok": {"const": true}}},
+    {"required": ["ok", "error"], "properties": {"ok": {"const": false}}}
+  ],
+  "additionalProperties": true,
+  "$defs": {
+    "error": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "enum": [
+            "invalid_request",
+            "protocol_unsupported",
+            "scenario_unknown",
+            "arch_unsupported",
+            "runtime_missing",
+            "asset_missing",
+            "release_rejected",
+            "frozen_identity_mismatch",
+            "owner_mismatch",
+            "internal_error"
+          ]
+        },
+        "message": {"type": "string"},
+        "details": {"type": "object"}
+      },
+      "additionalProperties": false
+    }
+  }
+}

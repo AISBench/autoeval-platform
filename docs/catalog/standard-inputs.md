@@ -59,6 +59,8 @@ uv run python -m autoeval.catalog.import_standard_inputs --directory '<离线标
 
 标准仓有 `benchmark_config.json` 时优先使用。仅有 `standard_config.json` 时，精度与 Agent 基准分别使用匹配的内置启动模板。模板采用单工作进程和单批次或单试验并发，最终参数以标准锁定值为准。服务来自所选绑定，目录来自标准文件、统一镜像与数据挂载，或同数据集、相同运行方式的已绑定旧资源记录。目录有歧义时，选择资源或在详情中指定。输入详情的预览和保存共用同一套规则。
 
+DeepSWE 额外支持 `pier/pier_agent`：Pier 0.3.1 叠加 DeepSeek `dsh-minimal.patch`，镜像内内置 mini-swe-agent，仅支持 DeepSWE 与 x86_64。标准输入在 `standard_config.json` 中声明 `tool=pier`、`subcommand=pier_agent` 即走该路径；`BENCHMARKS` 的缺省子命令仍是 `harbor_agent`，历史配置不受影响。该子命令的并发字段为 `n_concurrent`，任务目录使用 `path`，编译不要求 `ais_bench_root`（也不注入 `deps_path`），其余锁定与合并规则与 Agent 基准一致。
+
 选定服务器后，编译以该服务器登记的镜像源码目录和数据集挂载路径为准；这些环境字段与标准锁定值不同时记录为覆盖项并保留在快照中，不再作为锁定冲突。未选服务器时，沿用从已登记资源推导源码目录和挂载路径的行为。
 
 编译顺序为仓库启动配置 → 平台模板及用户调整 → 标准递归覆盖 → 平台环境参数。对象逐键合并，数组和标量整体替换。最终锁定字段再次检查；`model_overrides` 和非空 `extra_cli_args` 禁用，避免绕过锁定。标准仓的 ais_bench / harbor_agent 配置兼容双参数形式 `["--ak", "config=<JSON 对象>"]`：平台保留来源文件原文，预览和编译时将该对象映射为 `params.agent_kwargs.config`，按结构化字段锁定。与已有 config 冲突或包含其他命令行参数时拒绝导入。端点、执行方式、容器标识及作业目录不允许在用户调整中注入。容器名和目录由输入内容确定，**仅是配置准备标识，尚不具备运行提交键及资源所有权语义**。

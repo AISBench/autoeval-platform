@@ -785,7 +785,7 @@ async def task_report(run_id: uuid.UUID, request: Request):
                     select(RunSnapshot).where(RunSnapshot.run_id == run_id)
                 )
                 status, body = await verified_report_body(
-                    request.app.state.settings, formal, row, snapshot
+                    request.app.state.settings, formal, row, snapshot, use_cache=False
                 )
                 if status != "verified":
                     raise HTTPException(

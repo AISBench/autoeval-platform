@@ -31,8 +31,8 @@ def read_owned_result(path, run_id, child_id, secrets):
     ):
         raise ValueError("Persisted output ownership mismatch")
     result, size = read_unified_result(root, secrets[0])
-    if result.get("subcommand") != "harbor_agent":
-        raise ValueError("Expected original Harbor result")
+    if result.get("subcommand") not in {"harbor_agent", "pier_agent"}:
+        raise ValueError("Expected original Agent result")
     attach_harbor_evidence(
         root, result, max(0, 12 * 1024 * 1024 - size), secrets[0], include_trajectories=False
     )

@@ -26,6 +26,7 @@ export async function aisbenchCatalog(signal?: AbortSignal) {
     const raw = row.files["standard_config.json"]?.raw;
     if (!raw) return false;
     const config = JSON.parse(raw);
+    if (config.tool === "pier") return config.subcommand === "pier_agent";
     return config.tool === "ais_bench" && ["llm_accuracy", "harbor_agent"].includes(config.subcommand);
   });
 }
