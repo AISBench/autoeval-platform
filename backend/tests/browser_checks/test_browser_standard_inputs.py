@@ -176,6 +176,9 @@ def test_configure_all_and_regenerate_without_reselection(browser_page, theme):
             }
         elif path == "/planning/active-probe":
             data = None
+        elif path == "/planning/probes":
+            route.fulfill(status=503, json={"detail": "探测执行器未启用"})
+            return
         elif request.method != "GET":
             raise AssertionError(f"Unexpected write: {path}")
         route.fulfill(json={"data": data, "next_offset": None})

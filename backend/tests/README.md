@@ -12,6 +12,7 @@
 | [reporting/](reporting/) | 统一输出解析、任务报告、证据完整性与基线比较 |
 | [leaderboards/](leaderboards/) | 榜单分组、候选成绩评审与发布 |
 | [pipelines/](pipelines/) | 固定产物与原生数据的跨服务流水线 |
+| [planning/](planning/) | 内置 Task Planner、运行时打包、重复执行规划与环境检查自动寻优回归 |
 | [browser_checks/](browser_checks/README.md) | 页面交互与浏览器端流程回归 |
 
 共享 pytest 夹具位于 `conftest.py`，固定样本位于 [fixtures/](fixtures/)。

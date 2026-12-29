@@ -39,6 +39,10 @@ from autoeval.planning.preflight_slots import (
 )
 from autoeval.reporting.case_history import CaseExecutionRecord
 from autoeval.resources.models import TargetBinding
+from autoeval.resources.planning_containers import (
+    PlanningContainerError,
+    check_planning_container_binding,
+)
 from autoeval.resources.targets import execution_url
 from autoeval_runtime.planning_runtime import blocking_detail
 
@@ -121,6 +125,46 @@ def blocked_dataset(item, reason):
     }
 
 
+def apply_planning_container_problem(result, problem, item, resource_id):
+    """把固定规划容器阻塞项并入预检结果（整体与各数据集检查）。"""
+    reason = problem.code
+    context = {
+        "dataset": item.get("dataset") if isinstance(item, dict) else None,
+        "resource_id": str(resource_id),
+        "image_id": (item.get("execution_template") or {}).get("image_id")
+        if isinstance(item, dict)
+        else None,
+        **problem.details,
+    }
+    detail = blocking_detail(reason, context)
+    result["execution_ready"] = False
+    result["planner_ready"] = False
+    reasons = list(result.get("blocking_reasons") or [])
+    if reason not in reasons:
+        reasons.append(reason)
+    result["blocking_reasons"] = reasons
+    details = [
+        entry
+        for entry in (result.get("blocking_details") or [])
+        if entry.get("code") != reason
+    ]
+    details.append(dict(detail))
+    result["blocking_details"] = details
+    for check in result.get("dataset_checks") or []:
+        check_reasons = list(check.get("blocking_reasons") or [])
+        if reason not in check_reasons:
+            check_reasons.append(reason)
+        check["blocking_reasons"] = check_reasons
+        check_details = [
+            entry
+            for entry in (check.get("blocking_details") or [])
+            if entry.get("code") != reason
+        ]
+        check_details.append(dict(detail))
+        check["blocking_details"] = check_details
+    return result
+
+
 async def preflight_isolated_task(
     sessions, settings, job_id, item, check, report, *, checkpoint=None
 ):
@@ -168,6 +212,14 @@ async def preflight_isolated_task(
             if checkpoint is not None:
                 await checkpoint(None)
             raise
+        async with sessions() as session:
+            planning_problem = await check_planning_container_binding(
+                session, settings, resource_id
+            )
+        if planning_problem is not None:
+            result = apply_planning_container_problem(
+                result, planning_problem, item, resource_id
+            )
         if checkpoint is not None:
             await checkpoint(result)
         return result
@@ -343,23 +395,116 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
         await set_job(sessions, identifier, state="completed", result=result)
         return
     if kind == "plan":
+        from autoeval.planning.artifacts import PREFLIGHT_TTL, matching_preflight_jobs
+
+        deadline = asyncio.get_running_loop().time() + PREFLIGHT_TTL.total_seconds()
+        while True:
+            async with sessions() as session:
+                row = await session.get(PlanningJob, identifier)
+                # 仅尚未提交的 pending 作业可本地取消；running/unresolved 已可能提交远端，
+                # 需在下方按原 JobRef 请求取消并核实终态，无法确认时保留 unresolved。
+                if row and row.cancel_requested and previous == "pending":
+                    await set_job(sessions, identifier, state="cancelled")
+                    return
+                curve = await session.get(PlanningArtifact, inputs["throughput_profile_id"])
+                snapshot = await current_preflight(session, inputs)
+                if previous == "pending" and (
+                    not snapshot or not snapshot.payload.get("planner_ready")
+                ):
+                    active = await matching_preflight_jobs(
+                        session, inputs, states=("pending", "running")
+                    )
+                    if active:
+                        if asyncio.get_running_loop().time() >= deadline:
+                            await set_job(
+                                sessions,
+                                identifier,
+                                state="failed",
+                                result={
+                                    "error_code": "plan_preflight_required",
+                                    "reason": "等待环境检查超时，请重新检查环境后估算。",
+                                },
+                            )
+                            return
+                        await asyncio.sleep(2)
+                        continue
+                    # 预检可能恰在两次查询之间完成并提交快照，重新读取避免误判失败。
+                    verified = await current_preflight(session, inputs)
+                    if verified and verified.payload.get("planner_ready"):
+                        snapshot = verified
+                    else:
+                        terminal = await matching_preflight_jobs(
+                            session, inputs, since=datetime.now(UTC) - PREFLIGHT_TTL
+                        )
+                        for job in terminal:
+                            if job.state != "completed":
+                                continue
+                            snap_id = (job.result or {}).get("resource_snapshot_id")
+                            if not snap_id:
+                                continue
+                            try:
+                                artifact_id = uuid.UUID(str(snap_id))
+                            except ValueError:
+                                continue
+                            candidate = await session.get(PlanningArtifact, artifact_id)
+                            if candidate and candidate.payload.get("planner_ready"):
+                                verified = candidate
+                                break
+                        if verified and verified.payload.get("planner_ready"):
+                            snapshot = verified
+                        else:
+                            failed = any(
+                                job.state in {"failed", "cancelled", "unresolved"}
+                                for job in terminal
+                            ) or any(
+                                job.state == "completed"
+                                and (
+                                    (job.result or {}).get("execution_ready") is False
+                                    or (job.result or {}).get("planner_ready") is False
+                                )
+                                for job in terminal
+                            )
+                            if failed:
+                                await set_job(
+                                    sessions,
+                                    identifier,
+                                    state="failed",
+                                    result={
+                                        "error_code": "preflight_failed",
+                                        "reason": "匹配的环境检查未通过或已取消，请重新检查环境后估算。",
+                                    },
+                                )
+                            else:
+                                await set_job(
+                                    sessions,
+                                    identifier,
+                                    state="failed",
+                                    result={
+                                        "error_code": "plan_preflight_required",
+                                        "reason": "当前配置缺少有效的规划预检，请重新检查环境后估算。",
+                                    },
+                                )
+                            return
+            if snapshot and snapshot.payload.get("planner_ready"):
+                break
+            if previous != "pending":
+                break
         async with sessions() as session:
             curve = await session.get(PlanningArtifact, inputs["throughput_profile_id"])
-            snapshot = await current_preflight(session, inputs)
-            if previous == "pending" and (not snapshot or not snapshot.payload.get("planner_ready")):
-                await set_job(
-                    sessions,
-                    identifier,
-                    state="failed",
-                    result={
-                        "error_code": "plan_preflight_required",
-                        "reason": "当前配置缺少有效的规划预检，请重新检查环境后估算。",
-                    },
-                )
-                return
+            # 只读取构造 planner history 所需字段并在 SQL 中过滤真实运行来源；
+            # 不加载完整 RunSnapshot（canonical_body 可能很大），避免规划 Worker OOM。
             observations = (
                 await session.execute(
-                    select(CaseExecutionRecord, RunSnapshot)
+                    select(
+                        CaseExecutionRecord.run_id,
+                        CaseExecutionRecord.repeat_index,
+                        CaseExecutionRecord.dataset_key,
+                        CaseExecutionRecord.sample_id,
+                        CaseExecutionRecord.attempt_no,
+                        CaseExecutionRecord.state,
+                        CaseExecutionRecord.tool_metadata,
+                        CaseExecutionRecord.finished_at,
+                    )
                     .join(
                         RunSnapshot,
                         RunSnapshot.run_id == CaseExecutionRecord.run_id,
@@ -370,6 +515,7 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
                         ),
                         CaseExecutionRecord.finished_at.is_not(None),
                         CaseExecutionRecord.state != "started",
+                        RunSnapshot.canonical_body["execution_origin"].astext == "real",
                     )
                 )
             ).all()
@@ -384,8 +530,7 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
                     "metadata": c.tool_metadata or {},
                     "finished_at": c.finished_at.isoformat(),
                 }
-                for c, s in observations
-                if s.canonical_body.get("execution_origin") == "real"
+                for c in observations
             ]
             resource = snapshot.payload if snapshot else None
             resource_sha = snapshot.sha256 if snapshot else None
@@ -394,6 +539,11 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
             raise ValueError("Fresh pinned container preflight required")
         key = str(identifier)
         if previous == "pending":
+            async with sessions() as session:
+                pending_row = await session.get(PlanningJob, identifier)
+                if pending_row and pending_row.cancel_requested:
+                    await set_job(sessions, identifier, state="cancelled")
+                    return
             await set_job(sessions, identifier, state="running")
             job = await adapter.submit(
                 {
@@ -626,6 +776,66 @@ async def run_candidate(lock_engine, sessions, settings, identifier):
                             retry.task_id = owned_task
                             await record_deferral(sessions, identifier, retry)
                             return False
+                    if isinstance(exc, PlanningContainerError):
+                        detail = blocking_detail(
+                            exc.code,
+                            {
+                                "resource_id": exc.details.get("resource_id")
+                                or (failed.payload or {}).get("resource_id"),
+                                **exc.details,
+                            },
+                        )
+                        if failed.kind == "preflight":
+                            checks = []
+                            for item in (failed.payload or {}).get("tasks") or []:
+                                checks.append(
+                                    {
+                                        "task_id": item.get("task_id"),
+                                        "dataset": item.get("dataset"),
+                                        "assigned_resource_id": item.get(
+                                            "assigned_resource_id"
+                                        ),
+                                        "data_path": None,
+                                        "tool_revision": None,
+                                        "expected_tool_revision": (
+                                            item.get("tool") or {}
+                                        ).get("revision"),
+                                        "blocking_reasons": [exc.code],
+                                        "blocking_details": [dict(detail)],
+                                    }
+                                )
+                            await set_job(
+                                sessions,
+                                identifier,
+                                state="completed",
+                                result={
+                                    "execution_ready": False,
+                                    "planner_ready": False,
+                                    "supported_datasets": [],
+                                    "blocking_reasons": [exc.code],
+                                    "blocking_details": [dict(detail)],
+                                    "dataset_checks": checks,
+                                },
+                            )
+                            return True
+                        await set_job(
+                            sessions,
+                            identifier,
+                            state=(
+                                "unresolved"
+                                if failed.kind in {"probe", "plan"}
+                                and failed.state == "running"
+                                else "failed"
+                            ),
+                            result={
+                                "reason": f"{detail['title']}：{detail['detail']}",
+                                "error_code": exc.code,
+                                "exception_type": type(exc).__name__,
+                                "blocking_reasons": [exc.code],
+                                "blocking_details": [dict(detail)],
+                            },
+                        )
+                        return True
                     uncertain = (
                         failed.kind in {"probe", "plan"}
                         and failed.state == "running"

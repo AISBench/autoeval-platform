@@ -107,11 +107,13 @@ SSH 隔离预检使用 `GET /api/autoeval/v1/planning/probes/{job_id}` 查询进
 
 角色定义以 [worker.py](src/autoeval/entrypoints/worker.py) 为准。`fixture` 仅供显式人工夹具验收，不作为常规业务进程启动。
 
-规划协调默认只处理 `preflight,plan`，不消费真实吞吐探测。启用 `AE_PLANNING_JOB_KINDS=preflight,plan,probe` 前必须核对历史待办和调用预算。独立分析与真实探测都可能发送模型请求；不能为了填充页面或状态恢复而自动开启。
+规划协调默认只处理 `preflight,plan`，不消费真实吞吐探测。启用 `AE_PLANNING_JOB_KINDS=preflight,plan,probe` 前必须核对历史待办和调用预算。环境检查在未选择吞吐曲线时会在预检通过后自动发起一次吞吐探测，探测 Worker 未启用或探测失败时页面会提示用户；独立分析与真实探测都可能发送模型请求，不能为了填充页面或状态恢复而绕过预算与失败提示。
 
 ## 远程执行与结果
 
 统一测评使用冻结的配置、工具版本、清单及资源身份。SSH 校验固定主机指纹；受控 runtime 独立下发到执行环境，不回退到任意宿主命令。工具依赖与工具镜像需要单独安装，修改本机源代码不等于远端已发布。平台部署数据集资产成功后，会按资产 case 清单自动登记对应的全量/Lite 样本范围与默认 Profile，任务规划可直接选择。
+
+GPQA/MMMU-Pro 默认部署全量资产（显式选择 `smoke-v1` 才用于冒烟验证）；平台已登记全量 manifest 但 OBS release index 未发布对应全量版本时，预检与部署返回 `full_dataset_asset_not_published` 并列出缺失的 `dataset_key/dataset_version`。全量资产可用 `backend/scripts/publish_dataset_assets.py --spec <JSON 规格>` 按数据驱动规格重新打包、校验并刷新 OBS release index；`asset_scope`、`platform` 与 `bindings[].container_target` 由发布条目声明，新数据集无需修改平台代码，示例规格见 `backend/scripts/asset_specs/`。
 
 Harbor 通过宿主 Docker socket 执行时，日志与任务目录需要宿主机和 runner 的同绝对路径共享挂载。`planning-container.json` 的可选 `runtime_root` 只存在于后端受保护配置中。详情见 [Langfuse / AutomationBench 环境说明](../docs/integrations/langfuse/langfuse-integration.md)。
 
@@ -124,6 +126,7 @@ Harbor 轨迹导入失败不修改测评成绩。只有确认导入成功才提�
 | 路径 | 责任 |
 | --- | --- |
 | `src/autoeval/entrypoints/api.py` | 应用装配与路由注册 |
+| `src/autoeval_planner/` | 内置 Task Planner 源码（随后端包与远端规划运行时统一分发） |
 | `src/autoeval/evaluation/` / `planning/` | 测评与规划领域服务、接口及模型 |
 | `src/autoeval/reporting/` / `analysis/` | 报告、证据、榜单与独立分析 |
 | `src/autoeval/catalog/` | 模型、配置及目录管理 |

@@ -35,6 +35,11 @@ from autoeval.identity.guards import Principal, require_admin
 from autoeval.infrastructure.audit import record_audit
 from autoeval.infrastructure.models import Base, Record
 from autoeval.resources.models import SSHResourceBinding
+from autoeval.resources.release_asset_meta import (
+    asset_scope,
+    binding_container_targets,
+    is_smoke_asset,
+)
 
 RELEASE_INDEX_KEY = "images/autoeval_benchmark_runtimes/index.json"
 RUNTIME_COMPONENT = "runtime"
@@ -87,6 +92,9 @@ class AssetInventory(Record, Base):
     node_path: Mapped[str | None] = mapped_column(String(512))
     # 上次成功准备使用的逻辑绑定 → 节点路径，页面据此回填
     bindings: Mapped[dict | None] = mapped_column(JSONB)
+    # 发布条目的全量/smoke 层级与附加绑定容器挂载点；新资产不再依赖代码表
+    asset_scope: Mapped[str | None] = mapped_column(String(16))
+    container_targets: Mapped[dict | None] = mapped_column(JSONB)
     state: Mapped[str] = mapped_column(String(16), server_default="ready")
     is_default: Mapped[bool] = mapped_column(Boolean, server_default="false")
     prepared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -423,7 +431,18 @@ def dataset_assets_for(
         item["unsupported_reason"] = (
             f"该数据集只有 {'/'.join(supported)} 架构产物，节点为 {arch}" if blocked else None
         )
+        item["asset_scope"] = asset_scope(item)
+        item["is_smoke"] = is_smoke_asset(item)
+        item["container_targets"] = binding_container_targets(item)
     return rows
+
+
+def _dataset_asset_rank(item: dict) -> tuple:
+    """默认版本优先全量资产，避免 smoke 版本按字典序压过全量版本。"""
+    return (
+        0 if is_smoke_asset(item) else 1,
+        str(item.get("dataset_version") or ""),
+    )
 
 
 def resolve_dataset_selection(
@@ -433,8 +452,11 @@ def resolve_dataset_selection(
     selection: dict,
     arch: str | None,
     workdir: str | None = None,
+    full_manifest_versions: list[str] | None = None,
 ) -> dict:
     """锁定数据集版本、清单摘要与节点绑定；未可用或架构不兼容时明确拒绝。"""
+    from autoeval.resources.runtime_selection import dataset_version_matches
+
     dataset_key = str(selection.get("dataset_key"))
     entries = [
         dict(item)
@@ -456,13 +478,73 @@ def resolve_dataset_selection(
                 ),
             },
         )
+    full_versions = [
+        str(item) for item in (full_manifest_versions or []) if str(item).strip()
+    ]
+    published_full = [item for item in entries if not is_smoke_asset(item)]
+
+    def published_versions() -> list[str]:
+        return sorted(str(item.get("dataset_version")) for item in entries)
+
+    def matches_published_full(version: str) -> bool:
+        return any(
+            dataset_version_matches(
+                version, None, str(item.get("dataset_version") or "")
+            )
+            for item in published_full
+        )
+
+    missing_full = [
+        version for version in full_versions if not matches_published_full(version)
+    ]
+
+    def missing_full_asset(requested: str | None = None) -> DeploymentError:
+        versions = list(missing_full)
+        if requested and requested not in versions and not matches_published_full(requested):
+            versions.append(requested)
+        if not versions and full_versions:
+            versions = list(full_versions)
+        return DeploymentError(
+            409,
+            "full_dataset_asset_not_published",
+            f"数据集 {dataset_key} 已登记全量版本 {', '.join(versions)} 尚未在 OBS 发布",
+            {
+                "dataset_key": dataset_key,
+                "dataset_version": versions[0] if versions else None,
+                "missing": [
+                    {"dataset_key": dataset_key, "dataset_version": version}
+                    for version in versions
+                ],
+                "published_versions": published_versions(),
+            },
+        )
+
     version = str(selection.get("dataset_version") or DEFAULT_DATASET_VERSION)
     if version == DEFAULT_DATASET_VERSION:
-        # 未指定版本时取该数据集登记的最新版本
-        entry = max(entries, key=lambda item: str(item.get("dataset_version")))
+        if full_versions:
+            if missing_full:
+                raise missing_full_asset()
+            candidates = [
+                item
+                for item in published_full
+                if any(
+                    dataset_version_matches(
+                        expected, None, str(item.get("dataset_version") or "")
+                    )
+                    for expected in full_versions
+                )
+            ]
+            if not candidates:
+                raise missing_full_asset()
+            entry = max(candidates, key=_dataset_asset_rank)
+        else:
+            # 未指定版本时优先全量版本；仅当不存在全量 manifest 时才允许退回 smoke
+            entry = max(entries, key=_dataset_asset_rank)
     else:
         matched = [item for item in entries if str(item.get("dataset_version")) == version]
         if not matched:
+            if full_versions and missing_full:
+                raise missing_full_asset(version)
             raise DeploymentError(
                 404,
                 "dataset_version_not_found",
@@ -473,7 +555,9 @@ def resolve_dataset_selection(
                     "known": sorted(str(item.get("dataset_version")) for item in entries),
                 },
             )
-        entry = matched[-1]
+        entry = max(matched, key=_dataset_asset_rank)
+        if not is_smoke_asset(entry) and full_versions and missing_full:
+            raise missing_full_asset()
     resolved_version = str(entry.get("dataset_version"))
     if not entry.get("available", True):
         raise DeploymentError(
@@ -738,12 +822,15 @@ def release_view(
             {
                 "dataset_key": item.get("dataset_key"),
                 "dataset_version": item.get("dataset_version"),
+                "asset_scope": asset_scope(item),
+                "is_smoke": bool(item.get("is_smoke", is_smoke_asset(item))),
                 "manifest_sha256": item.get("manifest_sha256"),
                 "architectures": list(item.get("architectures") or []),
                 "available": bool(item.get("available", True)),
                 "unavailable_reason": item.get("unavailable_reason"),
                 "arch_supported": bool(item.get("arch_supported", True)),
                 "unsupported_reason": item.get("unsupported_reason"),
+                "container_targets": dict(item.get("container_targets") or {}),
                 "bindings": [
                     {
                         "name": binding.get("name"),
@@ -753,11 +840,14 @@ def release_view(
                             )
                             or binding.get("default_path")
                         ),
+                        "container_target": binding.get("container_target")
+                        or binding.get("target"),
                     }
                     for binding in item.get("bindings") or []
                 ],
                 "file_count": len(item.get("files") or []),
                 "case_count": int(item.get("case_count") or 0),
+                "sample_count": int(item.get("case_count") or 0),
                 "loader": item.get("loader"),
                 "source": item.get("source"),
                 "prepared": status.get("state") == "ready",
@@ -895,8 +985,17 @@ async def resolve_runtime_selection(
 
     requested = [item.strip() for item in datasets.split(",") if item.strip()]
     try:
+        from autoeval.resources.dataset_catalog import full_dataset_manifest_versions
+
         async with request.app.state.sessions() as session:
             await _binding_or_404(session, binding_id)
+            try:
+                release_index = load_release_index(request.app.state.settings)
+            except DeploymentError:
+                release_index = None
+            full_versions = await full_dataset_manifest_versions(
+                session, requested, release_index=release_index
+            )
             data = await load_runtime_selection(
                 session,
                 binding_id,
@@ -905,6 +1004,8 @@ async def resolve_runtime_selection(
                 dataset_keys=requested,
                 runtime_version=runtime_version,
                 arch=arch,
+                release_index=release_index,
+                full_versions=full_versions or None,
             )
     except SQLAlchemyError as exc:
         raise HTTPException(503, "部署库存数据库不可用") from exc
@@ -983,6 +1084,8 @@ async def list_asset_inventory(
                     "manifest_sha256": row.manifest_sha256,
                     "node_path": row.node_path,
                     "bindings": row.bindings,
+                    "asset_scope": row.asset_scope,
+                    "container_targets": row.container_targets,
                     "state": row.state,
                     "is_default": row.is_default,
                     "prepared_at": row.prepared_at.isoformat() if row.prepared_at else None,
@@ -1030,6 +1133,13 @@ async def create_deployment(
         )
         async with request.app.state.sessions() as session, session.begin():
             binding = await _binding_or_404(session, binding_id)
+            from autoeval.resources.dataset_catalog import full_dataset_manifest_versions
+
+            full_versions = await full_dataset_manifest_versions(
+                session,
+                [item.dataset_key for item in body.datasets],
+                release_index=index,
+            )
             host_rows = (
                 await session.scalars(
                     select(HostAssetInventory).where(
@@ -1054,6 +1164,7 @@ async def create_deployment(
                     item.model_dump(),
                     str(entry["arch"]),
                     workdir=binding.workdir,
+                    full_manifest_versions=full_versions.get(item.dataset_key),
                 )
                 for item in body.datasets
             ]

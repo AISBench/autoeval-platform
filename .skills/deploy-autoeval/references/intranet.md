@@ -76,7 +76,7 @@ done < "$OUT/base-images"
 docker build --platform "$PLATFORM" -f deploy/intranet/backend.offline.Dockerfile -t "$backend_tag" .
 docker run --rm "$backend_tag" python -c 'import autoeval.entrypoints.api, autoeval.entrypoints.worker, autoeval.planning.planning_worker'
 docker run --rm "$backend_tag" alembic heads
-docker run --rm "$backend_tag" sh -ec 'pip check && test -r /app/tool-locks/planner-package.json'
+docker run --rm "$backend_tag" sh -ec 'pip check && python -c "import autoeval_planner"'
 docker save -o "$OUT/images.tar" "${tags[@]}" "$backend_tag"
 python3 - "$OUT" "${tags[@]}" "$backend_tag" <<'PY'
 import json, pathlib, subprocess, sys

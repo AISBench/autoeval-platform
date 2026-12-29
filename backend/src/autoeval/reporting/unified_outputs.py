@@ -17,9 +17,14 @@ from sqlalchemy import select
 
 from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, storage, write_manifest
+from autoeval.evaluation.tool_dispatch import TOOLS
 from autoeval.infrastructure.models import EvaluationRun
 from autoeval.reporting.models import CaseExecutionRecord, UnifiedCollection
 from autoeval.reporting.result_identity import DEEPSWE_APPLY_FAILED, deepswe_apply_failed
+
+# Follow-up reports combine all selected attempts; DeepSWE evidence can
+# legitimately exceed the original single-result transport ceiling.
+MAX_UNIFIED_OUTPUT_BYTES = 64 * 1024 * 1024
 
 
 def read_raw_output(settings, artifact):
@@ -27,10 +32,13 @@ def read_raw_output(settings, artifact):
     try:
         response = client.get_object(Bucket=settings.s3_bucket, Key=artifact["object_key"])
         try:
-            raw = response["Body"].read(16 * 1024 * 1024 + 1)
+            raw = response["Body"].read(MAX_UNIFIED_OUTPUT_BYTES + 1)
         finally:
             response["Body"].close()
-        if len(raw) > 16 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != artifact["sha256"]:
+        if (
+            len(raw) > MAX_UNIFIED_OUTPUT_BYTES
+            or hashlib.sha256(raw).hexdigest() != artifact["sha256"]
+        ):
             raise ValueError("Unified output checksum mismatch")
         return raw
     finally:
@@ -67,8 +75,8 @@ def timestamp(value, issues, name):
 def parse_output(
     raw: bytes, expected: dict[str, list[str]], default_dataset=None, *, legacy_deepswe_scores=False
 ):
-    if len(raw) > 16 * 1024 * 1024:
-        raise ValueError("Unified result exceeds 16 MB")
+    if len(raw) > MAX_UNIFIED_OUTPUT_BYTES:
+        raise ValueError(f"Unified result exceeds {MAX_UNIFIED_OUTPUT_BYTES // (1024 * 1024)} MB")
 
     def pairs(items):
         result = {}
@@ -80,13 +88,14 @@ def parse_output(
 
     body = json.loads(raw, object_pairs_hook=pairs)
     subcommand = body.get("subcommand") if isinstance(body, dict) else None
+    dispatch = TOOLS.get(subcommand) if isinstance(subcommand, str) else None
     if (
         not isinstance(body, dict)
         or type(body.get("schema_version")) is not int
         or body["schema_version"] != 1
-        or body.get("tool") not in {"ais_bench", "pier"}
-        or subcommand not in {"llm_accuracy", "harbor_agent", "pier_agent"}
-        or (body.get("tool") == "pier") != (subcommand == "pier_agent")
+        or dispatch is None
+        or dispatch.unified_tool is None
+        or body.get("tool") != dispatch.unified_tool
     ):
         raise ValueError("Unsupported unified output contract")
     if not expected or any(
@@ -101,7 +110,7 @@ def parse_output(
         or body["case_count"] != len(cases)
     ):
         raise ValueError("Case count mismatch")
-    agent_case = subcommand in {"harbor_agent", "pier_agent"}
+    agent_case = dispatch.uses_trials
     normalized, identities = [], set()
     invalid_attempts = 0
     for index, case in enumerate(cases):

@@ -27,6 +27,8 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from autoeval.resources.models import SSHResourceBinding
+from autoeval.resources.planning_containers import ensure_planning_container
+from autoeval.resources.release_asset_meta import asset_scope, binding_container_targets
 from autoeval.resources.runtime_deployments import (
     DATASET_COMPONENT,
     HOST_ASSET_COMPONENT,
@@ -258,6 +260,22 @@ class SSHNodeTransport:
             )
         return out
 
+    def container_identity(self, reference: str) -> dict | None:
+        """读取 Docker 容器 inspect JSON；不存在或失配时返回 ``None``。"""
+        with self.executor.connect() as client:
+            code, out, _ = self._run(
+                client,
+                ["docker", "container", "inspect", "--format", "{{json .}}", "--", reference],
+                60,
+            )
+        if code != 0 or not out.strip():
+            return None
+        try:
+            payload = json.loads(out)
+        except ValueError:
+            return None
+        return payload if isinstance(payload, dict) else None
+
     def image_identity(self, reference: str) -> dict | None:
         """读取镜像 inspect JSON；跨后端身份校验不能只看 ``.Id``。"""
         with self.executor.connect() as client:
@@ -329,6 +347,42 @@ class SSHNodeTransport:
             code, out, _ = self._run(client, ["sha256sum", path], 3600)
         parts = out.strip().split()
         return parts[0] if code == 0 and parts else None
+
+    def remote_sha256_many(
+        self, paths: list[str], *, chunk_size: int = 256
+    ) -> dict[str, str | None]:
+        """一次 SSH 连接校验一批文件，避免每个资产文件都新建 SSH。"""
+        results: dict[str, str | None] = {}
+        if not paths:
+            return results
+        script = (
+            'for path in "$@"; do '
+            'digest=$(sha256sum -z -- "$path" 2>/dev/null | cut -d" " -f1); '
+            "digest=${digest%% *}; "
+            'printf "%s\\000%s\\000" "$path" "$digest"; '
+            "done"
+        )
+        for start in range(0, len(paths), chunk_size):
+            chunk = paths[start : start + chunk_size]
+            with self.executor.connect() as client:
+                code, out, _ = self._run(
+                    client, ["bash", "-c", script, "_", *chunk], 3600
+                )
+            if code != 0:
+                for path in chunk:
+                    results.setdefault(path, None)
+                continue
+            # NUL 分隔可安全处理包含制表符或换行的路径。
+            tokens = out.split("\0")
+            for index in range(0, len(tokens) - 1, 2):
+                path = tokens[index]
+                if not path:
+                    continue
+                parts = tokens[index + 1].strip().split()
+                results[path] = parts[0] if parts else None
+            for path in chunk:
+                results.setdefault(path, None)
+        return results
 
     def read_text(self, path: str) -> str | None:
         with self.executor.connect() as client:
@@ -966,9 +1020,20 @@ def _verify_dataset_content(
 ) -> tuple[list[dict], list[dict]]:
     active = bindings or spec.bindings or {}
     problems: list[dict] = []
-    for item in spec.files:
-        target = f"{str(active[str(item['binding'])]).rstrip('/')}/{item['path']}"
-        actual = node.remote_sha256(target)
+    file_items = [
+        (
+            item,
+            f"{str(active[str(item['binding'])]).rstrip('/')}/{item['path']}",
+        )
+        for item in spec.files
+    ]
+    targets = [target for _, target in file_items]
+    if hasattr(node, "remote_sha256_many"):
+        actuals = node.remote_sha256_many(targets)
+    else:
+        actuals = {target: node.remote_sha256(target) for target in targets}
+    for item, target in file_items:
+        actual = actuals.get(target)
         if actual == item["sha256"]:
             continue
         problems.append(
@@ -998,8 +1063,15 @@ def _verify_dataset_content(
         log("verifying", f"资产目录不符: {target}")
 
     missing_cases: list[dict] = []
-    if spec.cases:
-        references = [str(case["reference"]) for case in spec.cases]
+    # 精度数据集（GPQA/MMMU-Pro）的 cases 只声明样本范围，不含 case 镜像引用；
+    # 只有登记了镜像引用的条目才需要核对 Docker 镜像身份。
+    image_cases = [
+        case
+        for case in spec.cases
+        if isinstance(case, dict) and str(case.get("reference") or "").strip()
+    ]
+    if image_cases:
+        references = [str(case["reference"]) for case in image_cases]
         if hasattr(node, "image_identities"):
             identities = node.image_identities(references)
         elif hasattr(node, "image_identity"):
@@ -1017,24 +1089,25 @@ def _verify_dataset_content(
             for reference in references:
                 digest = node.image_digest(reference)
                 identities[reference] = {"Id": digest} if digest else None
-        for case in spec.cases:
+        for case in image_cases:
             reference = str(case["reference"])
+            expected_image_id = str(case.get("image_id") or "")
             identity = identities.get(reference)
-            if _image_identity_matches(identity, str(case["image_id"])):
+            if expected_image_id and _image_identity_matches(identity, expected_image_id):
                 continue
             actual = _image_identity_actual(identity)
             missing_cases.append(
                 {
-                    "case_id": case["case_id"],
+                    "case_id": case.get("case_id"),
                     "reference": case["reference"],
-                    "expected": case["image_id"],
+                    "expected": expected_image_id,
                     "actual": actual,
                 }
             )
     if missing_cases:
         log(
             "verifying",
-            f"{len(missing_cases)}/{len(spec.cases)} 个 case 镜像未就绪，首个："
+            f"{len(missing_cases)}/{len(image_cases)} 个 case 镜像未就绪，首个："
             f"{missing_cases[0]['case_id']}",
         )
     return problems, missing_cases
@@ -1269,30 +1342,40 @@ def execute_dataset_component(
                     node.run(["rm", "-rf", target], timeout=60)
                     node.run(["mv", backup, target], timeout=60)
                 except Exception:
-                    log.debug("回滚数据集目录失败 target=%s", target, exc_info=True)
+                    logging.getLogger(__name__).debug(
+                        "回滚数据集目录失败 target=%s", target, exc_info=True
+                    )
             for binding, staging in staging_by_binding.items():
                 if binding not in committed:
                     try:
                         node.run(["rm", "-rf", staging], timeout=60)
                     except Exception:
-                        log.debug("清理数据集临时目录失败 staging=%s", staging, exc_info=True)
+                        logging.getLogger(__name__).debug(
+                            "清理数据集临时目录失败 staging=%s", staging, exc_info=True
+                        )
             raise
         for binding, backup in backups.items():
             try:
                 node.run(["rm", "-rf", backup], timeout=60)
             except Exception:
-                log.debug("清理数据集备份目录失败 backup=%s", backup, exc_info=True)
+                logging.getLogger(__name__).debug(
+                    "清理数据集备份目录失败 backup=%s", backup, exc_info=True
+                )
         staging_by_binding.clear()
     finally:
         for staging in staging_by_binding.values():
             try:
                 node.run(["rm", "-rf", staging], timeout=60)
             except Exception:
-                log.debug("清理数据集临时目录失败 staging=%s", staging, exc_info=True)
+                logging.getLogger(__name__).debug(
+                    "清理数据集临时目录失败 staging=%s", staging, exc_info=True
+                )
         try:
             node.run(["rm", "-rf", staging_root], timeout=60)
         except Exception:
-            log.debug("清理数据集暂存根目录失败 staging=%s", staging_root, exc_info=True)
+            logging.getLogger(__name__).debug(
+                "清理数据集暂存根目录失败 staging=%s", staging_root, exc_info=True
+            )
 
     if report is not None:
         report("installing", 0)
@@ -1745,7 +1828,9 @@ async def _upsert_host_asset(session, deployment, component: DeploymentComponent
             setattr(row, key, value)
 
 
-async def _upsert_asset(session, deployment, component: DeploymentComponent) -> None:
+async def _upsert_asset(
+    session, deployment, component: DeploymentComponent, dataset_entry: dict | None = None
+) -> None:
     row = await session.scalar(
         select(AssetInventory).where(
             AssetInventory.ssh_resource_id == deployment.ssh_resource_id,
@@ -1755,11 +1840,16 @@ async def _upsert_asset(session, deployment, component: DeploymentComponent) -> 
             AssetInventory.dataset_version == str(component.dataset_version),
         )
     )
+    targets = binding_container_targets(dataset_entry)
     values = {
         "manifest_sha256": component.manifest_sha256,
         "node_path": component.target_dir,
         # 记录本次成功使用的绑定，供页面下次回填
         "bindings": component.bindings,
+        "asset_scope": asset_scope(
+            dataset_entry or {"dataset_version": str(component.dataset_version)}
+        ),
+        "container_targets": targets or None,
         "state": "ready",
         "prepared_at": datetime.now(UTC),
     }
@@ -1842,10 +1932,10 @@ async def _finalize_once(
             # 入队跳过要求库存路径与本次绑定一致，执行端跳过则已核验该路径标记；
             # 两种情况都以行内路径登记，避免库存路径与实际目录漂移
             if row.state in completed:
-                await _upsert_asset(session, deployment, row)
                 dataset_entry = (dataset_assets or {}).get(
                     (row.component_key, str(row.dataset_version))
                 )
+                await _upsert_asset(session, deployment, row, dataset_entry)
                 if settings is not None and dataset_entry is not None:
                     # 样本范围属于部署后的便捷登记，失败不阻断已成功的数据集库存
                     try:
@@ -2105,6 +2195,45 @@ async def run_deployment(sessions, settings, deployment_id: uuid.UUID) -> dict:
                         log=log,
                         report=report,
                     )
+                if spec.component_kind == RUNTIME_COMPONENT:
+                    receipt = result.get("receipt")
+                    if not isinstance(receipt, dict):
+                        receipt = {}
+                        result["receipt"] = receipt
+                    runtime_image = str(
+                        result.get("image_digest")
+                        or receipt.get("image_digest")
+                        or spec.image_id
+                    )
+                    try:
+                        planning = await asyncio.to_thread(
+                            ensure_planning_container,
+                            node,
+                            settings,
+                            deployment.ssh_resource_id,
+                            runtime_image,
+                        )
+                        receipt["planning_container"] = planning
+                        if planning.get("registered"):
+                            log(
+                                "verifying",
+                                f"固定规划容器已登记 {planning['name']} "
+                                f"({str(planning.get('container_id'))[:12]})",
+                            )
+                        else:
+                            log(
+                                "verifying",
+                                f"固定规划容器 {planning['name']} 未能登记到 planning config："
+                                f"{planning.get('registration_error')}",
+                            )
+                    except Exception as exc:  # noqa: BLE001 -- 由预检明确阻塞，不丢失已部署 Runtime
+                        receipt["planning_container"] = {
+                            "error": f"{type(exc).__name__}: {exc}"[:400]
+                        }
+                        log(
+                            "verifying",
+                            f"固定规划容器准备失败：{type(exc).__name__}: {str(exc)[:300]}",
+                        )
                 await events.join()
                 await _finish_component(sessions, component_id, result)
             except Exception as exc:  # noqa: BLE001 -- 组件失败需要落到该项状态与日志

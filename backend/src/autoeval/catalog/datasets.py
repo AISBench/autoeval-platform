@@ -97,14 +97,19 @@ def storage(settings, *, max_pool_connections=10):
     )
 
 
+# DeepSWE follow-up reports combine all attempts and can exceed the original
+# single-manifest transport ceiling; keep a bounded but adequate read limit.
+MAX_MANIFEST_BYTES = 64 * 1024 * 1024
+
+
 def read_manifest(settings, row, *, client=None):
     with closing(storage(settings)) if client is None else nullcontext(client) as s3:
         response = s3.get_object(Bucket=settings.s3_bucket, Key=row.object_key)
         try:
-            raw = response["Body"].read(16 * 1024 * 1024 + 1)
+            raw = response["Body"].read(MAX_MANIFEST_BYTES + 1)
         finally:
             response["Body"].close()
-        if len(raw) > 16 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != row.sha256:
+        if len(raw) > MAX_MANIFEST_BYTES or hashlib.sha256(raw).hexdigest() != row.sha256:
             raise ValueError("Manifest integrity mismatch")
         return json.loads(raw)
 

@@ -25,6 +25,7 @@ from autoeval.evaluation.models import (
 )
 from autoeval.evaluation.repetitions import record_key, repetition_fields, section_key
 from autoeval.evaluation.sample_progress import report_summary, with_terminal_progress
+from autoeval.evaluation.tool_dispatch import TOOLS
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.reporting.models import UnifiedCollection
 from autoeval.reporting.result_identity import normalize_result_identities
@@ -272,10 +273,9 @@ def scored_summary(
             latest[case["sample_id"]] = case
     scores = [c["score"] for c in latest.values()]
     metric_conversion = "verified_case_accuracy"
-    harbor = task.get("compilation", {}).get("config", {}).get("subcommand") in {
-        "harbor_agent",
-        "pier_agent",
-    }
+    config = (task.get("compilation") or {}).get("config") or {}
+    dispatch = TOOLS.get(config.get("subcommand"))
+    harbor = bool(dispatch and dispatch.uses_trials)
     required = task.get("attempts", 1)
     multi_trial = (
         harbor

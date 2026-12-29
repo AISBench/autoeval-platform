@@ -208,6 +208,9 @@ def test_accuracy_to_review(browser_page):
                     "blocking_reasons": [] if ready else ["resource_not_ready"],
                 },
             }
+        elif path == "/planning/probes":
+            route.fulfill(status=503, json={"detail": "探测执行器未启用"})
+            return
         elif path == "/evaluation-tasks":
             submitted.append(request.post_data_json)
             data = {"run_id": task["id"]}

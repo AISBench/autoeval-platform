@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     archived_manifest_ids: list[uuid.UUID] = []
     archived_compilation_ids: list[uuid.UUID] = []
     planning_container_config: str | None = None
+    planning_normalized_specs: bool = False
     model_config = SettingsConfigDict(env_prefix="AE_", env_file=".env", extra="ignore")
     environment: Literal["development", "test", "production"] = "development"
     auth_mode: Literal["local", "oauth", "aiclusterhub", "password"] = "local"
