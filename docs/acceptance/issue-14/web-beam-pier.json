@@ -184,5 +184,58 @@
       "source": "native",
       "missing_reason": null
     }
+  },
+  "report_filter_readback": {
+    "GPQA": {
+      "report_id": "8d2859f3-ddcc-4d7b-b2b7-d8b487cdbb6a",
+      "stages": {
+        "judging": {
+          "finish_count": 1,
+          "total_count": null,
+          "status": null
+        },
+        "inference": {
+          "finish_count": 1,
+          "total_count": 1,
+          "status": "succeeded"
+        }
+      },
+      "scopes": [
+        "selected",
+        "cumulative"
+      ],
+      "output_lower_inclusive": 250,
+      "filtered_cases": {
+        "selection_correct": 1,
+        "selection_wrong": 0
+      },
+      "total_tokens": 376,
+      "distribution_dimensions_observed": 7
+    },
+    "AutomationBench": {
+      "report_id": "d70d863e-415e-4d4c-b98d-e04e7a61e07a",
+      "stages": {
+        "judging": {
+          "finish_count": 0,
+          "total_count": 1,
+          "status": null
+        },
+        "inference": {
+          "finish_count": 1,
+          "total_count": 1,
+          "status": "failed"
+        }
+      },
+      "scopes": [
+        "selected",
+        "cumulative"
+      ],
+      "output_lower_inclusive": 1200,
+      "filtered_cases": {
+        "failed": 1
+      },
+      "total_tokens": 77590,
+      "distribution_dimensions_observed": 7
+    }
   }
 }
