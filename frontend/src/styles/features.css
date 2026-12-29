@@ -1607,6 +1607,8 @@
   min-width: 0;
 }
 .planning-actions > button { flex: 0 0 auto; width: auto; }
+.planning-total-concurrency { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; font-size: 13px; }
+.planning-total-concurrency input { width: 76px; margin: 0; }
 .planning-actions > p {
   flex: 1 1 280px;
   min-width: 0;

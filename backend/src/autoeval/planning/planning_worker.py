@@ -545,17 +545,39 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
                     await set_job(sessions, identifier, state="cancelled")
                     return
             await set_job(sessions, identifier, state="running")
-            job = await adapter.submit(
-                {
-                    "kind": "planner_plan",
-                    "credential": "",
-                    "inputs": inputs,
-                    "curve": profile,
-                    "resource": resource,
-                    "history": history,
+            # Planning is a pure calculation over the already-fetched compact
+            # history and throughput curve. Running it in-process avoids a
+            # remote planning-container round trip, which otherwise dominates
+            # the user-visible estimate latency.
+            import tempfile
+
+            from autoeval.planning.planning_engine import calculate
+
+            with tempfile.TemporaryDirectory(prefix="autoeval-plan-") as work:
+                report = await asyncio.to_thread(
+                    calculate,
+                    inputs,
+                    profile,
+                    resource,
+                    history,
+                    work,
+                    recommend=inputs.get("recommend", True),
+                )
+            async with sessions() as session, session.begin():
+                saved = await artifact(
+                    session, settings, "plan", {"inputs": inputs, "report": report}
+                )
+            await set_job(
+                sessions,
+                identifier,
+                state="completed",
+                result={
+                    "artifact_id": str(saved.id),
+                    "report": report,
+                    "resource_sha256": resource_sha,
                 },
-                key,
             )
+            return
         else:
             from autoeval.infrastructure.contracts import JobRef
 
@@ -609,6 +631,7 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
         snapshot = await current_preflight(
             session, inputs, probe_container=[getattr(adapter, "container_id", None), getattr(adapter, "image_id", None)]
         )
+        maximum = 1024
         if previous == "pending":
             # Selection preflight may expire while users review budgets. Refresh read-only
             # environment evidence here; never let a stale check imply a model was called.
@@ -639,6 +662,8 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
                 "base_url": target.base_url,
                 "model": target.remote_model,
                 "concurrency_levels": inputs["concurrency"],
+                "adaptive": bool(inputs.get("adaptive", False)),
+                "max_concurrency": maximum,
                 **{k: inputs[k] for k in ("requests_per_level", "prompt_tokens", "max_tokens")},
             },
         }
@@ -974,7 +999,7 @@ async def serve_queues(engine, sessions, settings, kinds, probe_ids, cutoff):
                         candidates(ordinary, probe_ids, cutoff),
                         run,
                         1,
-                        settings.poll_seconds,
+                        min(settings.poll_seconds, 0.5),
                         refill=False,
                     )
                 )

@@ -74,6 +74,119 @@ def test_repeat_dataset_report_uses_source_keys_and_expanded_rows(tmp_path, reco
         assert report["plan"]["dataset_concurrency"] == 2
 
 
+def test_total_concurrency_caps_global_in_flight_across_repeated_tasks(tmp_path):
+    data = _inputs()
+    data["tasks"][0]["repeat_count"] = 3
+    data["tasks"][0]["samples"] = [{"sample_id": str(index)} for index in range(64)]
+    curve = {
+        "source": "probe",
+        "levels": [{"concurrency": 64, "decode_tps": 1000.0, "ttft_sec": 0.1, "error_rate": 0.0}],
+    }
+    unlimited = calculate(
+        {**data, "total_concurrency": None},
+        curve,
+        None,
+        [],
+        tmp_path / "unlimited",
+        recommend=True,
+    )
+    assert unlimited["plan"]["dataset_concurrency"] == 3
+    assert unlimited["plan"]["case_concurrency"]["gpqa"] == 64
+
+    capped = calculate(
+        {**data, "total_concurrency": 64},
+        curve,
+        None,
+        [],
+        tmp_path / "capped",
+        recommend=True,
+    )
+    assert capped["plan"]["dataset_concurrency"] == 1
+    assert capped["plan"]["case_concurrency"] == {
+        "repeat_1_1": 64,
+        "repeat_1_2": 64,
+        "repeat_1_3": 64,
+        "gpqa": 64,
+    }
+
+    lowered = calculate(
+        {**data, "total_concurrency": 16},
+        curve,
+        None,
+        [],
+        tmp_path / "lowered",
+        recommend=True,
+    )
+    assert lowered["plan"]["dataset_concurrency"] == 1
+    assert lowered["plan"]["case_concurrency"] == {
+        "repeat_1_1": 16,
+        "repeat_1_2": 16,
+        "repeat_1_3": 16,
+        "gpqa": 16,
+    }
+
+
+def test_simulation_runs_respects_case_budget():
+    from autoeval.planning.planning_engine import SIMULATION_CASE_BUDGET, simulation_runs
+
+    assert SIMULATION_CASE_BUDGET == 30_000
+    assert simulation_runs({"runs": 100, "tasks": []}) == 100
+    assert (
+        simulation_runs(
+            {
+                "runs": 100,
+                "tasks": [
+                    {"samples": [{}] * 1000, "repeat_count": 3, "attempts": 1},
+                ],
+            }
+        )
+        == 10
+    )
+    assert (
+        simulation_runs(
+            {
+                "runs": 4,
+                "tasks": [{"samples": [{}] * 1000, "repeat_count": 3, "attempts": 1}],
+            }
+        )
+        == 4
+    )
+    assert (
+        simulation_runs(
+            {
+                "runs": 100,
+                "tasks": [{"samples": [{}] * 100_000, "repeat_count": 3, "attempts": 1}],
+            }
+        )
+        == 1
+    )
+
+
+def test_plan_input_total_concurrency_serialization_and_bounds():
+    from autoeval.planning.schemas import PlanInput
+
+    common = {
+        "target_id": uuid4(),
+        "resource_id": uuid4(),
+        "resource_kind": "customer_ssh",
+        "tasks": [
+            {
+                "task_id": "GPQA",
+                "dataset": "GPQA",
+                "compilation_id": uuid4(),
+                "manifest_id": uuid4(),
+            }
+        ],
+    }
+    assert "total_concurrency" not in PlanInput(**common).model_dump()
+    assert PlanInput(**common, total_concurrency=8).model_dump()["total_concurrency"] == 8
+    assert PlanInput(**common, total_concurrency=1).total_concurrency == 1
+    assert PlanInput(**common, total_concurrency=1024).total_concurrency == 1024
+    for invalid in (0, -1, 1025):
+        with pytest.raises(ValidationError):
+            PlanInput(**common, total_concurrency=invalid)
+
+
 def test_task_input_repeat_count_serialization_and_bounds():
     common = {
         "task_id": "GPQA",

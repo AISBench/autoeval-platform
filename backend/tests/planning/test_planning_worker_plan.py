@@ -133,10 +133,18 @@ async def test_plan_wait_rereads_snapshot_completed_between_queries(monkeypatch)
     monkeypatch.setattr(
         planning_worker, "artifact", AsyncMock(return_value=SimpleNamespace(id="artifact-id"))
     )
+    calls = []
+
+    def calculate(*args, **kwargs):
+        calls.append(args)
+        return {"plan": {}}
+
+    monkeypatch.setattr("autoeval.planning.planning_engine.calculate", calculate)
 
     await planning_worker.execute_job(_sessions(session), SimpleNamespace(), identifier)
 
-    adapter.submit.assert_awaited_once()
+    assert len(calls) == 1
+    adapter.submit.assert_not_awaited()
     assert any(call.kwargs.get("state") == "completed" for call in set_job.await_args_list)
     assert not any(
         (call.kwargs.get("result") or {}).get("error_code") == "plan_preflight_required"
@@ -185,10 +193,18 @@ async def test_plan_wait_verifies_completed_preflight_snapshot_id(monkeypatch):
     monkeypatch.setattr(
         planning_worker, "artifact", AsyncMock(return_value=SimpleNamespace(id="artifact-id"))
     )
+    calls = []
+
+    def calculate(*args, **kwargs):
+        calls.append(args)
+        return {"plan": {}}
+
+    monkeypatch.setattr("autoeval.planning.planning_engine.calculate", calculate)
 
     await planning_worker.execute_job(_sessions(session), SimpleNamespace(), identifier)
 
-    adapter.submit.assert_awaited_once()
+    assert len(calls) == 1
+    adapter.submit.assert_not_awaited()
     assert any(call.kwargs.get("state") == "completed" for call in set_job.await_args_list)
 
 
@@ -243,6 +259,13 @@ async def test_plan_history_query_reads_only_needed_columns_and_filters_real_run
     monkeypatch.setattr(
         planning_worker, "artifact", AsyncMock(return_value=SimpleNamespace(id="artifact-id"))
     )
+    captured = {}
+
+    def calculate(*args, **kwargs):
+        captured["history"] = args[3]
+        return {"plan": {}}
+
+    monkeypatch.setattr("autoeval.planning.planning_engine.calculate", calculate)
 
     await planning_worker.execute_job(_sessions(session), SimpleNamespace(), identifier)
 
@@ -251,8 +274,8 @@ async def test_plan_history_query_reads_only_needed_columns_and_filters_real_run
     select_part = sql.split("FROM", 1)[0]
     assert "canonical_body" not in select_part
     assert "run_snapshot.canonical_body ->>" in sql
-    payload = adapter.submit.await_args.args[0]
-    assert payload["history"] == [
+    adapter.submit.assert_not_awaited()
+    assert captured["history"] == [
         {
             "run_id": str(row.run_id),
             "repeat_index": 1,

@@ -1254,20 +1254,29 @@ def validate_spec(spec):
         if set(spec) - {"kind", "options", "credential"}:
             raise ValueError("Unknown probe fields")
         options = spec["options"]
-        if set(options) != {
+        required = {
             "base_url",
             "model",
             "concurrency_levels",
             "requests_per_level",
             "prompt_tokens",
             "max_tokens",
+        }
+        if not required.issubset(options) or set(options) - required - {
+            "adaptive",
+            "max_concurrency",
         }:
             raise ValueError("Unsupported probe options")
+        maximum = options.get("max_concurrency", 1024)
+        if type(maximum) is not int or not 1 <= maximum <= MAX_PROBE_CONCURRENCY:
+            raise ValueError("Invalid max concurrency")
         if any(
-            type(n) is not int or not 1 <= n <= MAX_PROBE_CONCURRENCY
+            type(n) is not int or not 1 <= n <= maximum
             for n in options["concurrency_levels"]
         ):
             raise ValueError("Invalid concurrency")
+        if type(options.get("adaptive", False)) is not bool:
+            raise ValueError("Invalid adaptive flag")
         if (
             not 1 <= options["requests_per_level"] <= 64
             or not 1 <= options["max_tokens"] <= 4096
@@ -1912,24 +1921,25 @@ def execute(folder, spec):
                 def redirect_request(self, req, fp, code, msg, headers, newurl):
                     return None
 
-            urllib.request.install_opener(urllib.request.build_opener(NoRedirect()))
+            # 探测请求直接访问已登记的模型 endpoint；平台容器继承 HTTP(S) 代理，
+            # 私有模型地址经代理可能返回空响应，探测分支需显式绕过代理。
+            urllib.request.install_opener(
+                urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
+            )
 
             import time
 
-            import autoeval_planner.probe as probe_module
-
-            completed_levels = set()
-            original_level = probe_module._run_level
             started = time.monotonic()
             progress_path = folder / "progress.json"
+            initial_total = len(spec["options"]["concurrency_levels"])
 
-            def publish(stage, concurrency=None):
+            def publish(stage, concurrency=None, completed=0, total=None):
                 value = {
                     "job_id": folder.name,
                     "stage": stage,
                     "current_concurrency": concurrency,
-                    "completed_levels": len(completed_levels),
-                    "total_levels": len(spec["options"]["concurrency_levels"]),
+                    "completed_levels": completed,
+                    "total_levels": total if total is not None else initial_total,
                     "observed_at": datetime.now(UTC).isoformat(),
                     "elapsed_sec": round(time.monotonic() - started, 3),
                 }
@@ -1945,29 +1955,29 @@ def execute(folder, spec):
                             raise
                         time.sleep(0.02)
 
-            def observed_level(**kwargs):
-                concurrency = kwargs["concurrency"]
-                completed_levels.discard(concurrency)
-                publish("probing", concurrency)
-                result = original_level(**kwargs)
-                completed_levels.add(concurrency)
-                publish("level_completed", concurrency)
-                return result
+            def progress_update(stage, concurrency, completed, total):
+                publish(stage, concurrency, completed, total)
 
-            probe_module._run_level = observed_level
-            publish("preparing")
+            publish("preparing", completed=0)
+            probe_options = dict(spec["options"])
+            adaptive = bool(probe_options.pop("adaptive", False))
+            maximum = int(probe_options.pop("max_concurrency", 1024))
             # Retries disabled; budget includes a full non-stream fallback per level.
-            try:
-                profile = run_probe(
-                    api_key=key, **spec["options"], retries=0, timeout=120, stream=True
-                )
-                publish("archiving")
-                return {
-                    "curve": profile.to_dict(),
-                    "progress": json.loads(progress_path.read_text()),
-                }
-            finally:
-                probe_module._run_level = original_level
+            profile = run_probe(
+                api_key=key,
+                adaptive=adaptive,
+                max_concurrency=maximum,
+                progress=progress_update,
+                **probe_options,
+                retries=0,
+                timeout=120,
+                stream=True,
+            )
+            publish("archiving", completed=len(profile.levels), total=len(profile.levels))
+            return {
+                "curve": profile.to_dict(),
+                "progress": json.loads(progress_path.read_text()),
+            }
         config = spec["compilation"]["config"]
         # Keep the public directory entry in the ephemeral job tree. The browser
         # opens the verified bind source for this entry when a mount is recorded.

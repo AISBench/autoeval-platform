@@ -34,6 +34,7 @@ def test_preflight_and_job_create_with_writable_runner_directories(probe, writab
         image.encode(),
         b"2731:4082",
         b"/private/accounts",
+        b"17179869184",
         b"",
         b"",
         b"",
@@ -48,18 +49,20 @@ def test_preflight_and_job_create_with_writable_runner_directories(probe, writab
     commands = [call.args[1] for call in adapter.control.command.call_args_list]
     create = next(cmd for cmd in commands if cmd[:2] == ["docker", "create"])
     assert create[create.index("--user") + 1] == "2731:4082"
+    assert create[create.index("--shm-size") + 1] == str(2 << 30)
     assert create[create.index("--tmpfs") + 1] == (
         "/benchmark/tmp:rw,nosuid,nodev,noexec,mode=0700,uid=2731,gid=4082"
     )
     assert "BFCL_PROJECT_ROOT=/tmp/autoeval-bfcl" in create
     for db in ("passwd", "group"):
         assert f"type=bind,src=/private/accounts/{db},dst=/etc/{db},readonly" in create
-    assert "pwd.getpwuid" in commands[5][-1] and "grp.getgrgid" in commands[5][-1]
-    check = commands[6]
+    assert commands[3][:3] == ["docker", "info", "--format"]
+    assert "pwd.getpwuid" in commands[6][-1] and "grp.getgrgid" in commands[6][-1]
+    check = commands[7]
     assert check[:4] == ["docker", "exec", "task", "python3"]
     assert "os.chdir('/benchmark')" in check[-1] and "NamedTemporaryFile(dir='tmp'" in check[-1]
     compile(check[-1], "<scratch-check>", "exec")
-    assert len(commands) == (8 if writable else 7)
+    assert len(commands) == (9 if writable else 8)
 
 
 def test_harbor_host_socket_container_mounts_account_database():
