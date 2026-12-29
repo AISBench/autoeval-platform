@@ -67,7 +67,9 @@ python -m pip install 'git+https://github.com/SJTUyh/AutoEval-Benchmark-Adaptor@
 
 ### SSH 主机与数据集执行容器
 
-AISBench 的独立预检容器和正式作业容器都在 `/benchmark/tmp` 挂载私有 tmpfs，属主沿用执行账号的 UID/GID，权限为 `0700`。容器启动后以实际执行账号创建、写入、回读并删除临时参数文件。检查失败会阻止派发。临时文件随容器释放，测评证据仍由原输出目录归档。AISBench 容器同时按执行节点总内存的 1/8 设置 `--shm-size`（最低 1 GiB），用于 AISBench LLM inferencer 将数据集放入 multiprocessing 共享内存；该值为需求分页的容量上限而非预留内存。
+AISBench 的独立预检容器和正式作业容器都在 `/benchmark/tmp` 挂载私有 tmpfs，属主沿用执行账号的 UID/GID，权限为 `0700`。容器启动后以实际执行账号创建、写入、回读并删除临时参数文件。检查失败会阻止派发。临时文件随容器释放，测评证据仍由原输出目录归档。
+
+AISBench 将完整数据集放入 multiprocessing `SharedMemory`，Docker 默认 64 MiB `/dev/shm` 不足以承载 MMMU-Pro（约 877 MiB）等数据集。平台在创建 AISBench 执行容器时通过节点 `docker info --format '{{.MemTotal}}'` 读取真实总内存，按总内存的 1/8 设置 `--shm-size`，小内存节点保底 1 GiB（tmpfs 按需分配，仅作为容量上限，不是预先占用）。该参数仅对 `family=aisbench` 容器注入；内存信息不可用时以 `environment_memory_unavailable` 阻塞预检，不会静默回退到 64 MiB。
 
 同一主机可能有多个 SSH 资源绑定。预览、预检和提交都在配置允许的候选范围内优先选择匹配工具版本的模板。同一版本有多个候选时，优先使用登记了该数据集专用挂载的模板，其次是覆盖数据目录的父级挂载，再考虑依赖镜像内置数据的模板。同等条件下保留候选顺序。
 

@@ -888,7 +888,7 @@ else:
             raw = self.control.command(
                 client, ["docker", "info", "--format", "{{.MemTotal}}"]
             )
-        except RuntimeError as exc:
+        except (RuntimeError, TimeoutError) as exc:
             raise NodeEnvironmentUnavailable("environment_memory_unavailable") from exc
         try:
             total_bytes = int(raw.decode().strip())
