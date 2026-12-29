@@ -982,6 +982,32 @@ def blocking_detail(code, context):
             "detail": f"数据集 {dataset} 的执行模板与冻结值不一致（镜像 {image_id}）。",
             "action": "重新检查环境，或重新配置该数据集的执行模板后再提交。",
         }
+    if code == "planning_container_missing":
+        return {
+            "code": code,
+            "title": "固定规划容器未登记",
+            "detail": (
+                f"资源 {resource_id} 在 planning config 中没有固定规划容器绑定"
+                "（Selected SSH resource has no pinned planning container）。"
+            ),
+            "action": "重新部署该资源以自动创建并登记固定规划容器，或在受保护配置中登记容器 ID 与镜像 ID 后重新预检。",
+        }
+    if code == "planning_container_identity_mismatch":
+        return {
+            "code": code,
+            "title": "固定规划容器身份不一致",
+            "detail": (
+                f"资源 {resource_id} 登记的固定规划容器不存在、未运行或容器 ID 与配置不一致。"
+            ),
+            "action": "确认固定规划容器正在运行且容器 ID 与 planning config 一致，或重新部署资源后重新预检。",
+        }
+    if code == "planning_container_image_mismatch":
+        return {
+            "code": code,
+            "title": "固定规划容器镜像不一致",
+            "detail": f"资源 {resource_id} 的固定规划容器实际镜像与 planning config 登记不一致。",
+            "action": "核对计划容器使用的完整镜像 ID 并更新配置，或重新部署资源后重新预检。",
+        }
     if code == "dataset_mount_missing":
         return {
             "code": code,
@@ -1317,6 +1343,43 @@ def external_network_count(names) -> int:
     )
 
 
+MAX_PROBE_CONCURRENCY = 1024
+
+
+def probe_concurrency_limit(cpu_cores, mem_mb, process_limit) -> int:
+    """按执行容器容量推导安全的探测并发上限。
+
+    CPU、可用内存与进程/线程限制共同约束并发探测请求；协议上限为 1024。
+    AE_MAX_PROBE_CONCURRENCY 仍作为运维显式上限保留。
+    """
+    try:
+        cpu = max(1, int(cpu_cores or 1))
+    except (TypeError, ValueError):
+        cpu = 1
+    try:
+        memory = max(1, int(mem_mb or 0))
+    except (TypeError, ValueError):
+        memory = 1
+    limits = [
+        MAX_PROBE_CONCURRENCY,
+        cpu * 8,  # 以网络等待为主，每 CPU 允许 8 个在途探测
+        max(1, memory // 128),  # 每个在途探测预留约 128 MiB
+    ]
+    try:
+        process = int(process_limit or 0)
+    except (TypeError, ValueError):
+        process = 0
+    if process > 0:
+        limits.append(max(1, process // 4))
+    configured = os.environ.get("AE_MAX_PROBE_CONCURRENCY", "").strip()
+    if configured:
+        try:
+            limits.append(max(1, int(configured)))
+        except ValueError:
+            pass
+    return max(1, min(limits))
+
+
 def preflight(tasks=None):
     import resource
 
@@ -1424,7 +1487,11 @@ def preflight(tasks=None):
         "blocking_details": [d for check in checks for d in check.get("blocking_details", [])],
         "execution_ready": adaptor_ready and selection_ready,
         "supported_datasets": supported,
-        "max_probe_concurrency": int(os.environ.get("AE_MAX_PROBE_CONCURRENCY", "8")),
+        "max_probe_concurrency": probe_concurrency_limit(
+            cpu,
+            available_mem,
+            resource.getrlimit(resource.RLIMIT_NPROC)[0],
+        ),
         "node_id": hashlib.sha256(Path("/proc/sys/kernel/random/boot_id").read_bytes()).hexdigest(),
         "process_limit": resource.getrlimit(resource.RLIMIT_NPROC)[0],
     }
@@ -1452,7 +1519,10 @@ def validate_spec(spec):
             "max_tokens",
         }:
             raise ValueError("Unsupported probe options")
-        if any(type(n) is not int or not 1 <= n <= 64 for n in options["concurrency_levels"]):
+        if any(
+            type(n) is not int or not 1 <= n <= MAX_PROBE_CONCURRENCY
+            for n in options["concurrency_levels"]
+        ):
             raise ValueError("Invalid concurrency")
         if (
             not 1 <= options["requests_per_level"] <= 64

@@ -38,6 +38,9 @@ const preflightReasons: Record<string, string> = {
   dataset_mount_content_mismatch: "AISBench 配置所需的数据文件缺失、为空或位于登记挂载以外",
   dataset_resource_mismatch: "执行配置未绑定所选节点",
   dataset_mount_missing: "所选节点尚未登记此数据集的挂载",
+  planning_container_missing: "所选节点未登记固定规划容器，请重新部署资源或修复 planning config",
+  planning_container_identity_mismatch: "固定规划容器不存在、未运行或容器 ID 与配置不一致",
+  planning_container_image_mismatch: "固定规划容器镜像与配置不一致",
   dataset_execution_config_mismatch: "数据目录、源码目录或工具版本与节点登记不匹配",
   shared_image_unavailable: "节点缺少固定版本的执行镜像",
   output_root_missing: "测评机缺少 /data/autoeval/outputs 目录",
@@ -509,7 +512,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     finally { setBusy(false); }
   };
   const probeLevels = levels.split(",").map(Number);
-  const validLevels = probeLevels.length > 0 && probeLevels.every((n, i) => Number.isInteger(n) && n >= 1 && n <= 64 && (i === 0 || n > probeLevels[i - 1]));
+  const validLevels = probeLevels.length > 0 && probeLevels.every((n, i) => Number.isInteger(n) && n >= 1 && n <= 1024 && (i === 0 || n > probeLevels[i - 1]));
   const requestBudget = 2 * probeLevels.reduce((sum, n) => sum + Math.max(2, n), 0);
   const context = JSON.stringify([target, selectedResourceIds]);
   const pendingDatasets = enabled.filter(d => target && resource && !selection[d]?.snapshot && selection[d]?.resolvedFor !== context);

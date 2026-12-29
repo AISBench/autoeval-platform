@@ -84,7 +84,7 @@ async def full_dataset_manifest_versions(
                 Asset.asset_key,
                 AssetVersion.version,
                 AssetVersion.metadata_json,
-                AssetVersion.created_at,
+                DatasetManifest.created_at,
             )
             .join(AssetVersion, AssetVersion.asset_id == Asset.id)
             .join(
@@ -99,6 +99,8 @@ async def full_dataset_manifest_versions(
         )
     ).all()
     latest: dict[str, tuple] = {}
+    # 按全量 manifest 登记时间排序，而不是较早的资产版本创建时间；
+    # 新登记的 manifest 可以引用已有资产版本。
     for asset_key, version, metadata, created_at in rows:
         if asset_scope(
             {
@@ -333,6 +335,23 @@ async def _ensure_manifest(
     return row, True
 
 
+def _profile_contract_matches(existing: dict | None, declared: dict | None) -> bool:
+    """判断已有默认 Profile 是否可复用于本次部署登记。
+
+    自动登记按数据集/全量清单作用域复用；同一清单的历史 Profile 可能指向
+    不同的 scorer（例如 MMMU 数据集复用 GPQA 评分器），因此复用前必须核对
+    工具族与评分器身份。版本或哈希漂移仍交由预检提示，不在此处阻塞。
+    """
+    if not isinstance(declared, dict) or not declared:
+        return True
+    current = existing or {}
+    return (
+        str(current.get("family") or "") == str(declared.get("family") or "")
+        and str(current.get("scorer_reference") or "")
+        == str(declared.get("scorer_reference") or "")
+    )
+
+
 async def _ensure_profile(
     session,
     deployment,
@@ -368,7 +387,9 @@ async def _ensure_profile(
         .order_by(EvaluationProfile.created_at.desc(), EvaluationProfile.id)
         .limit(1)
     )
-    if existing is not None:
+    if existing is not None and _profile_contract_matches(
+        existing.contract, metadata.get("contract")
+    ):
         return existing
     prior = await session.scalar(
         select(EvaluationProfile)
@@ -391,7 +412,10 @@ async def _ensure_profile(
         return None
     slug = dataset_name.lower().replace(" ", "-")
     profile_key = str(metadata.get("profile_key") or f"deploy-{family}-{slug}")
-    version = f"manifest-{full.sha256[:16]}"
+    # 把工具契约身份纳入版本，避免修正后的默认 Profile 与同一清单的旧版
+    # manifest-<sha> 版本冲突。
+    contract_digest = hashlib.sha256(canonical_manifest(contract)).hexdigest()
+    version = f"manifest-{full.sha256[:16]}-{contract_digest[:8]}"
     existing_key = await session.scalar(
         select(EvaluationProfile).where(
             EvaluationProfile.profile_key == profile_key,

@@ -39,6 +39,10 @@ from autoeval.planning.preflight_slots import (
 )
 from autoeval.reporting.case_history import CaseExecutionRecord
 from autoeval.resources.models import TargetBinding
+from autoeval.resources.planning_containers import (
+    PlanningContainerError,
+    check_planning_container_binding,
+)
 from autoeval.resources.target_versions import frozen_version_id, snapshot_pin
 from autoeval.resources.targets import execution_url
 from autoeval_runtime.planning_runtime import blocking_detail
@@ -122,6 +126,46 @@ def blocked_dataset(item, reason):
     }
 
 
+def apply_planning_container_problem(result, problem, item, resource_id):
+    """把固定规划容器阻塞项并入预检结果（整体与各数据集检查）。"""
+    reason = problem.code
+    context = {
+        "dataset": item.get("dataset") if isinstance(item, dict) else None,
+        "resource_id": str(resource_id),
+        "image_id": (item.get("execution_template") or {}).get("image_id")
+        if isinstance(item, dict)
+        else None,
+        **problem.details,
+    }
+    detail = blocking_detail(reason, context)
+    result["execution_ready"] = False
+    result["planner_ready"] = False
+    reasons = list(result.get("blocking_reasons") or [])
+    if reason not in reasons:
+        reasons.append(reason)
+    result["blocking_reasons"] = reasons
+    details = [
+        entry
+        for entry in (result.get("blocking_details") or [])
+        if entry.get("code") != reason
+    ]
+    details.append(dict(detail))
+    result["blocking_details"] = details
+    for check in result.get("dataset_checks") or []:
+        check_reasons = list(check.get("blocking_reasons") or [])
+        if reason not in check_reasons:
+            check_reasons.append(reason)
+        check["blocking_reasons"] = check_reasons
+        check_details = [
+            entry
+            for entry in (check.get("blocking_details") or [])
+            if entry.get("code") != reason
+        ]
+        check_details.append(dict(detail))
+        check["blocking_details"] = check_details
+    return result
+
+
 async def preflight_isolated_task(
     sessions, settings, job_id, item, check, report, *, checkpoint=None
 ):
@@ -169,6 +213,14 @@ async def preflight_isolated_task(
             if checkpoint is not None:
                 await checkpoint(None)
             raise
+        async with sessions() as session:
+            planning_problem = await check_planning_container_binding(
+                session, settings, resource_id
+            )
+        if planning_problem is not None:
+            result = apply_planning_container_problem(
+                result, planning_problem, item, resource_id
+            )
         if checkpoint is not None:
             await checkpoint(result)
         return result
@@ -446,9 +498,20 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
                 break
         async with sessions() as session:
             curve = await session.get(PlanningArtifact, inputs["throughput_profile_id"])
+            # 只读取构造 planner history 所需字段并在 SQL 中过滤真实运行来源；
+            # 不加载完整 RunSnapshot（canonical_body 可能很大），避免规划 Worker OOM。
             observations = (
                 await session.execute(
-                    select(CaseExecutionRecord, RunSnapshot)
+                    select(
+                        CaseExecutionRecord.run_id,
+                        CaseExecutionRecord.repeat_index,
+                        CaseExecutionRecord.dataset_key,
+                        CaseExecutionRecord.sample_id,
+                        CaseExecutionRecord.attempt_no,
+                        CaseExecutionRecord.state,
+                        CaseExecutionRecord.tool_metadata,
+                        CaseExecutionRecord.finished_at,
+                    )
                     .join(
                         RunSnapshot,
                         RunSnapshot.run_id == CaseExecutionRecord.run_id,
@@ -459,6 +522,7 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
                         ),
                         CaseExecutionRecord.finished_at.is_not(None),
                         CaseExecutionRecord.state != "started",
+                        RunSnapshot.canonical_body["execution_origin"].astext == "real",
                     )
                 )
             ).all()
@@ -473,8 +537,7 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
                     "metadata": c.tool_metadata or {},
                     "finished_at": c.finished_at.isoformat(),
                 }
-                for c, s in observations
-                if s.canonical_body.get("execution_origin") == "real"
+                for c in observations
             ]
             resource = snapshot.payload if snapshot else None
             resource_sha = snapshot.sha256 if snapshot else None
@@ -721,6 +784,66 @@ async def run_candidate(lock_engine, sessions, settings, identifier):
                             retry.task_id = owned_task
                             await record_deferral(sessions, identifier, retry)
                             return False
+                    if isinstance(exc, PlanningContainerError):
+                        detail = blocking_detail(
+                            exc.code,
+                            {
+                                "resource_id": exc.details.get("resource_id")
+                                or (failed.payload or {}).get("resource_id"),
+                                **exc.details,
+                            },
+                        )
+                        if failed.kind == "preflight":
+                            checks = []
+                            for item in (failed.payload or {}).get("tasks") or []:
+                                checks.append(
+                                    {
+                                        "task_id": item.get("task_id"),
+                                        "dataset": item.get("dataset"),
+                                        "assigned_resource_id": item.get(
+                                            "assigned_resource_id"
+                                        ),
+                                        "data_path": None,
+                                        "tool_revision": None,
+                                        "expected_tool_revision": (
+                                            item.get("tool") or {}
+                                        ).get("revision"),
+                                        "blocking_reasons": [exc.code],
+                                        "blocking_details": [dict(detail)],
+                                    }
+                                )
+                            await set_job(
+                                sessions,
+                                identifier,
+                                state="completed",
+                                result={
+                                    "execution_ready": False,
+                                    "planner_ready": False,
+                                    "supported_datasets": [],
+                                    "blocking_reasons": [exc.code],
+                                    "blocking_details": [dict(detail)],
+                                    "dataset_checks": checks,
+                                },
+                            )
+                            return True
+                        await set_job(
+                            sessions,
+                            identifier,
+                            state=(
+                                "unresolved"
+                                if failed.kind in {"probe", "plan"}
+                                and failed.state == "running"
+                                else "failed"
+                            ),
+                            result={
+                                "reason": f"{detail['title']}：{detail['detail']}",
+                                "error_code": exc.code,
+                                "exception_type": type(exc).__name__,
+                                "blocking_reasons": [exc.code],
+                                "blocking_details": [dict(detail)],
+                            },
+                        )
+                        return True
                     uncertain = (
                         failed.kind in {"probe", "plan"}
                         and failed.state == "running"
