@@ -193,7 +193,9 @@ def planner_package_files():
 def runtime_files():
     """Ship exact calculation and validation source without importing the API in containers."""
     source = (PACKAGE_ROOT / "catalog" / "standard_compilation.py").read_text(encoding="utf-8")
-    names = {"COMMON", "ACCURACY", "AGENT", "digest", "leaves", "validate_config", "reject_secrets"}
+    from autoeval.catalog.adaptor_versions import RUNTIME_FIELDS
+
+    names = {"compilation_fields", "COMMON", "ACCURACY", "AGENT", "digest", "leaves", "validate_config", "reject_secrets"}
     pieces = []
     for node in ast.parse(source).body:
         name = getattr(node, "name", None)
@@ -202,10 +204,12 @@ def runtime_files():
         if name in names:
             pieces.append(ast.get_source_segment(source, node))
     contract = "import hashlib\nimport json\n" + "\n\n".join(pieces)
+    contract += f"\nRUNTIME_FIELDS = set({sorted(RUNTIME_FIELDS)!r})\n"
     engine = (
         Path(__file__)
         .with_name("planning_engine.py")
         .read_text(encoding="utf-8")
+        .replace("from autoeval.catalog.standard_compilation import", "from planning_contract import")
         .replace("from autoeval.catalog.standard_inputs import", "from planning_contract import")
         .replace("from autoeval.evaluation.repetitions import", "from repetitions import")
     )
@@ -880,6 +884,29 @@ else:
             args.extend(["--mount", f"type=bind,src={source},dst={target},readonly"])
         return args
 
+    def _aisbench_shm_size(self, client):
+        """Size /dev/shm from the execution node's real memory capacity.
+
+        AISBench's LLM inferencer puts the whole dataset into a multiprocessing
+        shared-memory segment. Docker's default 64 MiB /dev/shm is too small for
+        MMMU-Pro (about 877 MiB) and other large AISBench datasets. Use an eighth
+        of the node's total memory, with a 1 GiB floor for small nodes; tmpfs is
+        demand-paged, so this is a capacity bound rather than a reservation.
+        """
+        try:
+            raw = self.control.command(
+                client, ["docker", "info", "--format", "{{.MemTotal}}"]
+            )
+        except (RuntimeError, TimeoutError) as exc:
+            raise NodeEnvironmentUnavailable("environment_memory_unavailable") from exc
+        try:
+            total_bytes = int(raw.decode().strip())
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise NodeEnvironmentUnavailable("environment_memory_unavailable") from exc
+        if total_bytes <= 0:
+            raise NodeEnvironmentUnavailable("environment_memory_unavailable")
+        return max(1 << 30, total_bytes // 8)
+
     def _ensure(self):
         with self.control.connect() as client:
             row = self._find(client)
@@ -936,6 +963,9 @@ else:
                         # 数值 UID/GID 在镜像内可能没有 passwd 条目，补齐账号映射
                         argv += self._account_mounts(client, identity, readonly_mounts)
                     if self.template["family"] == "aisbench":
+                        # AISBench's inferencer puts datasets into multiprocessing
+                        # shared memory; Docker's 64 MiB default is insufficient.
+                        argv += ["--shm-size", str(self._aisbench_shm_size(client))]
                         # AISBench writes task configs relative to /benchmark, owned by root.
                         # Give only this container's execution account a private scratch mount.
                         uid, gid = uid_gid

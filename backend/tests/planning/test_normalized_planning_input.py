@@ -547,6 +547,7 @@ def test_create_run_accepts_normalized_plan_payload_and_rejects_changed_inputs(m
         base_url="https://model.example.invalid/v1",
         remote_model="m",
         model_version_id=uuid.uuid4(),
+        service_name="fixture",
         service_kind="official",
     )
 
