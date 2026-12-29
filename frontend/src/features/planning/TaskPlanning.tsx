@@ -35,6 +35,7 @@ type BlockingDetail = { code?: string; title?: string; detail?: string; action?:
 type DatasetEnvironmentPreview = components["schemas"]["DatasetEnvironmentPreview"];
 type DatasetCheck = { execution_mode?: string; image_id?: string; readonly_mounts?: (string | { source: string; target: string })[]; preflight_evidence?: PreflightEvidence; task_id: string; assigned_resource_id?: string; dataset: string; data_path: string | null; tool_revision: string | null; expected_tool_revision: string; blocking_reasons: string[]; warnings?: string[]; blocking_details?: BlockingDetail[] };
 const preflightReasons: Record<string, string> = {
+  offline_beam_capacity: "离线 Beam 可用容量不足，每个并发至少需要 6 核和 4 GiB 内存",
   dataset_mount_content_mismatch: "AISBench 配置所需的数据文件缺失、为空或位于登记挂载以外",
   dataset_resource_mismatch: "执行配置未绑定所选节点",
   dataset_mount_missing: "所选节点尚未登记此数据集的挂载",
@@ -417,6 +418,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   useEffect(() => { if (!enabled.some(d => d === "GPQA" || d === "MMMU-Pro")) setOnlineBadcase(false); }, [enabled]);
   const requestedCheck = useRef("");
   const preflightFingerprint = JSON.stringify({
+    ignore_budget: true,
     target_id: target, resource_id: resource, resource_kind: resourceKind, resource_ids: resourceIds,
     tasks: payload.tasks.map(({ task_id, dataset, compilation_id, manifest_id }) => ({
       task_id, dataset, compilation_id, manifest_id,

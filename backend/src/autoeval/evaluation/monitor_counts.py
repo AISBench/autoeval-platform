@@ -329,6 +329,7 @@ def supplement_stages(settings, jobs, bindings, projection):
             not job
             or not job.workspace_sha256
             or job.run_id != binding.run_id
+            or getattr(job, "round_number", 1) != binding.identity.get("round", 1)
             or str(job.id) != item.get("task_name")
             or not (binding.identity.get("dataset_key") or binding.identity.get("dataset"))
             or not (job.payload.get("dataset_key") or job.payload.get("dataset"))

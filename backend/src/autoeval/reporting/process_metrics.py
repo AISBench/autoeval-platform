@@ -1,14 +1,12 @@
 """Immutable, count-only projections of a report's selected and consumed trials."""
 
-import json
 import re
 from collections import defaultdict
-from datetime import datetime
 from math import ceil, floor, log10
 
 from autoeval.reporting.result_identity import deepswe_apply_failed
 from autoeval_runtime.mini_events import REASONS
-from autoeval_runtime.process_counts import complete, number
+from autoeval_runtime.process_counts import complete, number, verifier_seconds
 
 DIMENSIONS = ("total", "input", "output", "reasoning", "think", "content", "other")
 SPLITS = ("think", "content", "other")
@@ -63,39 +61,6 @@ def distribution(values, expected, gpqa):
     return dict(
         metric, bins=bins, **{f"p{p}": known[ceil(p * len(known) / 100) - 1] for p in (50, 90, 95)}
     )
-
-
-def verifier_seconds(raw, dataset):
-    """Recover a separate verifier interval even when the trial already has token evidence."""
-    try:
-        artifact = raw["harbor_artifact"]
-        native = json.loads(artifact["files"]["result.json"])
-        name = raw.get("trial_name") or raw.get("trial_dir")
-        sample = raw["case_id"]
-        prefix = {"DeepSWE": "datacurve/", "AutomationBench": "automationbench/"}.get(dataset, "")
-        if not (
-            name
-            and name == artifact.get("trial_name", name) == native["trial_name"]
-            and native["task_name"] in (sample, prefix + sample)
-            and native["finished_at"] == raw["finished_at"]
-            and not native.get("step_results")
-        ):
-            return None
-        timing = native["verifier"]
-        start = datetime.fromisoformat(timing["started_at"])
-        end = datetime.fromisoformat(timing["finished_at"])
-        if (
-            start.tzinfo
-            and end.tzinfo
-            and datetime.fromisoformat(native["started_at"])
-            <= start
-            <= end
-            <= datetime.fromisoformat(native["finished_at"])
-        ):
-            return (end - start).total_seconds()
-    except (KeyError, TypeError, ValueError, AttributeError, OverflowError, RecursionError):
-        pass
-    return None
 
 
 PARTS = {"think": "think_verified", "content": "content_estimated", "other": "other_estimated"}
@@ -267,9 +232,10 @@ def trial(raw, dataset):
         iterations=len(rows) if full else None,
         first_prompt=rows[0]["input"] if full else None,
         inference=number(proc.get("inference_seconds"), False),
-        judging=number(proc["judging_seconds"], False)
-        if proc.get("judging_seconds") is not None
-        else verifier_seconds(raw, dataset),
+        judging=verifier_seconds(raw, dataset)
+        if proc.get("judging_seconds") is None
+        or (dataset == "AutomationBench" and raw.get("harbor_artifact"))
+        else number(proc["judging_seconds"], False),
         truncated=sum(v is True for v in events.values()),
         generated=len(events) if finished else None,
         source=source,
@@ -348,6 +314,18 @@ def selected_policy(evidence):
     return {"best_of_n": {**policy, "samples": choices}} if policy else {}
 
 
+def scored_groups(cases, size):
+    """Average only complete groups of successful, individually scored trials."""
+    groups = defaultdict(list)
+    for sample, status, score in cases:
+        groups[sample].append(score if status == "success" else None)
+    return {
+        sample: sum(group) / size
+        for sample, group in groups.items()
+        if len(group) == size and None not in group
+    }
+
+
 def _accuracy_metric(summary, n):
     accuracy = summary.get("accuracy")
     return dict(
@@ -408,6 +386,7 @@ def project(task, summary, body, history=()):
     agent = body.get("subcommand") in ("harbor_agent", "pier_agent")
     required = task.get("attempts", 1) if agent else 1
     selected = defaultdict(dict)
+    scores = {}
     consumed = defaultdict(dict)
     for raw in history:
         consumed[raw["case_id"]][raw["attempt"]] = archived_observation(raw) or trial(raw, dataset)
@@ -415,6 +394,7 @@ def project(task, summary, body, history=()):
         sample = raw["case_id"]
         t = trial(raw, dataset)
         selected[sample][raw["attempt"]] = t
+        scores[sample, raw["attempt"]] = raw.get("score")
         consumed[sample][raw["attempt"]] = t
     rows = []
     for item in task["samples"]:
@@ -482,7 +462,15 @@ def project(task, summary, body, history=()):
             metrics[op + "_iterations_per_case"] = observe(
                 [r["iterations"] for r in rows], n, "轮", operation=op
             )
-    metrics["accuracy"] = _accuracy_metric(summary, n)
+    covered = scored_groups(
+        (
+            (row["sample_id"], t["status"], scores[row["sample_id"], t["attempt"]])
+            for row in rows
+            for t in row["selected"]["attempts"]
+        ),
+        required,
+    )
+    metrics["accuracy"] = _accuracy_metric(dict(summary, scored_cases=len(covered)), n)
     # A weighted score does not identify a count of correct cases.
     if required == 1 and len(trials) == n and all(t["status"] == "success" for t in trials):
         binary = [c.get("score") for c in body["cases"]]

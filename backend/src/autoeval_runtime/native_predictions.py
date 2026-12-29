@@ -216,7 +216,9 @@ def prediction_process(item, binding, remote):
     for k in ("inference_seconds", "judging_seconds"):
         if number(item.get(k), False) is not None:
             proc[k] = item[k]
-    usage = item.get("usage") or {}
+    usage = item.get("usage")
+    if not isinstance(usage, dict):
+        usage = {}
     reasons = {
         v
         for source in (
@@ -225,12 +227,16 @@ def prediction_process(item, binding, remote):
             usage.get("completion_tokens_details") or {},
             usage.get("output_tokens_details") or {},
         )
-        if (v := number(source.get("reasoning_tokens"))) is not None
+        if isinstance(source, dict) and (v := number(source.get("reasoning_tokens"))) is not None
     }
     output = number(item.get("output_tokens"))
     if len(reasons) == 1 and output is not None and max(reasons) <= output:
         proc["reasoning_tokens"] = max(reasons)
-    if item.get("finish_reason") in REASONS and item.get("uuid"):
+    if (
+        isinstance(item.get("finish_reason"), str)
+        and item["finish_reason"] in REASONS
+        and item.get("uuid")
+    ):
         proc.update(
             generations=[{"id": 1, "finish_reason": item["finish_reason"]}],
             generations_complete=True,
@@ -321,6 +327,34 @@ def split_fields(counts, binding, rule):
     return dict(counts, tokenizer_version=binding[1], rule_version=rule, estimated_fields=fields)
 
 
+def prediction_fields(item):
+    if __package__:
+        from .process_counts import number
+    else:
+        from process_counts import number
+
+    fields = {
+        key: value
+        for key in ("input_tokens", "output_tokens")
+        if (value := number(item.get(key))) is not None
+    }
+    error = item.get("error_info")
+    if item.get("success") is False and isinstance(error, dict):
+        code = error.get("exception_type") or error.get("type")
+        if code in (
+            "TimeoutError",
+            "InferenceTimeoutError",
+            "TimeoutExpired",
+            "CancelledError",
+            "AgentError",
+            "VerifierError",
+            "ValueError",
+            "RuntimeError",
+        ):
+            fields["exception_type"] = code
+    return fields
+
+
 def supplement_cases(result, files, contract, binding, remote):
     """This dispatch contains one generation per frozen tool case."""
     found = selected(files, contract)
@@ -339,6 +373,9 @@ def supplement_cases(result, files, contract, binding, remote):
             continue
         if (case.get("status") == "success") != item["success"]:
             continue
+        for field, value in prediction_fields(item).items():
+            if case.get(field) is None:
+                case[field] = value
         proc = prediction_process(item, binding, remote)
         if proc:
             case["process"] = {**proc, **(case.get("process") or {})}
@@ -360,8 +397,15 @@ def capture_predictions(captured, spec):
             return
         counts = {}
         for key, (row, file) in selected(files, contract).items():
-            if row["success"] and (proc := prediction_process(row, binding, remote)):
-                counts[key] = {"sha256": file["sha256"], "process": proc}
+            proc = prediction_process(row, binding, remote)
+            fields = prediction_fields(row)
+            if proc or fields:
+                counts[key] = {
+                    "sha256": file["sha256"],
+                    "process": proc or {},
+                    "success": row["success"],
+                    "fields": fields,
+                }
         if counts:
             captured["prediction_counts"] = counts
     except (ValueError, KeyError, TypeError, AttributeError, OSError):
@@ -372,4 +416,11 @@ def restore_predictions(cases, counts):
     for case in cases:
         saved = counts.get(str(case["case_id"]))
         if saved and case.get("native_prediction_sha256") == saved["sha256"]:
-            case["process"] = {**saved["process"], **(case.get("process") or {})}
+            if saved.get("success", True) != (case.get("status") == "success"):
+                continue
+            fields = saved.get("fields", {})
+            if any(case.get(k) not in (None, value) for k, value in fields.items()):
+                continue
+            case.update(fields)
+            if saved["process"]:
+                case["process"] = {**saved["process"], **(case.get("process") or {})}

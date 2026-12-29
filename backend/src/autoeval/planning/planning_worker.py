@@ -236,6 +236,22 @@ async def preflight_isolated_task(
                 raise PreflightDeferred("cleanup_pending", resource_id)
 
 
+def check_beam_capacity(snapshot, tasks):
+    from autoeval.evaluation.resource_allocation import demand_for, fits, resource_for_task
+
+    for item in tasks:
+        params = item.get("compilation", {}).get("config", {}).get("params", {})
+        if params.get("model_type") != "transformers_beam_cpu":
+            continue
+        resource = resource_for_task(snapshot, item["task_id"])
+        if resource.get("execution_ready") and not fits(demand_for(item), {}, resource):
+            for result in (resource, snapshot):
+                result.update(execution_ready=False, planner_ready=False)
+                reasons = result.setdefault("blocking_reasons", [])
+                if "offline_beam_capacity" not in reasons:
+                    reasons.append("offline_beam_capacity")
+
+
 async def execute_job(sessions, settings, identifier, *, lock_connection=None):
     async with sessions() as session:
         row = await session.get(PlanningJob, identifier)
@@ -393,6 +409,7 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
             }
         else:
             snapshot = await adapter.preflight(checks)
+        check_beam_capacity(snapshot, inputs["tasks"])
         payload = {**inputs, **snapshot}
         async with sessions() as session, session.begin():
             saved = await artifact(

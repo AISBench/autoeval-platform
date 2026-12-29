@@ -1,5 +1,6 @@
 """Shared numeric rules for executor and report observations."""
 
+from datetime import datetime
 from math import isfinite
 
 
@@ -44,6 +45,42 @@ def harbor_result(case, dataset):
     ):
         return None
     return native
+
+
+def verifier_seconds(raw, dataset, native=None):
+    """Recover a separate verifier interval even when the trial already has token evidence."""
+    try:
+        artifact = raw.get("harbor_artifact") or {}
+        if native is None:
+            native = harbor_result(raw, dataset)
+            if native is None:
+                return None
+        name = raw.get("trial_name") or raw.get("trial_dir")
+        sample = raw["case_id"]
+        prefix = {"DeepSWE": "datacurve/", "AutomationBench": "automationbench/"}.get(dataset, "")
+        if not (
+            name
+            and name == artifact.get("trial_name", name) == native["trial_name"]
+            and native["task_name"] in (sample, prefix + sample)
+            and native["finished_at"] == raw["finished_at"]
+            and not native.get("step_results")
+        ):
+            return None
+        timing = native["verifier"]
+        start = datetime.fromisoformat(timing["started_at"])
+        end = datetime.fromisoformat(timing["finished_at"])
+        if (
+            start.tzinfo
+            and end.tzinfo
+            and datetime.fromisoformat(native["started_at"])
+            <= start
+            <= end
+            <= datetime.fromisoformat(native["finished_at"])
+        ):
+            return (end - start).total_seconds()
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError, RecursionError):
+        pass
+    return None
 
 
 def harbor_counts(case, dataset):

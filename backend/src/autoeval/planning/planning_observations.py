@@ -14,7 +14,7 @@ from autoeval.evaluation.output_downloads import collect_file, save_file
 from autoeval.evaluation.task_monitor import MonitorBinding, save_observation
 from autoeval.reporting.models import UnifiedArtifact
 from autoeval_runtime.debug_files import LIMIT, OUTPUT_ROOTS, binary_preview, permitted, redact_json
-from autoeval_runtime.native_predictions import selected
+from autoeval_runtime.native_predictions import prediction_fields, prediction_process, selected
 
 
 def case_contract(task):
@@ -161,6 +161,8 @@ def terminal_prediction_failures(task, result):
             "status": "failed",
             "score": None,
             "native_prediction_sha256": file["sha256"],
+            **prediction_fields(row),
+            **({"process": proc} if (proc := prediction_process(row, None, None)) else {}),
         }
         for tool_id, (row, file) in selected(result["native_files"], contract).items()
         if row["success"] is False and isinstance(row.get("uuid"), str) and row["uuid"]

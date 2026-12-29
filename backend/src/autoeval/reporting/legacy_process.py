@@ -4,7 +4,14 @@ import hashlib
 import json
 from datetime import datetime
 
-from autoeval_runtime.process_counts import complete, harbor_counts, harbor_result, number
+from autoeval.reporting.result_identity import deepswe_apply_failed
+from autoeval_runtime.process_counts import (
+    complete,
+    harbor_counts,
+    harbor_result,
+    number,
+    verifier_seconds,
+)
 
 
 def _trajectory(trajectory):
@@ -54,11 +61,9 @@ def legacy_harbor(case, dataset):
         return result
     files = case["harbor_artifact"]["files"]
     proc = {}
-    timing = native.get("verifier") or {}
-    if timing.get("started_at") and timing.get("finished_at"):
-        start, end = (datetime.fromisoformat(timing[k]) for k in ("started_at", "finished_at"))
-        if start.tzinfo and end.tzinfo and end >= start:
-            proc["judging_seconds"] = (end - start).total_seconds()
+    duration = verifier_seconds(case, dataset)
+    if duration is not None:
+        proc["judging_seconds"] = duration
     trajectory = files.get("agent/trajectory.json") or files.get("trajectory.json")
     if trajectory:
         proc.update(_trajectory(json.loads(trajectory)))
@@ -85,15 +90,25 @@ def archived_attempt(record, read):
             "output_tokens": usage.get("output_tokens"),
             "process": process,
         }
+    if data.get("schema_version") != "unified-case.v1" or record.state not in (
+        "succeeded",
+        "failed",
+    ):
+        raise ValueError("Case identity mismatch")
+    raw = data["raw"]
+    expected = "success" if record.state == "succeeded" else "failed"
+    status = raw["status"]
+    if record.dataset_key == "DeepSWE" and status == "success" and deepswe_apply_failed(raw):
+        status = "failed"
     if (
-        data["schema_version"] != "unified-case.v1"
-        or data["dataset_key"] != record.dataset_key
+        data["dataset_key"] != record.dataset_key
         or data.get("repeat_index", 1) != record.repeat_index
         or data["sample_id"] != record.sample_id
         or data["attempt_no"] != record.attempt_no
         or data["raw"]["case_id"] != record.sample_id
         or data["raw"].get("dataset", record.dataset_key) != record.dataset_key
-        or data["raw"]["status"] != ("success" if record.state == "succeeded" else "failed")
+        or data.get("status", raw["status"]) != expected
+        or status != expected
     ):
         raise ValueError("Case identity mismatch")
     return dict(data["raw"], attempt=record.attempt_no)

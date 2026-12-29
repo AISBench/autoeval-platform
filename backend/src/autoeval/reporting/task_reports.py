@@ -29,7 +29,7 @@ from autoeval.evaluation.tool_dispatch import TOOLS
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.reporting.automation_projection import project_for_report
 from autoeval.reporting.models import UnifiedCollection
-from autoeval.reporting.process_metrics import project
+from autoeval.reporting.process_metrics import project, scored_groups
 from autoeval.reporting.result_identity import normalize_result_identities
 from autoeval.reporting.unified_outputs import parse_output
 
@@ -311,14 +311,13 @@ def scored_summary(
             )
     if case_scores is not None:
         # Project only the trials used by this report, never later execution history.
-        groups = {}
-        for item in cases if multi_trial else latest.values():
-            score = item["score"] if item["status"] == "success" else None
-            groups.setdefault(item["sample_id"], []).append(score)
-        size = required if multi_trial else 1
-        for sample_id, group in groups.items():
-            if len(group) == size and None not in group:
-                case_scores[sample_id] = sum(group) / size
+        selected = cases if multi_trial else latest.values()
+        case_scores.update(
+            scored_groups(
+                ((item["sample_id"], item["status"], item["score"]) for item in selected),
+                required if multi_trial else 1,
+            )
+        )
     verified = summary["validity"] == "complete" and all(
         type(v) in (int, float) and v in (0, 1) for v in scores
     )

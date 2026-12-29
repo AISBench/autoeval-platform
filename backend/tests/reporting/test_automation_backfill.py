@@ -146,7 +146,8 @@ def sample():
         "task_name": "automationbench/case",
         "id": "id",
         "trial_name": "trial",
-        "finished_at": "time",
+        "started_at": "2025-12-31T23:59:59Z",
+        "finished_at": "2026-01-01T00:00:05Z",
         "agent_info": {"name": "automationbench-official"},
         "agent_result": {"n_input_tokens": None, "n_output_tokens": None},
         "verifier": {"started_at": "2026-01-01T00:00:00Z", "finished_at": "2026-01-01T00:00:04Z"},
@@ -161,7 +162,7 @@ def sample():
         "attempt": 2,
         "status": "success",
         "trial_name": "trial",
-        "finished_at": "time",
+        "finished_at": native["finished_at"],
         "input_tokens": 0,
         "output_tokens": 0,
         "harbor_artifact": {

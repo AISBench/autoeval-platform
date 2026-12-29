@@ -3,6 +3,7 @@ import copy
 
 from fastapi import HTTPException
 
+from autoeval.billing.transport import requires_direct_https
 from autoeval.catalog.adaptor_versions import EXECUTION_ADAPTORS
 from autoeval.catalog.datasets import DatasetManifest, manifest_dataset_matches, read_manifest
 from autoeval.catalog.standard_inputs import StandardInputCompilation, StandardInputVersion
@@ -66,6 +67,13 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
         expected_dataset_version_metadata = getattr(version, "metadata_json", None)
         compiled = copy.deepcopy(compilation.payload)
         compiled_config = compiled.get("config") or {}
+        if (
+            not preview
+            and getattr(settings, "enforce_task_budget", False)
+            and not body.ignore_budget
+            and requires_direct_https(spec.dataset, compiled)
+        ):
+            raise HTTPException(422, "AutomationBench Pier 需要 HTTPS，暂不支持当前预算计量网关")
         profile = await resolve_profile(
             session,
             spec.dataset,

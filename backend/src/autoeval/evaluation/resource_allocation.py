@@ -32,6 +32,9 @@ def execution_compilation(compilation):
 def demand_for(item):
     count = item["concurrency"]
     params = item["compilation"]["config"]["params"]
+    if params.get("model_type") == "transformers_beam_cpu":
+        # Six local inference threads, FP32 weights (~2.3 GiB) plus runtime/KV space.
+        return {"cpu": 6 * count, "mem": 4096 * count, "disk": 0, "networks": 0}
     if item["dataset"] in {"DeepSWE", "AutomationBench"}:
         if item["compilation"]["config"].get("subcommand") == "pier_agent":
             # Pier 单 Case 容器限额 8 GiB，实测主要等待模型调用；按实际占用估算以便支持高并发

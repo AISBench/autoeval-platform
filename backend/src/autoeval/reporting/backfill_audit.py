@@ -37,7 +37,10 @@ class Staged(Supplements):
         return read_manifest(self.settings, SimpleNamespace(**reference(sha)), client=self.client)
 
     def rows(self, entry):
+        from autoeval.reporting.task_reports import lookup_chunks
+
         result = {}
+        chunks = []
         for ref in entry.get("process_archives", []):
             raw = self.pending.get(ref["sha256"])
             part = (
@@ -45,10 +48,20 @@ class Staged(Supplements):
                 if raw
                 else read_manifest(self.settings, SimpleNamespace(**ref), client=self.client)
             )
+            chunks.append(canonical_manifest(part))
             for row in part["cases"]:
                 if row["sample_id"] in result:
                     raise ValueError("Repeated sample")
                 result[row["sample_id"]] = row
+        if entry.get("process_lookup") is not None:
+            for ref, expected in zip(entry["process_lookup"], lookup_chunks(chunks), strict=True):
+                raw = self.pending.get(ref["sha256"])
+                if raw is None:
+                    raw = canonical_manifest(
+                        read_manifest(self.settings, SimpleNamespace(**ref), client=self.client)
+                    )
+                if raw != expected:
+                    raise ValueError("Process lookup differs from archived cases")
         return result
 
     def flush(self, verify):

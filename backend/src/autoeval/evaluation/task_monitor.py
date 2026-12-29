@@ -425,6 +425,26 @@ def accept_observation(latest, observation):
     )
 
 
+async def retry_jobs(session, run_id, ids):
+    from types import SimpleNamespace
+
+    from autoeval.evaluation.models import ExecutionRound, ExecutionShard
+
+    rows = await session.execute(
+        select(ExecutionShard, ExecutionRound.number)
+        .join(ExecutionRound, ExecutionShard.round_id == ExecutionRound.id)
+        .where(ExecutionRound.run_id == run_id, ExecutionShard.id.in_(ids))
+    )
+    return [
+        SimpleNamespace(
+            id=shard.id, run_id=run_id, round_number=number,
+            payload=shard.payload, workspace_sha256=shard.workspace_sha256,
+        )
+        for shard, number in rows
+        if shard.task_id == shard.payload.get("task_id")
+    ]
+
+
 async def save_observation(sessions, settings, binding_id, task, source, observed_at, kind="live"):
     async with sessions() as session, session.begin():
         binding = await session.scalar(
@@ -465,17 +485,23 @@ async def save_observation(sessions, settings, binding_id, task, source, observe
                     child_key = uuid.UUID(str(child_id))
                 except ValueError:
                     child_key = None
-                child = await session.get(DatasetExecution, child_key) if child_key else None
+                number = binding.identity.get("round", 1)
+                child = None
+                if child_key and number == 1:
+                    child = await session.get(DatasetExecution, child_key)
+                elif child_key and type(number) is int and number > 1:
+                    matches = await retry_jobs(session, binding.run_id, [child_key])
+                    child = next((j for j in matches if j.round_number == number), None)
                 if (
                     not child or child.run_id != binding.run_id
                     or section_key(child.payload) != section_key(binding.identity)
                 ):
                     planned = []
                 else:
-                    dispatched = {s["sample_id"] for s in child.payload["samples"]}
-                    planned = [s for s in planned if s["sample_id"] in dispatched]
-                    if len(dispatched) != len(planned):
-                        planned = []
+                    dispatched = child.payload["samples"]
+                    allowed = {s["sample_id"] for s in planned}
+                    ids = {s["sample_id"] for s in dispatched}
+                    planned = dispatched if ids <= allowed and len(ids) == len(dispatched) else []
             if planned:
                 aliases = {s.get("tool_case_id", s["sample_id"]): s["sample_id"] for s in planned}
                 projection["stages"] = stage_counts(
@@ -700,11 +726,18 @@ async def latest(run_id: uuid.UUID, request: Request):
                             DatasetExecution.workspace_sha256.is_not(None),
                         )
                     )
+                    jobs = list(jobs)
+                    shard_ids = [
+                        uuid.UUID(b.identity["child_id"]) for b in dataset_bindings
+                        if b.latest and b.identity.get("round", 1) > 1 and b.identity.get("child_id")
+                    ]
+                    if shard_ids:
+                        jobs.extend(await retry_jobs(session, run_id, shard_ids))
                     candidate = deepcopy(projection)
                     await asyncio.to_thread(
                         supplement_stages,
                         request.app.state.settings,
-                        list(jobs),
+                        jobs,
                         [b for b in dataset_bindings if b.latest],
                         candidate,
                     )

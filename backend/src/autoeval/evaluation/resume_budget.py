@@ -58,7 +58,12 @@ async def follow_up_budget_blocker(session, settings, run_id, frozen):
     config_path = getattr(settings, "billing_execution_config", None)
     if not budget_id:
         return "budget_unavailable" if config_path else None
-    if not config_path:
+    from autoeval.billing.transport import requires_direct_https
+
+    if not config_path or any(
+        requires_direct_https(task["dataset"], task["compilation"])
+        for task in frozen.get("inputs", {}).get("tasks", [])
+    ):
         return "budget_unavailable"
     try:
         configured_id = json.loads(Path(config_path).read_text())["budget_id"]

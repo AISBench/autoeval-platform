@@ -186,14 +186,27 @@ def _summary_matches(task, raw, rebuilt, archived):
     # difference. Never substitute a score, a tool identity or a new revision.
     compilation = task.get("compilation", {})
     config = compilation.get("config", {})
-    return (
+    if not (
         task.get("dataset") == "DeepSWE"
         and compilation.get("adaptor_revision") == PIER_ADAPTOR
         and rebuilt.get("adaptor_revision") == PIER_ADAPTOR
         and config.get("tool") == raw.get("tool") == "pier"
         and config.get("subcommand") == raw.get("subcommand") == "pier_agent"
         and rebuilt.get("score_source") == raw.get("score_source")
-        and (
+    ):
+        return False
+    if (
+        rebuilt.get("metric_conversion") == "verified_pier_trial_accuracy"
+        and "incomplete_attempt_groups" in rebuilt
+    ):
+        # Follow-ups omitted score_source. Only the two historical labels may differ.
+        return archived == {
+            **rebuilt,
+            "adaptor_revision": CURRENT_ADAPTOR,
+            "metric_conversion": "verified_harbor_trial_accuracy",
+        }
+    return (
+        (
             (rebuilt.get("score_source"), rebuilt.get("metric_conversion"))
             == ("pier_job_result", "verified_case_accuracy")
             or (

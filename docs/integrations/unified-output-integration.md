@@ -146,6 +146,14 @@ uv run --frozen python -m autoeval.entrypoints.worker planning-execution
 
 `pier_agent` 首次、续跑及取消恢复的统一输出均使用 `tool=pier`。旧 Harbor 适配器的零用量须由相同任务、试次和完成时间的 `result.json` 或完整轨迹佐证。执行器在合并 Mini-SWE-Agent 轨迹前清理无证据占位零，当前过程适配器的原生零值保留。历史补充和在线报告采用同一校验。轮次冲突、总量冲突和分项超出输出分别报告 `conflicting_round`、`inconsistent_total`、`mismatch`。参见[过程指标和门禁](../reporting/process-metrics.md)。
 
+### 过程指标回放与执行约束
+
+- 中断后按冻结的工具样本 ID 和原生预测文件摘要恢复已观测用量。成功预测独立补判，失败预测保留可验证的异常、耗时与零用量。正式准确率沿用原生口径，已评分样本覆盖与下钻只计完整且全部成功、有分的试次组。
+- DeepSWE 的历史 Pier 报告仅允许与旧版成对出现的适配器和试次计分标签差异。回填会复核判分附件中的 `apply_failed` 状态。多块明细附带分页索引时，`--verify-index` 回读并逐项核对索引内容与位置。
+- 续跑与单例重试按本轮实际执行分片显示推理和判分阶段。AutomationBench 判分起止时间均须含时区且落在同一试次内，越界时耗时留空。
+- 离线 Beam 每并发按 6 核、4096 MiB 申请可用容量，包含本地 FP32 权重和运行时余量，仍受节点容量预留比例限制。API 任务沿用原估算。
+- 强制计量且任务未忽略预算时，AutomationBench Pier 的 HTTPS 要求与当前私网 HTTP 计量网关不兼容。预检和新任务提交返回 422，拒绝在此组合下执行，不自动回退到直连。
+
 ### AutomationBench × Pier 请求预算耗尽
 
 官方 Worker 因请求额度耗尽退出时，原生计数可能为空，统一输出中的占位 0 不进入统计。执行器在脱敏前核对同一试次的请求审计、成功响应、事件序号和结束异常。仅在审计逐条匹配且末条明确拦截超额请求时，按 `automationbench-budget-v1` 累计有响应的轮次。被拦截的请求不计入生成次数，预算耗尽不代表输出截断。保留失败状态和原得分，证据不完整时保留缺失。参见[三例验收](../acceptance/issue-14-all.md#automationbench--pier-三例实测)。

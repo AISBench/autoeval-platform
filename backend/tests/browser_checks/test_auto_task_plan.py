@@ -11,6 +11,7 @@ def _setup(
     *,
     with_curve=True,
     offline_beam=False,
+    beam_blocked=False,
     probe_mode="success",
     plan_gate=None,
     probe_gate=None,
@@ -139,11 +140,11 @@ def _setup(
                     "kind": "preflight",
                     "state": "completed",
                     "result": {
-                        "execution_ready": True,
+                        "execution_ready": not beam_blocked,
                         "preflight_valid_until": (
                             datetime.now(UTC) + timedelta(minutes=5)
                         ).isoformat(),
-                        "blocking_reasons": [],
+                        "blocking_reasons": ["offline_beam_capacity"] if beam_blocked else [],
                         "dataset_checks": [],
                     },
                     "created_at": "2026-12-20T00:00:00Z",
@@ -334,6 +335,16 @@ def test_offline_beam_skips_online_probe(browser_page):
     page.get_by_role("button", name="环境检查", exact=True).click()
     expect(page.get_by_role("button", name="提交测评")).to_be_enabled(timeout=15000)
     page.wait_for_timeout(750)
+    assert not [p for p, _ in writes if p in ("/planning/probes", "/evaluation-tasks")]
+
+
+def test_offline_beam_insufficient_capacity(browser_page):
+    page, url, _ = browser_page
+    writes = _setup(page, with_curve=False, offline_beam=True, beam_blocked=True)
+    _prepare_console(page, url, with_curve=False)
+    page.get_by_role("button", name="环境检查", exact=True).click()
+    expect(page.get_by_text("离线 Beam 可用容量不足", exact=False).first).to_be_visible()
+    expect(page.get_by_role("button", name="提交测评")).to_be_disabled()
     assert not [p for p, _ in writes if p in ("/planning/probes", "/evaluation-tasks")]
 
 

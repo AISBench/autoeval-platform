@@ -5,14 +5,13 @@ import json
 import math
 import os
 import re
-from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
 if __package__:
-    from .process_counts import complete, number
+    from .process_counts import complete, number, verifier_seconds
 else:
-    from process_counts import complete, number
+    from process_counts import complete, number, verifier_seconds
 
 MAX_BYTES = 64 * 1024 * 1024
 MASK = "[REDACTED]"
@@ -359,13 +358,11 @@ def live_fields(directory, raw, text, *, legacy_zeros=True):
                 updates[key] = count
     except INVALID:
         return {}
-    try:
-        timing = native["verifier"]
-        start, end = (datetime.fromisoformat(timing[k]) for k in ("started_at", "finished_at"))
-        if start.tzinfo and end.tzinfo and end >= start:
-            updates["process"] = {"judging_seconds": (end - start).total_seconds(), **previous}
-    except INVALID:
-        pass
+    # Terminal collection has only the verified trial directory until sample binding.
+    identity = {"case_id": task, "finished_at": native["finished_at"], **raw}
+    duration = verifier_seconds(identity, "AutomationBench", native)
+    if duration is not None:
+        updates["process"] = {**previous, "judging_seconds": duration}
     try:
         if (
             not legacy_zeros
