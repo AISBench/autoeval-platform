@@ -150,7 +150,12 @@ def test_filter_and_view_performance_csv(browser_page):
             )
             return
         elif incoming.path.endswith("/auth/me"):
-            data = {"login": "fixture", "display_name": "AutoEval-Demo", "role": "regular"}
+            data = {
+                "login": "fixture",
+                "display_name": "AutoEval-Demo",
+                "role": "regular",
+                "permissions": ["page.reports"],
+            }
         elif incoming.path.endswith("/reports/perf"):
             data = row
         else:

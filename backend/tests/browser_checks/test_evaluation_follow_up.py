@@ -24,6 +24,7 @@ def test_confirm_from_original_task(browser_page, operation):
                 "login": "fixture",
                 "display_name": "演示用户",
                 "role": "regular",
+                "permissions": ["page.tasks", "action.evaluation.submit"],
             }
         elif path == "/evaluation-tasks":
             data = [

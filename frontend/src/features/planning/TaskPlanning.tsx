@@ -18,6 +18,7 @@ import { useOptions } from "../evaluation/hooks";
 import { usePlanningJobStatus } from "./usePlanningJobStatus";
 import { PreflightStatus, type PreflightStatusFields } from "./PreflightStatus";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
+import { CopyIdentifier } from "../../shared/ui/CopyIdentifier";
 import { StandardInputs, missingLabel, useRepositoryTags } from "../catalog/StandardInputs";
 import { ExecutionBindings } from "../catalog/ExecutionBindings";
 import { DatasetManifests } from "../catalog/DatasetManifests";
@@ -240,7 +241,8 @@ function ConfigNameEditor({ id, current, onSaved }: { id: string; current: strin
 export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }: { initialTarget?: string; poolRevision: number; onManagePool: (add?: boolean) => void }) {
   const { can } = usePermissions();
   const canSubmit = can("action.evaluation.submit");
-  const submitHint = deniedHint("action.evaluation.submit");
+  const canViewTasks = can("page.tasks");
+  const submitHint = canSubmit ? undefined : deniedHint("action.evaluation.submit");
   const targets = useOptions<Target>("/target-bindings");
   const ssh = useOptions<Resource>("/ssh-resources?nodes=true");
   const retryResources = useRef(ssh.retry);
@@ -338,6 +340,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const [staleEstimate, setStaleEstimate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [acceptedRunId, setAcceptedRunId] = useState("");
   const [probeReview, setProbeReview] = useState(false);
   const [closeReason, setCloseReason] = useState("");
   const [closeAcknowledged, setCloseAcknowledged] = useState(false);
@@ -1229,8 +1232,11 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       const body = JSON.stringify(submission);
       if (pending.current?.body !== body) pending.current = { body, key: crypto.randomUUID() };
       const saved = await apiPost<{ run_id: string }>("/evaluation-tasks", submission, pending.current.key);
-      pending.current = null; location.hash = `#run/${saved.run_id}`;
+      // 无任务页权限时留在控制台并保留幂等键，重复点击沿用同一提交键，避免重复创建任务
+      if (canViewTasks) { pending.current = null; location.hash = `#run/${saved.run_id}`; }
+      else setAcceptedRunId(saved.run_id);
     })}>提交测评</button>
+    {acceptedRunId && <p role="status">已受理测评任务 <code>{acceptedRunId}</code>；当前账号缺少「任务管理」权限，无法查看任务详情。<CopyIdentifier value={acceptedRunId} label="复制任务 ID" /></p>}
     {(jobRead?.failed || adviceRead?.failed || autoPlanRead?.failed || probeRead?.failed) && <p role="alert">规划作业状态暂不可读，正在重试。</p>}
     {message && <p role="alert">{message}</p>}
   </aside></div>;
