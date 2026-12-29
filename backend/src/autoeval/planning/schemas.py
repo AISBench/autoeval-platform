@@ -25,9 +25,9 @@ class ProbeInput(ResourceRef):
     @model_validator(mode="after")
     def levels(self):
         if sorted(set(self.concurrency)) != self.concurrency or any(
-            not 1 <= n <= 64 for n in self.concurrency
+            not 1 <= n <= 1024 for n in self.concurrency
         ):
-            raise ValueError("Unique increasing concurrency levels in 1..64 required")
+            raise ValueError("Unique increasing concurrency levels in 1..1024 required")
         return self
 
 

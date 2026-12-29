@@ -27,6 +27,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from autoeval.resources.models import SSHResourceBinding
+from autoeval.resources.planning_containers import ensure_planning_container
 from autoeval.resources.release_asset_meta import asset_scope, binding_container_targets
 from autoeval.resources.runtime_deployments import (
     DATASET_COMPONENT,
@@ -259,6 +260,22 @@ class SSHNodeTransport:
             )
         return out
 
+    def container_identity(self, reference: str) -> dict | None:
+        """读取 Docker 容器 inspect JSON；不存在或失配时返回 ``None``。"""
+        with self.executor.connect() as client:
+            code, out, _ = self._run(
+                client,
+                ["docker", "container", "inspect", "--format", "{{json .}}", "--", reference],
+                60,
+            )
+        if code != 0 or not out.strip():
+            return None
+        try:
+            payload = json.loads(out)
+        except ValueError:
+            return None
+        return payload if isinstance(payload, dict) else None
+
     def image_identity(self, reference: str) -> dict | None:
         """读取镜像 inspect JSON；跨后端身份校验不能只看 ``.Id``。"""
         with self.executor.connect() as client:
@@ -330,6 +347,42 @@ class SSHNodeTransport:
             code, out, _ = self._run(client, ["sha256sum", path], 3600)
         parts = out.strip().split()
         return parts[0] if code == 0 and parts else None
+
+    def remote_sha256_many(
+        self, paths: list[str], *, chunk_size: int = 256
+    ) -> dict[str, str | None]:
+        """一次 SSH 连接校验一批文件，避免每个资产文件都新建 SSH。"""
+        results: dict[str, str | None] = {}
+        if not paths:
+            return results
+        script = (
+            'for path in "$@"; do '
+            'digest=$(sha256sum -z -- "$path" 2>/dev/null | cut -d" " -f1); '
+            "digest=${digest%% *}; "
+            'printf "%s\\000%s\\000" "$path" "$digest"; '
+            "done"
+        )
+        for start in range(0, len(paths), chunk_size):
+            chunk = paths[start : start + chunk_size]
+            with self.executor.connect() as client:
+                code, out, _ = self._run(
+                    client, ["bash", "-c", script, "_", *chunk], 3600
+                )
+            if code != 0:
+                for path in chunk:
+                    results.setdefault(path, None)
+                continue
+            # NUL 分隔可安全处理包含制表符或换行的路径。
+            tokens = out.split("\0")
+            for index in range(0, len(tokens) - 1, 2):
+                path = tokens[index]
+                if not path:
+                    continue
+                parts = tokens[index + 1].strip().split()
+                results[path] = parts[0] if parts else None
+            for path in chunk:
+                results.setdefault(path, None)
+        return results
 
     def read_text(self, path: str) -> str | None:
         with self.executor.connect() as client:
@@ -967,9 +1020,20 @@ def _verify_dataset_content(
 ) -> tuple[list[dict], list[dict]]:
     active = bindings or spec.bindings or {}
     problems: list[dict] = []
-    for item in spec.files:
-        target = f"{str(active[str(item['binding'])]).rstrip('/')}/{item['path']}"
-        actual = node.remote_sha256(target)
+    file_items = [
+        (
+            item,
+            f"{str(active[str(item['binding'])]).rstrip('/')}/{item['path']}",
+        )
+        for item in spec.files
+    ]
+    targets = [target for _, target in file_items]
+    if hasattr(node, "remote_sha256_many"):
+        actuals = node.remote_sha256_many(targets)
+    else:
+        actuals = {target: node.remote_sha256(target) for target in targets}
+    for item, target in file_items:
+        actual = actuals.get(target)
         if actual == item["sha256"]:
             continue
         problems.append(
@@ -1278,30 +1342,40 @@ def execute_dataset_component(
                     node.run(["rm", "-rf", target], timeout=60)
                     node.run(["mv", backup, target], timeout=60)
                 except Exception:
-                    log.debug("回滚数据集目录失败 target=%s", target, exc_info=True)
+                    logging.getLogger(__name__).debug(
+                        "回滚数据集目录失败 target=%s", target, exc_info=True
+                    )
             for binding, staging in staging_by_binding.items():
                 if binding not in committed:
                     try:
                         node.run(["rm", "-rf", staging], timeout=60)
                     except Exception:
-                        log.debug("清理数据集临时目录失败 staging=%s", staging, exc_info=True)
+                        logging.getLogger(__name__).debug(
+                            "清理数据集临时目录失败 staging=%s", staging, exc_info=True
+                        )
             raise
         for binding, backup in backups.items():
             try:
                 node.run(["rm", "-rf", backup], timeout=60)
             except Exception:
-                log.debug("清理数据集备份目录失败 backup=%s", backup, exc_info=True)
+                logging.getLogger(__name__).debug(
+                    "清理数据集备份目录失败 backup=%s", backup, exc_info=True
+                )
         staging_by_binding.clear()
     finally:
         for staging in staging_by_binding.values():
             try:
                 node.run(["rm", "-rf", staging], timeout=60)
             except Exception:
-                log.debug("清理数据集临时目录失败 staging=%s", staging, exc_info=True)
+                logging.getLogger(__name__).debug(
+                    "清理数据集临时目录失败 staging=%s", staging, exc_info=True
+                )
         try:
             node.run(["rm", "-rf", staging_root], timeout=60)
         except Exception:
-            log.debug("清理数据集暂存根目录失败 staging=%s", staging_root, exc_info=True)
+            logging.getLogger(__name__).debug(
+                "清理数据集暂存根目录失败 staging=%s", staging_root, exc_info=True
+            )
 
     if report is not None:
         report("installing", 0)
@@ -2121,6 +2195,45 @@ async def run_deployment(sessions, settings, deployment_id: uuid.UUID) -> dict:
                         log=log,
                         report=report,
                     )
+                if spec.component_kind == RUNTIME_COMPONENT:
+                    receipt = result.get("receipt")
+                    if not isinstance(receipt, dict):
+                        receipt = {}
+                        result["receipt"] = receipt
+                    runtime_image = str(
+                        result.get("image_digest")
+                        or receipt.get("image_digest")
+                        or spec.image_id
+                    )
+                    try:
+                        planning = await asyncio.to_thread(
+                            ensure_planning_container,
+                            node,
+                            settings,
+                            deployment.ssh_resource_id,
+                            runtime_image,
+                        )
+                        receipt["planning_container"] = planning
+                        if planning.get("registered"):
+                            log(
+                                "verifying",
+                                f"固定规划容器已登记 {planning['name']} "
+                                f"({str(planning.get('container_id'))[:12]})",
+                            )
+                        else:
+                            log(
+                                "verifying",
+                                f"固定规划容器 {planning['name']} 未能登记到 planning config："
+                                f"{planning.get('registration_error')}",
+                            )
+                    except Exception as exc:  # noqa: BLE001 -- 由预检明确阻塞，不丢失已部署 Runtime
+                        receipt["planning_container"] = {
+                            "error": f"{type(exc).__name__}: {exc}"[:400]
+                        }
+                        log(
+                            "verifying",
+                            f"固定规划容器准备失败：{type(exc).__name__}: {str(exc)[:300]}",
+                        )
                 await events.join()
                 await _finish_component(sessions, component_id, result)
             except Exception as exc:  # noqa: BLE001 -- 组件失败需要落到该项状态与日志

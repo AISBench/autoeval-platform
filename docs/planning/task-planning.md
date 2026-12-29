@@ -254,6 +254,10 @@ PlanInput：target_id、resource_id、resource_kind（customer_ssh）、候选�
 
 客户 SSH 资源必须通过服务端 `AE_PLANNING_CONTAINER_CONFIG` 指向受保护 JSON：键为资源 UUID，值为 `{container_id, image_id}`，两个值都为完整 Docker 身份；缺少绑定拒绝执行，不回退 SSH 宿主机。开发本机配置为 `.secrets/planning-containers.json`，禁止提交凭据或受保护文件。
 
+Runtime 组件部署成功时，平台按资源 UUID 创建确定性命名的固定规划容器 `autoeval-planning-<uuid前8位>`（`unless-stopped`，使用已部署 Runtime 的实际镜像 ID）；同名容器镜像与本次 Runtime 不一致时先移除旧容器再按新镜像重建。平台读取真实容器 ID 与镜像 ID 后仅更新当前资源条目（不按部署启动时的快照清理其他资源）；失效条目由资源注销或独立对账流程重新核实后通过显式清理接口删除。普通目录写入使用目录内稳定锁文件覆盖完整读改写（兼容首次创建与 `os.replace` 替换 inode），单文件 bind mount 额外锁定目标文件后原地写入（并发互斥，崩溃原子性弱于 rename）。配置只读时容器身份保留在部署回执中，但登记失败会明确告警；预检以 `planning_container_missing` / `planning_container_identity_mismatch` / `planning_container_image_mismatch` 阻塞并在详情中给出原因。预检与后续探测/规划共用同一绑定校验，缺少绑定时不再以通用 `planning_operation_failed` 掩盖。
+
+探测并发上限由执行容器容量动态推导：协议上限 1024，同时受 `CPU × 8`、`mem_mb // 128` 与进程限制约束，`AE_MAX_PROBE_CONCURRENCY` 仍可作为显式上限。规划历史查询只读取构造 planner history 所需字段并在 SQL 中按 `execution_origin = 'real'` 过滤，不加载完整 `RunSnapshot.canonical_body`。
+
 平台 `python -m autoeval.planning.planning_worker` 只承担持久化协调，计算与探测通过固定指纹 SSH 调用 docker exec，在指定已存在容器中运行。独立部署目录 `/tmp/autoeval-planning-runtime/<sha256>` 包含作业控制、计算模块、同源参数校验和内置 Planner 源码及版本标识；部署逐文件校验回读，不替换共享 AISBench。单作业使用独立 UUID、进程身份与追加式结果；不确定提交只查询，不盲目重发。规划结果归档后按所有权清理，取消使用原作业进程组。
 
 默认 `AE_PLANNING_JOB_KINDS=preflight,plan`，不会消费历史待执行探测。确认逐条遗留任务与预算后才能显式启用 probe；禁用不等于取消，历史记录保持不变。环境检查自动探测依赖已启用的探测 Worker；未启用时页面会提示自动吞吐探测失败，用户仍可手动选择/导入曲线或直接提交测评。Docker 本地适配路径仍保留兼容，客户 SSH 路径强制选择绑定容器。
