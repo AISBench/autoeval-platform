@@ -22,6 +22,22 @@
 - [只读接口](../../../backend/src/autoeval/evaluation/executor_files.py)沿用任务权限。GET `/api/autoeval/v1/evaluation-tasks/{run_id}/route-events` 可传 `job_id`、`after`、`limit`，后续请求使用已读最大 seq。GET `/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/route-check` 返回字段结论和来源。终态从持久化 S3 回读，校验内容摘要和任务、作业、启动清单身份。
 - 未改上游 AISBench、工具锁或适配器。固定适配器 `955089ab` 的 build_env 在原 PYTHONPATH 前添加工具根目录，保留平台扩展。关闭采集时在执行 Worker 设置 `AE_ROUTE_OBSERVATION_ENABLED=false` 并重启，已派发作业沿用原设置。升级先在可恢复的数据库执行迁移，再同步 API、Worker、运行时和前端。回退应用时保留路由表与存储对象。
 
+## PR #68 检视回归
+
+修复前后分别使用 `7ab1860` 和 [`b2689ae`](https://github.com/AISBench/autoeval-platform/pull/68/commits/b2689ae23175eba2d076f1aa84ad2ff776fcd780) 的后端代码，运行同一组验证。环境为 Windows、Python 3.12.16 和临时 PostgreSQL 16.6，数据库迁移至 `0064_job_route_events`。
+
+| 检视意见 | 操作 | 修复前 | 修复后 |
+| --- | --- | --- | --- |
+| [R1 发送失败](https://github.com/AISBench/autoeval-platform/pull/68#discussion_r5093333351) | 用 AISBench `525ed177` 的 `text_infer` 向本机 HTTP 接收器发送单样本 GPQA 请求。分别返回 402 和 200，核对进程日志汇总与七项参数的比对结果。 | 402 被记为零次失败且一致。 | 402 计一次失败，核验为待核验。200 仍一致。两种情况各发送一次。 |
+| [R2 预测文件超限](https://github.com/AISBench/autoeval-platform/pull/68#discussion_r5093369319) | 调用 `planning_runtime.execute`，模拟工具正常退出，读取得分为 1 的 MMMU-Pro 统一结果。原生文件分别为 12 MiB 加 1 字节和 72 字节。 | 大文件触发 `ValueError`，无法回传评分。 | 两组都回传 1 分。超限时省略原生文件和附加回复，小文件保留两者。 |
+| [R3 关闭采集](https://github.com/AISBench/autoeval-platform/pull/68#discussion_r5093401739) | 在数据库写入两种 `routed.observed` 值，反转当前 Worker 设置，传入仅含作业 ID 的终态进度。用 FastAPI TestClient 查询 `route-events` 与 `route-check`。 | 两组都出现采集失败事件。 | 两组均待核验，只有派发时启用采集的作业记录失败。 |
+
+![修复前三条路径的运行日志](review-before.png)
+
+![修复后三条路径的运行日志](review-after.png)
+
+在 `backend/` 将 `AE_DATABASE_URL` 指向已迁移的临时库，设置 `AE_CORE_POSTGRES_TEST=1`，运行 `uv run pytest -q tests/evaluation/test_route_checks.py tests/evaluation/test_preflight_cache.py`。64 项通过，包含流式和非流式模拟发送、缺少成功标记、异常透传、预测文件超限及派发开关回归。归档用例使用内存替身。本轮未启动完整 AISBench、远端 Worker 或真实模型，未复测持久化 S3。
+
 ## 隔离验证记录
 
 | 验收项 | 本次验证 | 仍需验证 |
