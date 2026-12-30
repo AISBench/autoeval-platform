@@ -104,7 +104,28 @@ class ExecutionSpecData(BaseModel):
     gate_status: str
 
 
+class BoundManifest(BaseModel):
+    id: uuid.UUID
+    name: str
+    scope: str
+    sample_count: int
+    archived: bool
+
+
+def _bound_manifest(
+    manifest: DatasetManifest, full_id: uuid.UUID, archived: set[uuid.UUID]
+) -> BoundManifest:
+    return BoundManifest(
+        id=manifest.id,
+        name=manifest.manifest_key,
+        scope=manifest.scope,
+        sample_count=manifest.sample_count,
+        archived=manifest.id in archived or full_id in archived,
+    )
+
+
 class ConfigListItem(BaseModel):
+    manifests: dict[str, BoundManifest] = Field(default_factory=dict)
     latest_version: int = Field(description="该配置所有版本中的最新版本号，用于保存时的并发校验")
     id: str
     config_key: str
@@ -130,6 +151,7 @@ class ConfigListItem(BaseModel):
 
 
 class CreatedConfig(BaseModel):
+    manifests: dict[str, BoundManifest]
     id: str
     config_key: str
     version: int
@@ -328,22 +350,38 @@ async def list_configs(
             item_lookup = {item.id: item for item in items}
             binding_rows = (
                 (
-                    await session.scalars(
-                        select(ConfigDatasetBinding).where(
-                            ConfigDatasetBinding.config_item_id.in_(list(item_lookup))
+                    await session.execute(
+                        select(
+                            ConfigDatasetBinding,
+                            DatasetManifest,
+                            EvaluationProfile.full_manifest_id,
                         )
+                        .join(
+                            EvaluationProfile,
+                            EvaluationProfile.id == ConfigDatasetBinding.profile_id,
+                        )
+                        .join(
+                            DatasetManifest, DatasetManifest.id == ConfigDatasetBinding.manifest_id
+                        )
+                        .where(ConfigDatasetBinding.config_item_id.in_(list(item_lookup)))
                     )
                 ).all()
                 if item_lookup
                 else []
             )
             by_version = {}
-            for binding in binding_rows:
+            manifests = {}
+            archived = set(request.app.state.settings.archived_manifest_ids)
+            for binding, manifest, full_id in binding_rows:
                 item = item_lookup[binding.config_item_id]
+                manifests.setdefault(str(item.config_version_id), {})[item.dataset_key] = (
+                    _bound_manifest(manifest, full_id, archived)
+                )
                 by_version.setdefault(str(item.config_version_id), {})[item.dataset_key] = str(
                     binding.profile_id
                 )
             for entry in data:
+                entry["manifests"] = manifests.get(entry["id"], {})
                 entry["profile_bindings"] = by_version.get(entry["id"], {})
     except SQLAlchemyError as exc:
         raise HTTPException(
@@ -471,6 +509,7 @@ async def validate_runnable_item(session, request, body, dataset, params, profil
         not full
         or not manifest
         or full.scope != "full"
+        or manifest.scope != ("lite" if params["scope"] == "Lite" else "full")
         or (
             manifest.id != full.id
             and (
@@ -533,6 +572,8 @@ async def create_version(body: CreateConfig, request: Request, principal: Princi
     try:
         async with request.app.state.sessions() as session, session.begin():
             bindings = {}
+            manifests = {}
+            archived = set(request.app.state.settings.archived_manifest_ids)
             for dataset, profile_id in body.profile_bindings.items():
                 profile = await session.get(EvaluationProfile, profile_id)
                 if profile is None or profile.dataset_name != dataset:
@@ -549,6 +590,7 @@ async def create_version(body: CreateConfig, request: Request, principal: Princi
                     await validate_runnable_item(
                         session, request, body, dataset, values[dataset], profile, manifest
                     )
+                manifests[dataset] = _bound_manifest(manifest, profile.full_manifest_id, archived)
                 bindings[dataset] = {
                     "profile_id": str(profile.id),
                     "profile_sha256": profile.sha256,
@@ -587,7 +629,10 @@ async def create_version(body: CreateConfig, request: Request, principal: Princi
             if latest and latest.kind == "standard":
                 raise HTTPException(403, "Standard configurations are read-only")
             if latest and latest.model_asset_id and not body.model_asset_id:
-                raise HTTPException(409, "当前版本已绑定模型，请刷新页面并在配置维护中保留模型和标准输入绑定后再保存")
+                raise HTTPException(
+                    409,
+                    "当前版本已绑定模型，请刷新页面并在配置维护中保留模型和标准输入绑定后再保存",
+                )
             if latest and not body.profile_bindings:
                 has_binding = await session.scalar(
                     select(ConfigDatasetBinding.id)
@@ -632,6 +677,7 @@ async def create_version(body: CreateConfig, request: Request, principal: Princi
                         )
                     )
             result = {
+                "manifests": manifests,
                 "id": str(version.id),
                 "config_key": version.config_key,
                 "version": version.version,

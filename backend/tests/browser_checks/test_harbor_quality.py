@@ -229,6 +229,7 @@ def test_harbor_history_in_report(browser_page, core_postgres_url, monkeypatch):
     """Use the local comparison API with fixed report bodies and a simulated report shell."""
     from pathlib import Path
 
+    from autoeval.catalog.standard_inputs import STANDARD_REPO, StandardInputVersion
     from autoeval.evaluation.models import EvaluationReport
     from autoeval.reporting import badcases
     from autoeval.reporting.task_reports import dataset_context
@@ -243,6 +244,20 @@ def test_harbor_history_in_report(browser_page, core_postgres_url, monkeypatch):
 
     async def seed_reports():
         async with app.state.sessions.begin() as db:
+            standards = []
+            for temperature in (0, 0.6):
+                files = {"standard_config.json": {"sha256": digest([target, temperature])}}
+                standard = StandardInputVersion(
+                    id=uuid4(),
+                    repository=STANDARD_REPO,
+                    revision=uuid4().hex + "a" * 8,
+                    source_model="fixture",
+                    benchmark="AutomationBench",
+                    content_sha256=digest(files),
+                    payload={"files": files},
+                )
+                db.add(standard)
+                standards.append(str(standard.id))
             for (rid, report_id), temperature, score in zip(
                 ids, [0, 0, 0.6], [0, 0, 1], strict=True
             ):
@@ -256,6 +271,7 @@ def test_harbor_history_in_report(browser_page, core_postgres_url, monkeypatch):
                     "concurrency": 1,
                     "subset_scope": "lite",
                     "compilation": {
+                        "input_id": standards[0 if temperature == 0 else 1],
                         "custom_version": {"id": "v1"},
                         "config": {
                             "subcommand": "harbor_agent",
@@ -318,7 +334,7 @@ def test_harbor_history_in_report(browser_page, core_postgres_url, monkeypatch):
                     ]
                 )
 
-    async def verified(settings, report, run, snapshot):
+    async def verified(settings, report, run, snapshot, **kwargs):
         return "verified", {
             "schema_version": "task-report.v2",
             "datasets": [{"context": snapshot.canonical_body}],

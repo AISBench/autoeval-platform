@@ -178,7 +178,9 @@ def test_independent_scores_and_report_drilldown(browser_page):
         }));
         report.custom_configurations = report.dataset_results.map(row => ({
           dataset: "GPQA", repeat_index: row.repeat_index, repeat_count: 3,
-          name: "fixture", version_label: "v1", differences: []
+          name: "fixture", version_label: "v1", differences: [],
+          sample_count: 5, scope: "lite", manifest_name: "lite-5",
+          output: 2048, temperature: 0, top_p: 1
         }));
         report.summary.accuracy = null;
         const original = window.fetch;
@@ -196,7 +198,12 @@ def test_independent_scores_and_report_drilldown(browser_page):
         """
     )
     page.goto(url + "/#report/chart-fixture")
-    expect(page.get_by_text("GPQA · 第 2 次 · 自定义配置 fixture · v1")).to_be_visible()
+    config = page.get_by_text("GPQA · 第 2 次 · 自定义配置 fixture · v1")
+    expect(config).to_be_visible()
+    config.click()
+    expect(config.locator("..")).to_contain_text(
+        "Lite · lite-5 · 5 个样本 · 输出上限 2048 tokens · 温度 0 · Top P 1"
+    )
     page.get_by_role("tab", name="数据集结果").click()
     rows = page.locator(".report-datasets-tab tbody tr")
     expect(rows).to_have_count(3)

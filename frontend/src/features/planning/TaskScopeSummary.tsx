@@ -12,11 +12,10 @@ export type ScopeRow = {
   status?: string;
 };
 
-export function TaskScopeSummary({ rows, service, serviceStatus }: {
-  rows: ScopeRow[]; service?: Target; serviceStatus: string;
+export function TaskScopeSummary({ rows, service, serviceStatus, jobCount, sampleCount }: {
+  rows: ScopeRow[]; jobCount?: number; sampleCount?: number; service?: Target; serviceStatus: string;
 }) {
   const groups = new Map<string, ScopeRow[]>();
-  let total = 0;
   let pending = 0;
   for (const row of rows) {
     const key = row.source?.id || "standard";
@@ -24,12 +23,9 @@ export function TaskScopeSummary({ rows, service, serviceStatus }: {
     if (group) group.push(row);
     else groups.set(key, [row]);
     if (row.count == null) pending++;
-    else total += row.count;
   }
-  let sampleTotal = `${total.toLocaleString("zh-CN")} 个样本`;
-  if (pending > 0) {
-    sampleTotal = pending === rows.length ? "样本数待确认" : `已确认 ${sampleTotal}，另有 ${pending} 个数据集待确认`;
-  }
+  const sampleTotal = pending || sampleCount == null ? "样本数待确认"
+    : sampleCount.toLocaleString("zh-CN") + " 个样本";
   const serviceName = service?.service_name || service?.remote_model;
 
   return <div className="task-scope-summary">
@@ -38,7 +34,7 @@ export function TaskScopeSummary({ rows, service, serviceStatus }: {
         {serviceName || serviceStatus}
         {service?.remote_model && service.remote_model !== serviceName && <small>模型 {service.remote_model}</small>}
       </dd></div>
-      <div><dt>测评范围</dt><dd>{rows.length} 个数据集 · {sampleTotal}</dd></div>
+      <div><dt>测评范围</dt><dd>{rows.length} 个数据集 · {jobCount ?? "—"} 个作业 · {sampleTotal}</dd></div>
     </dl>
     {Array.from(groups, ([key, group]) => {
       const source = group[0].source;

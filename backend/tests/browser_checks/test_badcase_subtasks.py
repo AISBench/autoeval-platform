@@ -27,8 +27,8 @@ def test_badcase_multi_subtask_visual_comparison(browser_page):
             "p_threshold": 0.5,
         },
         "history_policy": {
-            "review_statuses": ["approved", "pending"],
-            "excluded_review_statuses": ["revoked"],
+            "review_statuses": ["approved"],
+            "excluded_review_statuses": ["pending", "revoked"],
         },
         "datasets": [
             {

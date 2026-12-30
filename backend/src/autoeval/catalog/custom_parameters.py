@@ -133,12 +133,17 @@ def custom_conditions(task):
     source = compiled.get("custom_version")
     if not source:
         return None
+    # Older snapshots can preserve a version ID without its standard values.
+    standard = source.get("standard_values")
+    if not isinstance(standard, dict) or not isinstance(compiled.get("config"), dict):
+        return {**source, "differences_available": False, "differences": []}
     actual = leaves(compiled["config"])
     return {
         **source,
+        "differences_available": True,
         "differences": [
             {"field": key, "before": value, "after": actual.get(key)}
-            for key, value in source["standard_values"].items()
+            for key, value in standard.items()
             if actual.get(key) != value
         ],
     }

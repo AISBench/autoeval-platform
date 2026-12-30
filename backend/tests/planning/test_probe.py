@@ -177,3 +177,112 @@ def test_probe_prefill_survives_round_trip_and_scaled(fake_server):
     loaded = ThroughputProfile.from_dict(profile.to_dict())
     assert loaded.peak_prefill_tps == pytest.approx(profile.peak_prefill_tps, rel=1e-3)
     assert loaded.scaled(1).peak_prefill_tps == pytest.approx(profile.peak_prefill_tps, rel=1e-3)
+
+
+def _fake_probe_results(monkeypatch):
+    from autoeval_planner import probe
+
+    events = []
+    measured = []
+
+    def run_level(**kwargs):
+        concurrency = kwargs["concurrency"]
+        measured.append(concurrency)
+        failed = concurrency >= 16
+        return [
+            probe.ProbeResult(
+                ok=not failed,
+                status=500 if failed else 200,
+                ttft_sec=None if failed else 0.1,
+                duration_sec=0.2,
+                output_tokens=8,
+                error="boom" if failed else None,
+            )
+            for _ in range(kwargs["total"])
+        ]
+
+    monkeypatch.setattr(probe, "_run_level", run_level)
+    return events, measured
+
+
+def test_adaptive_probe_binary_searches_healthy_boundary_and_reports_progress(monkeypatch):
+    events, measured = _fake_probe_results(monkeypatch)
+
+    def progress(stage, concurrency, completed, total):
+        events.append((stage, concurrency, completed, total))
+
+    profile = run_probe(
+        base_url="http://127.0.0.1:9/v1",
+        model="mock",
+        api_key=None,
+        concurrency_levels=[8],
+        adaptive=True,
+        max_concurrency=32,
+        progress=progress,
+        requests_per_level=1,
+        prompt_tokens=8,
+        max_tokens=8,
+        retries=0,
+    )
+
+    assert [level.concurrency for level in profile.levels] == [1, 2, 4, 8, 12, 14, 15]
+    assert measured == [1, 2, 4, 8, 16, 12, 14, 15]
+    probing = [event for event in events if event[0] == "probing"]
+    completed = [event for event in events if event[0] == "level_completed"]
+    assert [event[1] for event in probing] == [1, 2, 4, 8, 16, 12, 14, 15]
+    assert [event[1] for event in completed] == [1, 2, 4, 8, 16, 12, 14, 15]
+    assert all(event[3] >= event[2] for event in completed)
+    assert any(event[2] > 0 and event[3] > 6 for event in completed)
+
+
+def test_fixed_probe_only_measures_requested_levels(monkeypatch):
+    _events, measured = _fake_probe_results(monkeypatch)
+
+    profile = run_probe(
+        base_url="http://127.0.0.1:9/v1",
+        model="mock",
+        api_key=None,
+        concurrency_levels=[2, 8],
+        adaptive=False,
+        max_concurrency=32,
+        requests_per_level=1,
+        prompt_tokens=8,
+        max_tokens=8,
+        retries=0,
+    )
+
+    assert measured == [2, 8]
+    assert [level.concurrency for level in profile.levels] == [2, 8]
+
+
+def test_probe_request_budget_covers_fixed_and_adaptive_worst_case():
+    from autoeval_planner.probe import probe_request_budget
+
+    assert probe_request_budget([1, 2, 4, 8], requests_per_level=2) == 2 * (2 + 2 + 4 + 8)
+    assert probe_request_budget([8], requests_per_level=2) == 16
+    adaptive_budget = probe_request_budget(
+        [8], adaptive=True, max_concurrency=32, requests_per_level=2
+    )
+    # 初始 2 的幂档位 1/2/4/8/16/32 全部测量为 64 次（不含回退），
+    # 加二分中点（如 24/28/30）和每档非流式回退的最坏路径为 292 次。
+    assert adaptive_budget >= 64
+    assert adaptive_budget >= 2 * (2 + 2 + 4 + 8 + 16 + 32)
+    assert adaptive_budget == 292
+    assert probe_request_budget([], requests_per_level=2) == 0
+
+
+def test_probe_rejects_max_concurrency_above_protocol_limit():
+    from autoeval_planner.errors import ProbeError
+
+    with pytest.raises(ProbeError, match="最大并发"):
+        run_probe(
+            base_url="http://127.0.0.1:9/v1",
+            model="mock",
+            api_key=None,
+            concurrency_levels=[8],
+            max_concurrency=1025,
+            requests_per_level=1,
+            prompt_tokens=8,
+            max_tokens=8,
+            retries=0,
+        )

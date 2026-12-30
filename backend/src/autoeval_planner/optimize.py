@@ -71,7 +71,11 @@ def optimize(
     direct_task_ids = {task.task_id for task in tasks if not is_agent(task)}
     agent_task_ids = {task.task_id for task in tasks if is_agent(task)}
 
-    resource_case_caps = resource_caps(tasks, provider, max_case_concurrency=MAX_CASE_CONCURRENCY)
+    resource_case_caps = resource_caps(
+        tasks,
+        provider,
+        max_case_concurrency=min(MAX_CASE_CONCURRENCY, capacity.max_case_concurrency),
+    )
     option_lists: list[list[int]] = []
     for task in tasks:
         cap = min(resource_case_caps[task.task_id], task.case_count)

@@ -1,5 +1,7 @@
 # PR #9 同步主线与自定义配置验收
 
+[控制台选择、保存到已有配置与 GPQA 复测（v1.2.6）](v1.2.6/README.md)
+
 [提案 #27](https://github.com/AISBench/autoeval-platform/issues/27) · [修复提交 586300f](https://github.com/AISBench/autoeval-platform/pull/9/commits/586300f04c631f29aa5847d6287107f21b031c2e) · 前端 v1.2.4
 
 ## 四项复查结果

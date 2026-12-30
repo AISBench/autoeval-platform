@@ -2,19 +2,21 @@ import { useEffect, useState } from "react";
 import { apiGetOptions } from "../../shared/api";
 import type { Config, Param, Profile } from "../evaluation/types";
 
-export function useProfiles(enabled = true, mine = false) {
+export function useProfiles(mine = false) {
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   useEffect(() => {
-    if (!enabled) return;
     const controller = new AbortController();
+    setStatus("loading");
     apiGetOptions<Config[]>(mine ? "/test-configs?mine=true" : "/test-configs", controller.signal)
       .then(({ data: rows }) => {
+        if (controller.signal.aborted) return;
         const grouped = new Map<string, Profile>();
         for (const item of rows) {
           const official = item.kind === "standard";
           const meta = {
             id: item.id,
-            binding: {modelId: item.model_asset_id || "", modelKey: item.model_key || "", standards: item.standard_inputs || {}, profiles: item.profile_bindings || {}},
+            binding: {manifests: item.manifests, modelId: item.model_asset_id || "", modelKey: item.model_key || "", standards: item.standard_inputs || {}, profiles: item.profile_bindings || {}},
             createdBy: item.created_by_name,
             createdAt: item.created_at,
             updatedAt: item.updated_at,
@@ -39,8 +41,13 @@ export function useProfiles(enabled = true, mine = false) {
           });
         }
         setProfiles([...grouped.values()]);
-      }).catch(() => { if (!controller.signal.aborted) setProfiles([]); });
+        setStatus("ready");
+      }).catch(() => {
+        if (controller.signal.aborted) return;
+        setProfiles([]);
+        setStatus("error");
+      });
     return () => controller.abort();
-  }, [enabled, mine]);
-  return [profiles, setProfiles] as const;
+  }, [mine]);
+  return [profiles, setProfiles, status] as const;
 }

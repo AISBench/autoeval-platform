@@ -481,7 +481,9 @@ def test_partial_callbacks_cannot_move_a_truncation_to_another_reply(tmp_path):
 
 
 @pytest.mark.parametrize("key,changed", [("temperature", 0.6), ("top_p", 1), ("max_tokens", 4096)])
-async def test_harbor_history_only_compares_matching_generation(monkeypatch, key, changed):
+async def test_harbor_generation_display_and_approved_standard_history(monkeypatch, key, changed):
+    from uuid import uuid4
+
     from autoeval.catalog.custom_parameters import parameter_overlay
     from autoeval.reporting import badcases
     from autoeval.reporting.task_reports import dataset_context
@@ -525,14 +527,32 @@ async def test_harbor_history_only_compares_matching_generation(monkeypatch, key
     assert not badcases.same_config(view, badcases.config_view(other))
     del params["llm_kwargs"]
     assert badcases.same_config(view, badcases.config_view(dataset_context(frozen, task)))
+    # Historical eligibility uses reviewed standard inputs. The effective parameters
+    # above are still shown separately for each submitted custom version.
     reports = []
+    sources = []
     for name, context in [("matching", original), ("different", other)]:
+        input_id = uuid4()
+        context["inputs"]["tasks"][0]["compilation"]["input_id"] = str(input_id)
+        sources.append(
+            SimpleNamespace(
+                id=input_id,
+                source_model="model",
+                benchmark="AutomationBench",
+                payload={"files": {"standard_config.json": {"raw": json.dumps(context["parameters"])}}},
+            )
+        )
         report = SimpleNamespace(
-            id=name, execution_origin="real", run_id=name, created_at=datetime.now(UTC)
+            id=name,
+            execution_origin="real",
+            run_id=name,
+            created_at=datetime.now(UTC),
+            review_status="approved",
+            sha256=str(input_id),
         )
         reports.append((report, None, SimpleNamespace(canonical_body=context)))
 
-    async def verified(settings, report, run, snapshot):
+    async def verified(settings, report, run, snapshot, **kwargs):
         return "verified", {
             "schema_version": "task-report.v2",
             "datasets": [{"context": snapshot.canonical_body, "archive": {"id": report.id}}],
@@ -542,9 +562,11 @@ async def test_harbor_history_only_compares_matching_generation(monkeypatch, key
     monkeypatch.setattr(
         badcases,
         "_section_cases_async",
-        AsyncMock(return_value=({"A": {"score": 0, "attempt_no": 1}}, None)),
+        AsyncMock(return_value=({"A": {"score": 0, "attempt_no": 1}}, True)),
     )
-    history = await badcases.comparable_history(None, None, reports, "AutomationBench", view)
+    session = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: sources)))
+    identity = badcases._standard_identity_from_row(sources[0])
+    history = await badcases.comparable_history(session, None, reports, "AutomationBench", identity)
     assert history["report_ids"] == ["matching"]
     assert [row["score"] for row in history["scores"]["A"]] == [0]
 

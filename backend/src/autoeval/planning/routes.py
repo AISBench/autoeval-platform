@@ -605,12 +605,18 @@ async def enqueue(kind, payload, request):
 @router.post("/probes", status_code=202, response_model=Envelope[JobAccepted])
 async def probe(body: ProbeInput, request: Request):
     from autoeval.planning.probe_dispatch import consumer_ready
+    from autoeval_planner.probe import MAX_CONCURRENCY, probe_request_budget
 
     async with request.app.state.sessions() as session, session.begin():
         if not await consumer_ready(session):
             raise HTTPException(503, "探测执行器未启用，未创建探测任务；请启动专用探测 Worker")
         await target_data(session, body.target_id)
-    count = 2 * sum(max(n, body.requests_per_level) for n in body.concurrency)
+    count = probe_request_budget(
+        body.concurrency,
+        adaptive=body.adaptive,
+        max_concurrency=MAX_CONCURRENCY,
+        requests_per_level=body.requests_per_level,
+    )
     return await enqueue(
         "probe",
         {

@@ -2,27 +2,37 @@ import { useEffect, useState } from "react";
 import { apiGetOptions, apiPost } from "../../shared/api";
 import { PageNumbers } from "../../shared/ui/PageNumbers";
 import { CustomConfigRow } from "./CustomConfigRow";
+import { useProfiles } from "./useProfiles";
 import { CustomAdapterEditor } from "./CustomAdapterEditor";
 import { StandardInputs } from "./StandardInputs";
 import { Note } from "../../shared/ui/Note";
 import { ConfigurationDrawer } from "../../shared/ui/ConfigurationDrawer";
-import type { ConfigLaunch, Param, Profile } from "../evaluation/types";
+import type { components } from "../../shared/types/api";
+import type { ConfigLaunch, Param, Profile, VersionBinding } from "../evaluation/types";
 import { baseParams } from "../evaluation/logic";
 import { DatasetTree } from "./datasetTree";
-import { VersionBindings } from "./VersionBindings";
-import type { VersionBinding } from "../evaluation/types";
+import { SharedModel, useBindingOptions, VersionBindings } from "./VersionBindings";
 import { ParameterCards } from "./parameterCards";
 
-export function Configurations({ legacy = false, profiles, setProfiles, go, notify, owner, onOwnerChange, onLaunch }: {
+function nextVersionName(target?: Profile) {
+  if (!target) return "";
+  const used = new Set(target.versions);
+  let version = (target.persistedVersion ?? target.versions.length) + 1;
+  while (used.has("v" + version)) version++;
+  return "v" + version;
+}
+
+export function Configurations({ legacy = false, editVersionId, onFinishEdit, go, notify, owner, onOwnerChange, onLaunch }: {
   legacy?: boolean;
+  editVersionId: string;
+  onFinishEdit: (savedId?: string) => void;
   onLaunch: (config: ConfigLaunch) => void;
-  profiles: Profile[];
-  setProfiles: (p: Profile[]) => void;
   go: (p: string) => void;
   notify: (s: string) => void;
   owner: string;
   onOwnerChange: (value: string) => void;
 }) {
+  const [profiles, setProfiles, profileStatus] = useProfiles(owner === "mine");
   const [catalogNames, setCatalogNames] = useState<string[]>([]);
   const [catalogError, setCatalogError] = useState("");
   useEffect(() => {
@@ -30,7 +40,7 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
     apiGetOptions<{benchmark: string}[]>("/test-configs/standard-options", controller.signal).then(({data}) => setCatalogNames([...new Set(data.map(row => row.benchmark === "GPQA_Diamond" ? "GPQA" : row.benchmark))])).catch(() => { if (!controller.signal.aborted) setCatalogError("AISBench 数据集目录加载失败，请重新打开页面。"); });
     return () => controller.abort();
   }, []);
-  const [kind, setKind] = useState(legacy ? "自定义配置" : "标准配置");
+  const [kind, setKind] = useState(legacy || editVersionId ? "自定义配置" : "标准配置");
   const [unboundOnly, setUnboundOnly] = useState(legacy);
   const [officialVersion, setOfficialVersion] = useState("");
   const [page, setPage] = useState(1);
@@ -40,16 +50,24 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
   const [editing, setEditing] = useState<Profile | null>(null);
   const [active, setActive] = useState("GPQA");
   const [params, setParams] = useState<Record<string, Param>>({});
+  const [configName, setConfigName] = useState("");
   const [versionName, setVersionName] = useState("");
   const [saveTo, setSaveTo] = useState("新建配置");
   const [binding, setBinding] = useState<VersionBinding>({modelId: "", standards: {}, profiles: {}});
+  const bindings = useBindingOptions(editing && !editing.official ? editing.items : [], binding, params);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
-  useEffect(() => setSaveError(""), [binding, params, versionName, saveTo]);
+  useEffect(() => setSaveError(""), [binding, params, versionName, saveTo, editing?.items]);
   const [add, setAdd] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const [catalog, setCatalog] = useState("");
   const [catalogMode, setCatalogMode] = useState("全量");
+  const customProfiles = profiles.filter(p => !p.official);
+  const nameCounts = new Map<string, number>();
+  for (const p of customProfiles) nameCounts.set(p.name, (nameCounts.get(p.name) ?? 0) + 1);
+  const target = saveTo === "新建配置" ? undefined : customProfiles.find(p => p.id === saveTo);
+  const suggestedVersion = nextVersionName(target);
+  const versionLabel = versionName.trim() || suggestedVersion;
   const standardVersions = Array.from(new Set(
     profiles.filter((p) => p.official).flatMap((p) => p.versions),
   ));
@@ -58,7 +76,7 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
     : standardVersions[0] || "";
   const officialRows = profiles.filter((p) => p.official && p.versions.includes(currentOfficialVersion));
   // “只看我”由后端在分页前过滤（见 useProfiles），这里只做名称搜索。
-  const customRows = profiles.filter(p => !p.official).map(p => unboundOnly ? {
+  const customRows = customProfiles.map(p => unboundOnly ? {
     ...p, versions: p.versions.filter(v => !p.versionMeta?.[v]?.binding?.modelId),
   } : p).filter(p => p.versions.length);
   const filtered = (kind === "历史标准配置" ? officialRows : customRows)
@@ -73,8 +91,7 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
     return stored && p.versions.includes(stored) ? stored : p.versions[0];
   }
 
-  const open = (p: Profile) => {
-    const selectedVersion = versionFor(p);
+  const open = (p: Profile, selectedVersion = versionFor(p)) => {
     const values = structuredClone(p.data?.[selectedVersion]) || Object.fromEntries(p.items.map((d, i) => [d, baseParams(i)]));
     const items = Object.keys(values);
     setEditing({ ...p, items });
@@ -82,8 +99,27 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
     setParams(values);
     setBinding(p.versionMeta?.[selectedVersion]?.binding || {modelId: "", standards: {}, profiles: {}});
     setVersionName("");
+    setConfigName("");
     setSaveTo(!p.official && p.id !== "new" ? p.id : "新建配置");
   };
+
+  const linkedProfile = editVersionId ? customProfiles.find(p =>
+    p.versions.some(v => p.versionMeta?.[v]?.id === editVersionId)) : undefined;
+  const linkedVersion = linkedProfile?.versions.find(v => linkedProfile.versionMeta?.[v]?.id === editVersionId);
+  useEffect(() => {
+    if (!linkedProfile || !linkedVersion || editing) return;
+    setVersions({[linkedProfile.id]: linkedVersion});
+    open(linkedProfile, linkedVersion);
+  }, [linkedProfile, linkedVersion, editing]);
+
+  const closeEditor = () => editVersionId ? onFinishEdit() : setEditing(null);
+  if (editVersionId && !editing) {
+    if (profileStatus === "loading" || linkedVersion) return <p role="status">正在打开配置版本…</p>;
+    return <section className="card stack">
+      <p role="alert">{profileStatus === "error" ? "配置版本读取失败，请刷新重试。" : "找不到指定的自定义配置版本，请重新选择。"}</p>
+      <button className="link back" onClick={closeEditor}>返回控制台</button>
+    </section>;
+  }
 
   const configurationTabs = <div className="tabs configuration-tabs" role="tablist" aria-label="配置类型">
     {["标准配置", "自定义配置"].map((name) =>
@@ -135,7 +171,7 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
         <div className="table-wrap">
           <table aria-label={kind}>
             <thead><tr>{(kind === "自定义配置"
-              ? ["配置名称", "当前版本", "绑定模型", "数据集", "操作"]
+              ? ["配置名称", "当前版本", "绑定模型", "数据集", "状态", "操作"]
               : ["配置名称", "模型标识", "配置来源", "创建人", "创建时间", "更新时间", "数据集", "操作"]
             ).map(h => <th key={h} scope="col">{h}</th>)}</tr></thead>
             <tbody>
@@ -175,14 +211,26 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
           <div className="stack standard-detail custom-config-detail">
             <div className="spread">
               <h2>{editing.official ? "查看标准配置（只读）" : "维护自定义配置"}</h2>
-              <button onClick={() => setEditing(null)}>关闭</button>
+              <button autoFocus={!!editVersionId} disabled={saving} onClick={closeEditor}>关闭</button>
             </div>
             <div className="inline">
+              {editing.id !== "new" && <span>配置名称：{editing.name}</span>}
               <span>来源：{editing.source}</span>
               {editing.model && <span>模型：{editing.model} · {editing.modelId}</span>}
-              <span>当前版本：{editing.official ? currentOfficialVersion : versions[editing.id] || editing.versions[0] || "未保存"}</span>
+              <span>当前版本：{editing.official ? currentOfficialVersion : versionFor(editing) || "未保存"}</span>
             </div>
             {editing.official && <details className="notice"><summary>标准来源与只读参数</summary>{(() => { const source = editing.provenance?.[currentOfficialVersion]; return source?.url ? <><a href={source.url} target="_blank" rel="noreferrer">查看批准配置来源</a><p>来源版本：{source.revision}</p><small>SHA-256：{source.sha256}</small></> : <p>此历史配置未提供可展示的来源元数据。</p>; })()}<p>本页标准参数只读。新同步的标准仓输入需在“标准仓输入与版本”中独立评审，不会替代当前配置。</p><pre className="snapshot">{JSON.stringify(params, null, 2)}</pre></details>}
+            {!editing.official && <section className="config-model-panel">
+              <SharedModel binding={binding} onChange={setBinding} count={editing.items.length} disabled={saving} />
+              {bindings.loading && <small role="status">正在核对所选数据集的执行绑定…</small>}
+              {bindings.error && <p role="alert">{bindings.error}</p>}
+              {binding.modelId && !bindings.loading && !bindings.error && bindings.missing.length > 0 &&
+                <div className="inline config-missing-bindings">
+                  <span>待补全执行绑定</span>
+                  {bindings.missing.map(d => <button type="button" className="link" key={d}
+                    onClick={() => setActive(d)}>补全 {d}</button>)}
+                </div>}
+            </section>}
             <div className="workflow-grid">
               <aside className="workflow-datasets">
                 <DatasetTree
@@ -197,15 +245,17 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
                 />
                 {!editing.official && <button onClick={() => { setPicked([]); setAdd(true); }}>添加数据集</button>}
               </aside>
-              <div className="card stack custom-parameter-panel"><h3>{active}</h3>{params[active]?.adapter_input ? <details><summary>{binding.modelId ? "通用测评参数" : "旧版兼容参数"}</summary><ParameterCards items={editing.items} active={active} params={{ ...params, [active]: { ...params[active], adapter_input: undefined } }} onChange={(next) => setParams({ ...next, [active]: { ...next[active], adapter_input: params[active].adapter_input } })} readonly={editing.official} /></details> : <ParameterCards items={editing.items} active={active} params={params} onChange={setParams} readonly={editing.official} />}
-              {!editing.official && <VersionBindings dataset={active} scope={params[active]?.scope} binding={binding} onChange={setBinding}
+              <div className="card stack custom-parameter-panel">
+              {params[active]?.adapter_input ? <><h3>{active}</h3><details><summary>{binding.modelId ? "通用测评参数" : "旧版兼容参数"}</summary><ParameterCards items={editing.items} active={active} params={{ ...params, [active]: { ...params[active], adapter_input: undefined } }} onChange={(next) => setParams({ ...next, [active]: { ...next[active], adapter_input: params[active].adapter_input } })} readonly={editing.official} /></details></> : <ParameterCards items={editing.items} active={active} params={params} onChange={setParams} readonly={editing.official} />}
+              {!editing.official && binding.modelId && bindings.options[active] && !bindings.loading && !bindings.error &&
+                <VersionBindings dataset={active} options={bindings.options[active]} binding={binding} onChange={setBinding}
                 onDefaults={(defaults, explicit, pier) => {
                   const current = params[active] || baseParams();
                   if (pier) {
                     setParams({ ...params, [active]: { concurrency: current.concurrency, scope: current.scope } });
                     return;
                   }
-                  const next = active === "DeepSWE" && current.output == null
+                  const next = current.output == null
                     ? { ...baseParams(), ...current }
                     : { ...current };
                   for (const field of ["temperature", "top_p", "output"] as const) {
@@ -219,36 +269,45 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
             {!editing.official && (
               <div className="config-save-panel">
                 <h3>保存设置</h3>
-                <p className="muted">选择所属模型，为每个数据集绑定标准输入和清单。保存后可在控制台载入此版本。</p>
+                <p className="muted">各数据集分别绑定标准输入、执行规则和样本清单。保存后可在控制台载入此版本。</p>
                 <div className="config-save-fields">
                   <label>
                     <span>保存方式</span>
                     <select value={saveTo} onChange={(e) => setSaveTo(e.target.value)}>
                       <option>新建配置</option>
-                      {profiles.filter((p) => !p.official).map((p) => <option key={p.id} value={p.id}>保存到：{p.name}</option>)}
+                      {customProfiles.map(p => <option key={p.id} value={p.id}>
+                        保存到：{p.name}{(nameCounts.get(p.name) ?? 0) > 1 ? " · " + p.versions[0] + " · " + p.id.slice(-8) : ""}
+                      </option>)}
                     </select>
                   </label>
+                  {saveTo === "新建配置" && <label>
+                    <span>配置名称</span>
+                    <input value={configName} maxLength={256} placeholder="留空时使用版本名称" onChange={e => setConfigName(e.target.value)} />
+                  </label>}
                   <label>
-                    <span>自定义版本名称 <span className="required-mark">*</span></span>
-                    <input placeholder="例如：多模态验证-第三版" required aria-describedby="config-save-help" value={versionName} onChange={(e) => setVersionName(e.target.value)} />
+                    <span>自定义版本名称{target ? "（可选）" : <span className="required-mark"> *</span>}</span>
+                    <input placeholder={target ? "留空自动使用 " + suggestedVersion : "例如：多模态验证-第三版"} required={!target} maxLength={128} aria-describedby="config-save-help" value={versionName} onChange={(e) => setVersionName(e.target.value)} />
                   </label>
                 </div>
                 <p id="config-save-help" className="config-save-help">
-                  {saveTo === "新建配置" ? "创建一份独立配置，版本名称同时作为配置名称。" : "将本次参数保存为所选配置的新版本，保留已有历史版本。"}
-                  {" "}保存到后端数据库；失败时保留当前编辑内容。
+                  {target ? <>将为「{target.name}」新增版本 <strong>{versionLabel}</strong>，保留已有历史版本。</>
+                    : "新建独立配置，后续可在同一名称下维护多个版本。"}
                 </p>
                 <div className="config-save-actions">
                   {saveError && <span role="alert" className="config-save-error">{saveError}</span>}
-                  <button onClick={() => setEditing(null)}>取消</button>
+                  <button disabled={saving} onClick={closeEditor}>取消</button>
                   <button
                     className="primary"
-                    disabled={saving || !versionName.trim() || !editing.items.length}
+                    disabled={saving || bindings.loading || !!bindings.error || !versionLabel || !editing.items.length}
                     onClick={async () => {
                       if (saving) return;
                       const invalid = document.querySelector<HTMLInputElement>(".adapter-fields :invalid");
                       if (invalid) { invalid.reportValidity(); return; }
-                      const target = saveTo === "新建配置" ? null : profiles.find((p) => p.id === saveTo);
                       if (saveTo !== "新建配置" && !target) { setSaveError("目标配置不存在，请刷新"); return; }
+                      if (target?.versions.includes(versionLabel)) {
+                        setSaveError("该版本名称已存在，请换一个名称或留空自动命名");
+                        return;
+                      }
                       const key = target?.id || `custom-${crypto.randomUUID()}`;
                       const keyFor = (name: string) => binding.modelId && name === "GPQA_Diamond" ? "GPQA" : name;
                       const items = Object.fromEntries(editing.items.map(name => [keyFor(name), params[name] || baseParams()]));
@@ -258,53 +317,52 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
                         standards: Object.fromEntries(editing.items.map(d => [keyFor(d), binding.standards[d]])),
                       };
                       if (!binding.modelId) { setSaveError("请选择配置所属模型，再保存可供控制台使用的版本"); return; }
-                      if (editing.items.some(d => !binding.profiles[d] || !binding.standards[d])) {
-                        setSaveError("请逐个数据集选择标准输入、执行规则和样本清单"); return;
+                      if (bindings.missing.length) {
+                        setActive(bindings.missing[0]);
+                        setSaveError(bindings.missing.map(d => bindings.options[d].input
+                          ? `${d} 需选择执行规则与样本清单`
+                          : `${d} 需选择标准输入、执行规则与样本清单`).join("。"));
+                        return;
                       }
                       setSaving(true);
                       try {
-                        const savedVersion = await apiPost<{
-                          id: string;
-                          version: number;
-                          created_by: string;
-                          created_by_name: string;
-                          created_at: string;
-                          updated_at: string;
-                        }>("/test-configs", {
+                        const savedVersion = await apiPost<components["schemas"]["CreatedConfig"]>("/test-configs", {
                             config_key: key,
-                            display_name: target?.name || versionName.trim(),
-                            version_label: versionName.trim(),
+                            display_name: target?.name || configName.trim() || versionLabel,
+                            version_label: versionLabel,
                             expected_version: target?.persistedVersion || 0,
                             items,
                             model_asset_id: pins.modelId, profile_bindings: pins.profiles, standard_inputs: pins.standards,
                         });
                         const saved: Profile = {
-                          ...editing,
+                          ...(target ?? editing),
                           id: key,
-                          name: target?.name || versionName.trim(),
+                          name: target?.name || configName.trim() || versionLabel,
                           official: false,
                           source: "后端持久化",
                           persistedVersion: savedVersion.version,
-                          versions: [versionName.trim(), ...(target?.versions || [])],
+                          versions: [versionLabel, ...(target?.versions || [])],
                           versionMeta: {
                             ...target?.versionMeta,
-                            [versionName.trim()]: {
+                            [versionLabel]: {
                               id: savedVersion.id,
-                              binding: pins,
+                              binding: { ...pins, manifests: savedVersion.manifests },
                               createdBy: savedVersion.created_by_name,
                               createdAt: savedVersion.created_at,
                               updatedAt: savedVersion.updated_at,
                             },
                           },
                           items: Object.keys(items),
-                          data: { ...target?.data, [versionName.trim()]: structuredClone(items) },
+                          data: { ...target?.data, [versionLabel]: structuredClone(items) },
                         };
-                        setProfiles(target ? profiles.map((p) => p.id === key ? saved : p) : [saved, ...profiles]);
+                        notify(`已保存到「${saved.name}」，版本 ${versionLabel}。`);
+                        if (editVersionId) { onFinishEdit(savedVersion.id); return; }
+                        setProfiles([saved, ...profiles.filter(p => p.id !== key)]);
+                        if (query && !saved.name.toLowerCase().includes(query.toLowerCase())) setQuery("");
                         setPage(1);
-                        setVersions(current => ({...current, [key]: versionName.trim()}));
+                        setVersions(current => ({...current, [key]: versionLabel}));
                         setUnboundOnly(false);
                         setEditing(null);
-                        notify("配置已保存到后端，刷新后可重新加载。");
                       } catch (error) {
                         setSaveError(error instanceof Error ? error.message : "后端不可用，配置未保存");
                       } finally { setSaving(false); }
@@ -321,7 +379,7 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
           <section className="dataset-dialog">
             <h3>添加数据集</h3>
             <input placeholder="搜索数据集" value={catalog} onChange={(e) => setCatalog(e.target.value)} />
-            <p className="muted">{catalogError || "仅显示标准仓已登记的 AISBench 数据集，展示不代表已开放执行。"}</p><select value={catalogMode} onChange={(e) => setCatalogMode(e.target.value)}><option>全量</option><option>Lite</option></select>
+            <p className="muted">{catalogError || "选择已登记的基准，再逐个绑定标准输入和执行规则。"}</p><select value={catalogMode} onChange={(e) => setCatalogMode(e.target.value)}><option>全量</option><option>Lite</option></select>
             <DatasetTree
               items={catalogError ? [] : catalogNames.filter((d) => d.toLowerCase().includes(catalog.toLowerCase()))}
               selected={picked}
@@ -329,7 +387,7 @@ export function Configurations({ legacy = false, profiles, setProfiles, go, noti
               onSelect={setPicked}
               scope={catalogMode}
             />
-            <Note>重复项暂禁用以避免重复；正式去重规则待确认。</Note>
+            <Note>同一配置中每个数据集只需添加一次。</Note>
             <div className="inline">
               <button onClick={() => setAdd(false)}>取消</button>
               <button className="primary" disabled={!picked.length} onClick={() => {
