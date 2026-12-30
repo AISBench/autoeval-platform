@@ -24,6 +24,7 @@ export type NodeRegistration = Pick<components["schemas"]["SSHNodeView"],
 export type Resource = NodeRegistration & { id: string; binding_key: string; username?: string; host?: string; port?: number; fingerprint?: string; auth_kind?: string; native_tool_root?: string | null };
 
 export type VersionBinding = {
+  manifests?: Config["manifests"];
   modelId: string;
   modelKey?: string;
   standards: Record<string, string>;

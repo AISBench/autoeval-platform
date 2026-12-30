@@ -2609,6 +2609,22 @@ export interface components {
             /** Path */
             path: string;
         };
+        /** BoundManifest */
+        BoundManifest: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Scope */
+            scope: string;
+            /** Sample Count */
+            sample_count: number;
+            /** Archived */
+            archived: boolean;
+        };
         /** Bundle */
         Bundle: {
             /**
@@ -2824,6 +2840,10 @@ export interface components {
         };
         /** ConfigListItem */
         ConfigListItem: {
+            /** Manifests */
+            manifests?: {
+                [key: string]: components["schemas"]["BoundManifest"];
+            };
             /**
              * Latest Version
              * @description 该配置所有版本中的最新版本号，用于保存时的并发校验
@@ -3026,6 +3046,10 @@ export interface components {
         };
         /** CreatedConfig */
         CreatedConfig: {
+            /** Manifests */
+            manifests: {
+                [key: string]: components["schemas"]["BoundManifest"];
+            };
             /** Id */
             id: string;
             /** Config Key */
@@ -4261,6 +4285,8 @@ export interface components {
              * @default 1
              */
             dataset_concurrency: number;
+            /** Total Concurrency */
+            total_concurrency?: number | null;
             /**
              * Recommend
              * @default true
@@ -4349,6 +4375,11 @@ export interface components {
             target_id: string;
             /** Concurrency */
             concurrency?: number[];
+            /**
+             * Adaptive
+             * @default false
+             */
+            adaptive: boolean;
             /**
              * Requests Per Level
              * @default 2
@@ -4554,6 +4585,56 @@ export interface components {
             /** Total */
             total: number;
         };
+        /**
+         * ReportConfiguration
+         * @description Keep the original version and compilation identities on historical reports.
+         */
+        ReportConfiguration: {
+            /** Dataset */
+            dataset: string;
+            /**
+             * Repeat Index
+             * @default 1
+             */
+            repeat_index: number;
+            /**
+             * Repeat Count
+             * @default 1
+             */
+            repeat_count: number;
+            /** Name */
+            name?: string | null;
+            /** Version Label */
+            version_label?: string | null;
+            /** Revision */
+            revision?: string | null;
+            /** Manifest Id */
+            manifest_id?: string | null;
+            /** Manifest Name */
+            manifest_name?: string | null;
+            /** Scope */
+            scope?: string | null;
+            /** Sample Count */
+            sample_count?: number | null;
+            /** Tool Revision */
+            tool_revision?: string | null;
+            /** Target Version Id */
+            target_version_id?: string | null;
+            /** Concurrency */
+            concurrency?: number | null;
+            /** Output */
+            output?: number | null;
+            /** Temperature */
+            temperature?: number | null;
+            /** Top P */
+            top_p?: number | null;
+            /** Differences Available */
+            differences_available: boolean;
+            /** Differences */
+            differences: components["schemas"]["ConfigDifference"][];
+        } & {
+            [key: string]: unknown;
+        };
         /** ReportFilters */
         ReportFilters: {
             /** Models */
@@ -4623,9 +4704,7 @@ export interface components {
             /** Manifest Id */
             manifest_id?: unknown;
             /** Custom Configurations */
-            custom_configurations?: {
-                [key: string]: unknown;
-            }[];
+            custom_configurations?: components["schemas"]["ReportConfiguration"][];
             /** Nomination Conditions */
             nomination_conditions: {
                 [key: string]: unknown;

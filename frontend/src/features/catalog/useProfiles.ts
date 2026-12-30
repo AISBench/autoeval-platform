@@ -14,7 +14,7 @@ export function useProfiles(enabled = true, mine = false) {
           const official = item.kind === "standard";
           const meta = {
             id: item.id,
-            binding: {modelId: item.model_asset_id || "", modelKey: item.model_key || "", standards: item.standard_inputs || {}, profiles: item.profile_bindings || {}},
+            binding: {manifests: item.manifests, modelId: item.model_asset_id || "", modelKey: item.model_key || "", standards: item.standard_inputs || {}, profiles: item.profile_bindings || {}},
             createdBy: item.created_by_name,
             createdAt: item.created_at,
             updatedAt: item.updated_at,

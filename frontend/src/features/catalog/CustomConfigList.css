@@ -1,9 +1,10 @@
 .custom-config-list { container-type: inline-size; min-width: 0; }
 .custom-config-list table { table-layout: fixed; }
 .custom-config-list th, .custom-config-list td { padding: 10px 12px; overflow-wrap: anywhere; }
-.custom-config-list th:nth-child(1) { width: 25%; }
-.custom-config-list th:nth-child(2) { width: 19%; }
-.custom-config-list th:nth-child(3) { width: 21%; }
+.custom-config-list th:nth-child(1) { width: 23%; }
+.custom-config-list th:nth-child(2) { width: 15%; }
+.custom-config-list th:nth-child(3) { width: 17%; }
+.custom-config-list th:nth-child(5) { width: 8em; }
 .custom-config-list th:last-child { width: 11em; text-align: end; }
 .custom-config-action > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 12px; }
 .custom-config-action button { white-space: nowrap; }
@@ -27,7 +28,7 @@
 .custom-config-datasets strong { min-width: 0; font-weight: 500; }
 .custom-config-datasets span { color: var(--muted); font-size: 12px; }
 
-@container (max-width: 720px) {
+@container (max-width: 900px) {
   .custom-config-list table, .custom-config-list tbody { display: block; }
   .custom-config-list thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .custom-config-list tbody tr {

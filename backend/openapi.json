@@ -9072,6 +9072,40 @@
         ],
         "title": "BindingOverride"
       },
+      "BoundManifest": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "sample_count": {
+            "type": "integer",
+            "title": "Sample Count"
+          },
+          "archived": {
+            "type": "boolean",
+            "title": "Archived"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "scope",
+          "sample_count",
+          "archived"
+        ],
+        "title": "BoundManifest"
+      },
       "Bundle": {
         "properties": {
           "repository": {
@@ -9718,6 +9752,13 @@
       },
       "ConfigListItem": {
         "properties": {
+          "manifests": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/BoundManifest"
+            },
+            "type": "object",
+            "title": "Manifests"
+          },
           "latest_version": {
             "type": "integer",
             "title": "Latest Version",
@@ -10337,6 +10378,13 @@
       },
       "CreatedConfig": {
         "properties": {
+          "manifests": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/BoundManifest"
+            },
+            "type": "object",
+            "title": "Manifests"
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -10372,6 +10420,7 @@
         },
         "type": "object",
         "required": [
+          "manifests",
           "id",
           "config_key",
           "version",
@@ -13877,6 +13926,19 @@
             "title": "Dataset Concurrency",
             "default": 1
           },
+          "total_concurrency": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1024.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Concurrency"
+          },
           "recommend": {
             "type": "boolean",
             "title": "Recommend",
@@ -14098,9 +14160,14 @@
               "type": "integer"
             },
             "type": "array",
-            "maxItems": 7,
+            "maxItems": 64,
             "minItems": 1,
             "title": "Concurrency"
+          },
+          "adaptive": {
+            "type": "boolean",
+            "title": "Adaptive",
+            "default": false
           },
           "requests_per_level": {
             "type": "integer",
@@ -14725,6 +14792,187 @@
         ],
         "title": "ReplyPage"
       },
+      "ReportConfiguration": {
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "title": "Dataset"
+          },
+          "repeat_index": {
+            "type": "integer",
+            "title": "Repeat Index",
+            "default": 1
+          },
+          "repeat_count": {
+            "type": "integer",
+            "title": "Repeat Count",
+            "default": 1
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "version_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Label"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "manifest_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Id"
+          },
+          "manifest_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Name"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "sample_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Count"
+          },
+          "tool_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Revision"
+          },
+          "target_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Version Id"
+          },
+          "concurrency": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Concurrency"
+          },
+          "output": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output"
+          },
+          "temperature": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature"
+          },
+          "top_p": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Top P"
+          },
+          "differences_available": {
+            "type": "boolean",
+            "title": "Differences Available"
+          },
+          "differences": {
+            "items": {
+              "$ref": "#/components/schemas/ConfigDifference"
+            },
+            "type": "array",
+            "title": "Differences"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "dataset",
+          "differences_available",
+          "differences"
+        ],
+        "title": "ReportConfiguration",
+        "description": "Keep the original version and compilation identities on historical reports."
+      },
       "ReportFilters": {
         "properties": {
           "models": {
@@ -14903,8 +15151,7 @@
           },
           "custom_configurations": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/ReportConfiguration"
             },
             "type": "array",
             "title": "Custom Configurations"

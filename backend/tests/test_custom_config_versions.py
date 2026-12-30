@@ -51,6 +51,32 @@ def test_only_supported_generation_parameters_are_applied(agent):
         parameter_overlay(standard, {**PARAMS, "adapter_input": standard})
 
 
+def test_legacy_custom_version_without_standard_values_is_reference_only():
+    import hashlib
+
+    from autoeval.catalog.benchmarks import compare_frozen_standard
+
+    raw = json.dumps({"metric": "accuracy", "median": 80, "unit": "percent"})
+    task = {
+        "dataset": "GPQA",
+        "compilation": {"custom_version": {"id": "legacy"}, "config": {}},
+        "standard_baseline_source": {
+            "revision": "r1",
+            "source_model": "model",
+            "repository": "fixture",
+            "benchmark": "GPQA_Diamond",
+            "file": {"path": "baseline.json", "raw": raw, "sha256": hashlib.sha256(raw.encode()).hexdigest()},
+        },
+    }
+    summary = {"accuracy": 90, "scoring_status": "succeeded", "validity": "complete", "subset_scope": "full"}
+    assert custom_conditions(task) == {
+        "id": "legacy", "differences": [], "differences_available": False
+    }
+    assert compare_frozen_standard(summary, task)["status"] == "reference"
+    task["compilation"]["custom_version"]["standard_values"] = {}
+    assert compare_frozen_standard(summary, task)["status"] == "matched"
+
+
 async def seed(
     sessions,
     revision=None,
@@ -260,6 +286,8 @@ def test_selected_version_freezes_manifest_parameters_service_and_rule(
             }
             created = client.post(prefix + "/test-configs", json=payload)
             assert created.status_code == 201, created.text
+            pin = created.json()["data"]["manifests"]["GPQA"]
+            assert pin["id"] == manifest and pin["sample_count"] == (5 if i == 0 else 2)
             ids.append(created.json()["data"]["id"])
         options = client.get(
             prefix + "/test-configs/standard-options", params={"model_asset_id": model}
@@ -271,6 +299,14 @@ def test_selected_version_freezes_manifest_parameters_service_and_rule(
             "data"
         ]
         assert [v["id"] for v in versions] == ids[::-1]
+        assert versions[1]["manifests"]["GPQA"] == {
+            "id": rules[0][1],
+            "name": "lite-5",
+            "scope": "lite",
+            "sample_count": 5,
+            "archived": False,
+        }
+        assert versions[1]["items"]["GPQA"]["output"] == 2048
 
         def resolve(version, service):
             response = client.post(
@@ -405,6 +441,31 @@ def test_selected_version_freezes_manifest_parameters_service_and_rule(
                 assert selection.version_id == ids[0] and selection.dataset == "GPQA"
                 assert selection.scope == "lite" and selection.sample_count == 5
                 assert selection.manifest_id == rules[0][1] and selection.manifest_name == "lite-5"
+                from autoeval.reporting.reports import ReportView, report_data
+
+                report_row = SimpleNamespace(
+                    id=uuid.uuid4(),
+                    run_id=snapshot.run_id,
+                    created_at=snapshot.created_at,
+                    validity="complete",
+                    summary={"accuracy": 60, "subset_scope": "lite"},
+                    sha256="b" * 64,
+                    snapshot_sha256=snapshot.sha256,
+                    execution_origin="real",
+                )
+                report = ReportView.model_validate(
+                    report_data(report_row, SimpleNamespace(run_mode="exploration"), snapshot)
+                )
+                assert [c.repeat_index for c in report.custom_configurations] == [1, 2]
+                row = report.custom_configurations[0]
+                assert row.differences_available
+                assert row.version_label == selection.version_label
+                assert row.sample_count == selection.sample_count == 5
+                assert row.manifest_name == selection.manifest_name
+                assert row.output == selection.output_limit == 2048
+                assert row.target_version_id == review.target_version_id
+                assert row.tool_revision == frozen_task["tool"]["revision"]
+                assert "params.max_out_len" in {change.field for change in row.differences}
                 await db.rollback()  # No outbox record is published.
 
         client.portal.call(accept_within_rollback)

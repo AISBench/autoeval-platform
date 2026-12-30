@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from autoeval.catalog.custom_parameters import apply_custom_parameters
 from autoeval.catalog.models import (
@@ -265,8 +265,7 @@ async def configure_selection(body: ConfigureSelection, request: Request):
                 continue
             item.compilation_id = saved.id
             archived_manifests = {
-                str(manifest_id)
-                for manifest_id in request.app.state.settings.archived_manifest_ids
+                str(manifest_id) for manifest_id in request.app.state.settings.archived_manifest_ids
             }
             item.manifest_ids = sorted(
                 await allowed_manifest_ids(
@@ -315,7 +314,12 @@ async def resolve_custom_config(body: ResolveVersion, request: Request):
             raise HTTPException(422, "历史版本缺少执行绑定，请补全并另存新版本")
         target = await session.get(TargetBinding, body.target_id)
         model_version = await session.get(AssetVersion, target.model_version_id) if target else None
-        if not model_version or target.archived or target.superseded or model_version.asset_id != version.model_asset_id:
+        if (
+            not model_version
+            or target.archived
+            or target.superseded
+            or model_version.asset_id != version.model_asset_id
+        ):
             raise HTTPException(422, "请选择此配置所属模型的可用服务")
         registered = await registered_resources(session, body.resource_ids)
         rows = (
@@ -339,6 +343,13 @@ async def resolve_custom_config(body: ResolveVersion, request: Request):
                 .where(TestConfigItem.config_version_id == version.id)
             )
         ).all()
+        count = await session.scalar(
+            select(func.count())
+            .select_from(TestConfigItem)
+            .where(TestConfigItem.config_version_id == version.id)
+        )
+        if not rows or len(rows) != count:
+            raise HTTPException(422, "版本缺少执行绑定，请补全并另存新版本")
         result = []
         # Match configure_selection's Python ordering regardless of database collation.
         rows.sort(key=lambda row: row[0].dataset_key)
@@ -390,6 +401,7 @@ async def resolve_custom_config(body: ResolveVersion, request: Request):
                     "revision": source.revision,
                     "manifest_id": str(binding.manifest_id),
                     "manifest_sha256": manifest.sha256,
+                    "manifest_name": manifest.manifest_key,
                     "profile_id": str(profile.id),
                     "profile_sha256": profile.sha256,
                     "standard_values": standard_values,

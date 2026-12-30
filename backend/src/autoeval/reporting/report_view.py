@@ -1,7 +1,7 @@
 """Present archived report metadata using the existing API fields."""
 
 from autoeval.catalog.benchmarks import compare_baseline
-from autoeval.catalog.custom_parameters import custom_conditions
+from autoeval.catalog.custom_parameters import custom_conditions, generation_parameters
 from autoeval.catalog.dataset_identity import report_dataset
 from autoeval.evaluation.repetitions import repetition_fields
 from autoeval.identity.guards import owner_login
@@ -138,10 +138,17 @@ def report_data(
         "custom_configurations": [
             {
                 **conditions,
+                **generation_parameters(task["compilation"].get("config") or {}),
+                "sample_count": len(task["samples"]) if isinstance(task.get("samples"), list) else None,
+                "scope": task.get("subset_scope"),
+                "manifest_name": conditions.get("manifest_name")
+                or (snapshot.canonical_body.get("dataset_display_labels") or {})
+                .get(task["dataset"], {})
+                .get("manifest_name"),
                 **repetition_fields(task),
                 "dataset": task["dataset"],
                 "concurrency": task.get("concurrency"),
-                "compilation_id": task["compilation_id"],
+                "compilation_id": task.get("compilation_id"),
                 "target_id": snapshot.canonical_body.get("target_id"),
                 "target_version_id": snapshot.canonical_body.get("target_version_id")
                 or snapshot.canonical_body.get("target_id"),

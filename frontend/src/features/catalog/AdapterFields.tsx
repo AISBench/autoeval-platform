@@ -1,6 +1,6 @@
 const fieldHelp: Record<string, [string, string]> = {
-  output: ["输出长度上限", "旧版探索测评的输出 token 上限，与完整工具配置独立保存。"],
-  concurrency: ["并发数量", "旧版探索路径同时处理的请求数量。"],
+  output: ["输出长度上限", "每次调用的最大输出 Token 数，需符合所选标准输入的模型容量限制。"],
+  concurrency: ["并发数量", "默认同时处理的样本数，可在控制台调整，范围为 1 到 256。"],
   scope: ["数据范围", "全量或 Lite；Lite 需要绑定确定性的样本清单。"],
   tool: ["测评工具", "执行测评的工具标识，按标准仓原值传递。"],
   subcommand: ["测评方式", "工具子命令：llm_accuracy 为模型精度测评，harbor_agent 为 Agent 测评。"],

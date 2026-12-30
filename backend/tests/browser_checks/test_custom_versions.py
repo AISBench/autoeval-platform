@@ -46,12 +46,37 @@ def test_custom_version_survives_standard_batch_and_service_switch(browser_page)
             data = [
                 {
                     "id": "v1",
+                    "version": 1,
+                    "config_key": "gpqa",
+                    "kind": "custom",
+                    "standard_inputs": {"GPQA": "input"},
+                    "profile_bindings": {"GPQA": "rule"},
+                    "manifests": {"GPQA": {"name": "固定五题", "sample_count": 5, "scope": "lite"}},
                     "display_name": name,
                     "version_label": "第一版",
                     "model_asset_id": "m",
-                    "items": {"GPQA": {}},
+                    "items": {
+                        "GPQA": {"output": 2048, "concurrency": 2, "temperature": 0.5, "top_p": 0.9}
+                    },
                 }
             ]
+            data.insert(
+                0,
+                {
+                    **data[0],
+                    "id": "v2",
+                    "version": 2,
+                    "version_label": "第二版",
+                    "items": {
+                        "GPQA": {
+                            "output": 4096,
+                            "concurrency": 5,
+                            "temperature": 0.6,
+                            "top_p": 0.95,
+                        }
+                    },
+                },
+            )
         elif path == "/planning/options":
             data = {
                 "compilations": [
@@ -123,9 +148,21 @@ def test_custom_version_survives_standard_batch_and_service_switch(browser_page)
         page.get_by_text(name, exact=True).last.click()
 
     service("A")
-    page.get_by_role("button", name="载入自定义版本").click()
-    page.get_by_label("配置版本", exact=True).select_option("v1")
-    page.get_by_role("button", name="载入版本", exact=True).click()
+    page.get_by_role("button", name="选择配置", exact=True).click()
+    drawer = page.get_by_role("dialog", name="选择配置")
+    drawer.get_by_role("tab", name="执行快照").click()
+    expect(drawer.get_by_text("标准配置", exact=True)).to_be_visible()
+    drawer.get_by_role("tab", name="自定义配置").click()
+    drawer.get_by_role("radio", name=name).check()
+    expect(drawer).to_contain_text("4096 tokens")
+    drawer.get_by_label(name + "版本").select_option("v1")
+    expect(drawer).to_contain_text("2048 tokens")
+    expect(drawer).to_contain_text("5 个样本")
+    drawer.get_by_role("searchbox").fill("第一版")
+    expect(drawer.get_by_label(name + "版本")).to_have_value("v1")
+    drawer.get_by_role("searchbox").fill("")
+    page.screenshot(path=browser_page[2] / "custom-picker.png")
+    drawer.get_by_role("button", name="载入所选配置").click()
     expect(page.get_by_text("Lite · 固定五题 · 5 个样本")).to_be_visible()
     page.get_by_label("GPQA 测评次数").fill("3")
     page.get_by_label("启用 MMMU-Pro", exact=True).check()
@@ -258,20 +295,27 @@ def test_unbound_history_remains_accessible_after_a_bound_successor(browser_page
     page.keyboard.press("Escape")
     page.get_by_label("规划模型服务", exact=True).click()
     page.get_by_text("服务 A", exact=True).last.click()
-    page.get_by_role("button", name="载入自定义版本").click()
-    page.get_by_role("link", name="查看并补全未绑定模型的历史版本").click()
+    page.get_by_role("button", name="选择配置", exact=True).click()
+    page.get_by_role("link", name="查看并补全历史配置").click()
     expect(page.get_by_label("仅看未绑定模型的历史版本")).to_be_checked()
     expect(page.get_by_label("存量配置版本")).to_have_value("旧版")
-    expect(page.get_by_role("button", name="发起测评")).to_be_disabled()
-    page.get_by_role("button", name="补全执行绑定").click()
+    expect(page.get_by_role("button", name="发起测评")).to_have_count(0)
+    page.get_by_role("button", name="补全配置").click()
     expect(page.get_by_label("配置所属模型", exact=True)).to_have_value("")
     expect(page.get_by_text("当前版本：旧版")).to_be_visible()
     page.get_by_label("配置所属模型", exact=True).select_option("m")
     page.get_by_label("GPQA 标准输入", exact=True).select_option("std")
     page.get_by_label("GPQA 执行规则与样本清单", exact=True).select_option("rule")
-    page.get_by_placeholder("例如：多模态验证-第三版").fill("已补全")
+    version = page.get_by_placeholder("留空自动使用 v3")
+    version.fill("旧版")
     page.get_by_role("button", name="保存配置", exact=True).click()
-    expect(page.get_by_label("存量配置版本")).to_have_value("已补全")
+    expect(page.get_by_text("该版本名称已存在，请换一个名称或留空自动命名")).to_be_visible()
+    assert not saved
+    version.fill("已补全" if theme == "紫色" else "   ")
+    page.get_by_role("button", name="保存配置", exact=True).click()
+    expected = "已补全" if theme == "紫色" else "v3"
+    expect(page.get_by_label("存量配置版本")).to_have_value(expected)
+    assert saved[0]["version_label"] == expected
     expect(page.get_by_label("存量配置版本").locator("option")).to_have_count(3)
     assert saved[0]["expected_version"] == 2
     assert saved[0]["items"] == config["items"]
@@ -464,6 +508,8 @@ def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeyp
         assert saved[-1].status_code == 201, saved[-1].text
         page.get_by_placeholder("搜索配置名称或来源").fill(name)
         row = page.get_by_role("row").filter(has_text=name)
+        count = saved[-1].json()["data"]["manifests"]["DeepSWE"]["sample_count"]
+        expect(row).to_contain_text(f"{count} 个样本")
         if create_first:
             row.get_by_role("button", name="发起测评").click()
             expect(page.get_by_text("此配置所属模型暂无可用服务", exact=False)).to_be_visible()
@@ -571,3 +617,190 @@ def test_new_drawer_service_keeps_unbound_launch_for_same_model(browser_page):
     expect(page.get_by_text("Lite · 首个服务 · 5 个样本")).to_be_visible()
     assert resolutions[-1]["config_version_id"] == "v1"
     assert resolutions[-1]["target_id"] == "new"
+
+
+@pytest.mark.parametrize("theme", ["紫色", "金黄色"])
+def test_gpqa_picker_with_bound_versions(browser_page, core_postgres_url, theme):
+    """Use the version and compilation APIs on isolated PostgreSQL, without an executor."""
+    from fastapi.testclient import TestClient
+    from test_custom_config_versions import PARAMS, seed
+
+    from autoeval.entrypoints.api import create_app
+    from autoeval.infrastructure.config import Settings
+
+    page, url, artifacts = browser_page
+    prefix = "/api/autoeval/v1"
+    name = "GPQA Lite 5样本 · 2048输出"
+    app = create_app(
+        Settings(environment="test", auth_mode="local", database_url=core_postgres_url)
+    )
+    with TestClient(app) as client:
+        model, source, targets, rules = client.portal.call(seed, app.state.sessions)
+
+        def create(label, key, title, previous, rule, output):
+            result = client.post(
+                prefix + "/test-configs",
+                json={
+                    "config_key": f"{key}-{model}",
+                    "display_name": title,
+                    "version_label": label,
+                    "expected_version": previous,
+                    "model_asset_id": model,
+                    "items": {
+                        "GPQA": {
+                            **PARAMS,
+                            "output": output,
+                            "temperature": 0.6,
+                            "top_p": 0.95,
+                            "concurrency": 5,
+                        }
+                    },
+                    "standard_inputs": {"GPQA": source},
+                    "profile_bindings": {"GPQA": rule},
+                },
+            )
+            assert result.status_code == 201, result.text
+            return result.json()["data"]["id"]
+
+        original = create("v2", "regression", "GPQA 回归测评", 0, rules[1][0], 1024)
+        create("v1", "small", "GPQA Lite 5样本真实测评", 0, rules[0][0], 4096)
+        create("v1", "light", name, 0, rules[1][0], 512)
+        chosen = create("v2", "light", name, 1, rules[0][0], 2048)
+        resolved = []
+
+        def respond(route):
+            request = route.request
+            parsed = urlparse(request.url)
+            path = parsed.path.removeprefix(prefix)
+            if path in {"/test-configs", "/planning/resolve-custom-config"}:
+                response = client.request(
+                    request.method,
+                    parsed.path
+                    + "?"
+                    + parsed.query
+                    + (
+                        f"&model_asset_id={model}"
+                        if request.method == "GET" and path == "/test-configs" and "model_asset_id" not in parsed.query
+                        else ""
+                    ),
+                    content=request.post_data,
+                    headers={"Content-Type": "application/json"},
+                )
+                assert response.status_code in (200, 201), response.text
+                if path == "/planning/resolve-custom-config":
+                    resolved.append(response.json()["data"][0])
+                route.fulfill(status=response.status_code, json=response.json())
+                return
+            data = {
+                "/models": [{"id": model, "name": "DeepSeek Flash", "model_id": "deepseek-flash"}],
+                "/test-configs/standard-options": [{
+                    "id": source, "source_model": "deepseek-flash",
+                    "benchmark": "GPQA_Diamond", "revision": "a" * 40,
+                }],
+                "/profiles": [{
+                    "id": rules[0][0], "profile_key": "gpqa", "version": "v1",
+                    "dataset_name": "GPQA", "lite_manifest_id": rules[0][1],
+                }],
+                "/dataset-manifests": [{
+                    "id": rules[0][1], "manifest_key": "lite-5", "sample_count": 5,
+                    "scope": "lite", "dataset_version_id": "fixture",
+                }],
+                "/auth/me": {
+                    "id": "test",
+                    "login": "test",
+                    "display_name": "测试用户",
+                    "role": "regular",
+                    "provider": "local",
+                },
+                "/system/capabilities": {"workspace_mode": "single", "foundation": True},
+                "/target-bindings": [
+                    {
+                        "id": targets[0],
+                        "model_id": model,
+                        "model_key": "deepseek-flash",
+                        "service_name": "deepseek-flash",
+                        "remote_model": "deepseek-flash",
+                        "base_url": "https://fixture.invalid",
+                    }
+                ],
+                "/planning/options": {"compilations": [], "manifests": [], "curves": []},
+                "/planning/active-probe": None,
+            }.get(path, [])
+            route.fulfill(json={"data": data, "next_offset": None})
+
+        page.route("**/api/autoeval/v1/**", respond)
+        page.goto(url + "/#config/legacy")
+        page.get_by_role("button", name="外观设置", exact=True).click()
+        page.get_by_role("dialog", name="外观设置").get_by_role("button", name=theme).press("Enter")
+        page.keyboard.press("Escape")
+        page.get_by_label("仅看未绑定模型的历史版本").uncheck()
+        row = page.get_by_role("row").filter(has_text=name)
+        expect(row).to_contain_text("可载入")
+        expect(row.get_by_role("combobox")).to_have_value("v2")
+        page.screenshot(path=artifacts / f"gpqa-catalog-{theme}.png")
+        row.get_by_role("button", name="发起测评").click()
+        expect(page.get_by_text("Lite · lite-5 · 5 个样本")).to_be_visible()
+        assert resolved[-1]["version_id"] == chosen
+        assert resolved[-1]["parameters"]["output"] == 2048
+        opener = page.get_by_role("button", name="选择配置", exact=True)
+        opener.click()
+        drawer = page.get_by_role("dialog", name="选择配置")
+        radio = drawer.get_by_role("radio", name=name)
+        radio.check()
+        expect(drawer.get_by_role("button", name="确认替换并载入")).to_be_enabled()
+        drawer.get_by_label(name + "版本").select_option(label="v1")
+        expect(drawer).to_contain_text("512 tokens")
+        drawer.get_by_role("button", name="取消").click()
+        expect(page.get_by_text("Lite · lite-5 · 5 个样本")).to_be_visible()
+        page.get_by_role("button", name="切换到标准配置").click()
+        expect(page.get_by_label("GPQA 执行配置", exact=True)).to_be_visible()
+        page.get_by_label("启用 GPQA", exact=True).uncheck()
+        opener.click()
+        radio.hover()
+        radio.press("Space")
+        expect(drawer).to_contain_text("2048 tokens")
+        expect(drawer.get_by_role("button", name="载入所选配置")).to_be_enabled()
+        page.mouse.move(100, 100)
+        page.screenshot(path=artifacts / f"gpqa-picker-{theme}.png")
+        drawer.get_by_role("button", name="载入所选配置").click()
+        expect(page.get_by_text("Lite · lite-5 · 5 个样本")).to_be_visible()
+        assert resolved[-1]["version_id"] == chosen
+        page.screenshot(path=artifacts / f"gpqa-console-{theme}.png")
+        expect(page.get_by_role("button", name="提交测评", exact=True)).to_be_disabled()
+        opener.click()
+        radio.check()
+        drawer.get_by_label(name + "版本").select_option(label="v1")
+        drawer.get_by_role("button", name="确认替换并载入").click()
+        expect(page.get_by_text("Lite · lite-2 · 2 个样本")).to_be_visible()
+        assert resolved[-1]["parameters"]["output"] == 512
+
+        # Save this version into a different configuration. Its first label already uses v2.
+        page.goto(url + "/#config/legacy")
+        page.get_by_label("仅看未绑定模型的历史版本").uncheck()
+        row.get_by_role("button", name="维护配置").click()
+        panel = page.locator(".config-save-panel")
+        selector = panel.get_by_role("combobox")
+        submit = panel.get_by_role("button", name="保存配置", exact=True)
+        selector.select_option(label="新建配置")
+        expect(submit).to_be_disabled()
+        selector.select_option(f"regression-{model}")
+        expect(panel.get_by_placeholder("留空自动使用 v3")).to_be_empty()
+        expect(submit).to_be_enabled()
+        panel.screenshot(path=artifacts / f"save-existing-{theme}.png")
+        with page.expect_response("**/test-configs") as saved:
+            submit.click()
+        assert saved.value.status == 201
+        target = page.get_by_role("row").filter(has_text="GPQA 回归测评")
+        expect(target.get_by_role("combobox")).to_have_value("v3")
+        versions = client.get(
+            prefix + "/test-configs", params={"config_key": f"regression-{model}"}
+        ).json()["data"]
+        added, previous = versions
+        assert added["display_name"] == previous["display_name"] == "GPQA 回归测评"
+        assert added["version"] == 2 and added["version_label"] == "v3"
+        assert added["items"]["GPQA"]["output"] == 2048
+        assert added["manifests"]["GPQA"]["sample_count"] == 5
+        assert previous["id"] == original and previous["version_label"] == "v2"
+        assert previous["items"]["GPQA"]["output"] == 1024
+        assert previous["manifests"]["GPQA"]["sample_count"] == 2
+        expect(row.get_by_role("combobox")).to_have_value("v2")

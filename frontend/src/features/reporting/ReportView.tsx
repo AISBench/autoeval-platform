@@ -1,4 +1,5 @@
 import { measurementLabel } from "../../shared/measurements";
+import type { components } from "../../shared/types/api";
 import { formatAccuracy, formatScore } from "../../shared/format";
 import { ReportHint } from "./ReportHint";
 import { validityLabels } from "../../shared/status";
@@ -50,9 +51,7 @@ type BaselineComparison = {
 };
 
 export type Report = {
-  custom_configurations?: {dataset: string; repeat_index?: number; repeat_count?: number; name: string; version_label: string; revision: string;
-    manifest_id: string; tool_revision: string; target_version_id: string; concurrency: number;
-    differences: {field: string; before: unknown; after: unknown}[]}[];
+  custom_configurations?: components["schemas"]["ReportConfiguration"][];
   task_type?: "accuracy" | "performance" | "other";
   dataset_key?: string;
   execution_kind?: string;
@@ -469,8 +468,15 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
             <span>运行方式 <b>{report.dataset_concurrency == null ? "待确认" : report.dataset_concurrency > 1 ? "并行" : "串行"} · 探索</b></span>
           </div>
           {report.custom_configurations?.map(c => <details key={measurementLabel(c)} className="notice">
-            <summary>{measurementLabel(c)} · 自定义配置 {c.name} · {c.version_label}{c.differences.length > 0 && " · 自定义条件"}</summary>
+            <summary>{measurementLabel(c)} · 自定义配置 {c.name ?? "名称未记录"} · {c.version_label ?? "版本未记录"}{c.differences.length > 0 && " · 自定义条件"}</summary>
+            <p>{[
+              c.scope === "lite" ? "Lite" : c.scope === "full" ? "全量" : null,
+              c.manifest_name, c.sample_count != null && c.sample_count + " 个样本",
+              c.output != null && "输出上限 " + c.output + " tokens",
+              c.temperature != null && "温度 " + c.temperature, c.top_p != null && "Top P " + c.top_p,
+            ].filter(Boolean).join(" · ")}</p>
             <p>标准 {c.revision} · 服务版本 {c.target_version_id} · 样本清单 {c.manifest_id} · 工具 {c.tool_revision} · 实际并发 {c.concurrency}</p>
+            {c.differences_available === false && <p>历史快照未记录标准参数，无法核对差异。</p>}
             {c.differences.map(change => <div key={change.field}>{change.field}：{JSON.stringify(change.before) ?? "未设置"} → {JSON.stringify(change.after)}</div>)}
           </details>)}
           <ReportCharts report={report} datasets={datasets} />

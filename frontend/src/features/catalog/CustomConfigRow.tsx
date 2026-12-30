@@ -11,7 +11,8 @@ export function CustomConfigRow({ profile, version, onSelect, onEdit, onLaunch }
   const meta = profile.versionMeta?.[version];
   const binding = meta?.binding;
   const datasets = Object.entries(profile.data?.[version] || {});
-  const launch = meta?.id && binding?.modelId && datasets.length && datasets.every(([name]) =>
+  const archived = datasets.some(([name]) => binding?.manifests?.[name]?.archived);
+  const launch = !archived && meta?.id && binding?.modelId && datasets.length && datasets.every(([name]) =>
     binding.standards[name] && binding.profiles[name]) ? {
       versionId: meta.id, name: profile.name, versionLabel: version, modelId: binding.modelId,
       scopes: Object.fromEntries(datasets.map(([name, params]) => [name, params.scope])),
@@ -43,15 +44,19 @@ export function CustomConfigRow({ profile, version, onSelect, onEdit, onLaunch }
         {datasets.map(([name, params]) => <li key={name}>
           <strong>{name}</strong>
           {params.scope && <span>{params.scope}</span>}
+          {binding?.manifests?.[name] && <span>{binding.manifests[name].sample_count} 个样本</span>}
           {!binding?.profiles[name] && <span>未绑定清单</span>}
         </li>)}
       </ul> : <span className="muted">无数据集</span>}
     </td>
+    <td data-label="状态"><span className={launch ? "run-status success" : "run-status warning"}>
+      {launch ? "可载入" : archived ? "清单已归档" : "待补全"}
+    </span></td>
     <td className="custom-config-action"><div>
-      <button type="button" className="link" disabled={!launch}
-        title={launch ? `在控制台使用 ${version}` : "请先补全执行绑定并保存为新版本"}
-        onClick={() => launch && onLaunch(launch)}>发起测评</button>
-      <button type="button" className="link" onClick={onEdit}>{launch ? "维护配置" : "补全执行绑定"}</button>
+      {launch && <button type="button" className="link"
+        title={"在控制台使用 " + version}
+        onClick={() => onLaunch(launch)}>发起测评</button>}
+      <button type="button" className="link" onClick={onEdit}>{launch ? "维护配置" : "补全配置"}</button>
     </div></td>
   </tr>;
 }

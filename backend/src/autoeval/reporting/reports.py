@@ -12,7 +12,7 @@ from typing import Any, Literal
 import anyio
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import String, and_, case, cast, func, literal_column, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import SQLAlchemyError
@@ -22,6 +22,7 @@ from autoeval.catalog.benchmarks import compare_baseline
 from autoeval.catalog.dataset_identity import report_dataset
 from autoeval.catalog.datasets import read_manifest, storage
 from autoeval.catalog.models import BenchmarkBaseline
+from autoeval.evaluation.configuration_review import ConfigDifference
 from autoeval.evaluation.models import EvaluationReport
 from autoeval.identity.guards import (
     Principal,
@@ -51,6 +52,30 @@ ADMIN_GUARD = Depends(require_admin)
 USER_GUARD = Depends(require_user)
 
 
+class ReportConfiguration(BaseModel):
+    """Keep the original version and compilation identities on historical reports."""
+
+    model_config = ConfigDict(extra="allow")
+    dataset: str
+    repeat_index: int = 1
+    repeat_count: int = 1
+    name: str | None = None
+    version_label: str | None = None
+    revision: str | None = None
+    manifest_id: str | None = None
+    manifest_name: str | None = None
+    scope: str | None = None
+    sample_count: int | None = None
+    tool_revision: str | None = None
+    target_version_id: str | None = None
+    concurrency: int | None = None
+    output: int | None = None
+    temperature: float | None = None
+    top_p: float | None = None
+    differences_available: bool
+    differences: list[ConfigDifference]
+
+
 class ReportView(BaseModel):
     task_type: Literal["accuracy", "performance", "other"]
     dataset_concurrency: int | None = None
@@ -72,7 +97,7 @@ class ReportView(BaseModel):
     remote_model: Any
     config_version_id: Any = None
     manifest_id: Any = None
-    custom_configurations: list[dict] = Field(default_factory=list)
+    custom_configurations: list[ReportConfiguration] = Field(default_factory=list)
     nomination_conditions: dict
     execution_origin: str
     gate_status: str
