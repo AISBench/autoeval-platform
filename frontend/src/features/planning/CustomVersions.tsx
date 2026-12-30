@@ -1,5 +1,5 @@
-import { LockKeyhole, Search } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { LockKeyhole, Pencil, Search } from "lucide-react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { apiGetOptions, apiPost } from "../../shared/api";
 import type { components } from "../../shared/types/api";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
@@ -51,6 +51,14 @@ type PickerProps = {
   snapshots: (query: string) => ReactNode;
 };
 
+// 编辑时暂时收起抽屉，返回后只预选版本，等用户确认载入。
+export const PickerEditContext = createContext<{
+  editing: boolean;
+  versionId: string;
+  saved: boolean;
+  clear: () => void;
+} | null>(null);
+
 function ParameterPreview({ values }: { values: Record<string, unknown> }) {
   const fields = [
     ["输出上限", values.output != null ? String(values.output) + " tokens" : null],
@@ -66,10 +74,11 @@ function CustomOptions({service, enabled, onApply, query, close}: Omit<PickerPro
   query: string; close: () => void;
 }) {
   const modelId = service?.model_id;
+  const edit = useContext(PickerEditContext);
   const [rows, setRows] = useState<Config[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const [selectedId, setSelectedId] = useState("");
+  const [selectedId, setSelectedId] = useState(edit?.versionId || "");
   const [selectedIds, setSelectedIds] = useState<Record<string, string>>({});
   useEffect(() => {
     if (!modelId) return;
@@ -92,7 +101,7 @@ function CustomOptions({service, enabled, onApply, query, close}: Omit<PickerPro
   }
   const choices = Array.from(groups, ([key, versions]) => {
     versions.sort((a, b) => b.version - a.version);
-    const row = versions.find(v => v.id === selectedIds[key]) || versions[0];
+    const row = versions.find(v => v.id === (selectedIds[key] ?? edit?.versionId)) || versions[0];
     const datasets = Object.keys(row.items);
     const unavailable = datasets.some(d => row.manifests?.[d]?.archived) ? "清单已归档，请另存新版本"
       : !datasets.length || datasets.some(d => !row.profile_bindings?.[d] || !row.standard_inputs?.[d] || !row.manifests?.[d])
@@ -107,6 +116,11 @@ function CustomOptions({service, enabled, onApply, query, close}: Omit<PickerPro
   return <>
     <div className="custom-options" role="radiogroup" aria-label="自定义配置版本">
       {message && <p role={error ? "alert" : "status"}>{message}</p>}
+      {edit?.saved && selectedId === edit.versionId && !query && !loading && !error && <p role="status">
+        {rows.some(row => row.id === edit.versionId)
+          ? "已保存新版本，请确认后载入。"
+          : "新版本已保存，当前模型服务下不可用。请切换到对应的模型服务。"}
+      </p>}
       {choices.map(({key, versions, row, datasets, unavailable}) => {
         const checked = selected?.row.id === row.id;
         return <section key={key} className="custom-choice" data-selected={checked}>
@@ -125,6 +139,10 @@ function CustomOptions({service, enabled, onApply, query, close}: Omit<PickerPro
             }}>
               {versions.map(v => <option key={v.id} value={v.id}>{v.version_label}</option>)}
             </select>
+            <a className="custom-choice-edit" href={"#config/edit/" + encodeURIComponent(row.id)}
+              title={`编辑「${row.display_name}」的 ${row.version_label} 版本`}>
+              <Pencil size={15} aria-hidden="true" />编辑配置
+            </a>
           </div>
           {datasets.map(d => {
             const manifest = row.manifests?.[d];
@@ -156,15 +174,19 @@ function CustomOptions({service, enabled, onApply, query, close}: Omit<PickerPro
 }
 
 export function CustomVersionPicker({service, enabled, onApply, snapshots}: PickerProps) {
+  const edit = useContext(PickerEditContext);
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState("自定义配置");
   const [search, setSearch] = useState("");
   const query = search.trim().toLowerCase();
-  return <ManagementDrawer title="选择配置" open={open} onOpenChange={value => {
+  useEffect(() => { if (edit?.saved) setSearch(""); }, [edit?.saved]);
+  const changeOpen = (value: boolean) => {
+    edit?.clear();
     setOpen(value);
     setTab("自定义配置");
     setSearch("");
-  }}>
+  };
+  return <ManagementDrawer title="选择配置" open={open && !edit?.editing} onOpenChange={changeOpen}>
     <section className="configuration-picker">
       <div className="picker-service"><span className="muted">当前模型服务</span> {service?.service_name || service?.remote_model || "未选择"}</div>
       <div className="tabs configuration-tabs" role="tablist" aria-label="配置来源">
@@ -177,7 +199,7 @@ export function CustomVersionPicker({service, enabled, onApply, snapshots}: Pick
         <input type="search" aria-label="搜索配置名称或版本" placeholder="搜索配置名称或版本" value={search} onChange={e => setSearch(e.target.value)} />
       </div>
       {tab === "自定义配置" ? <CustomOptions key={service?.model_id} service={service} enabled={enabled}
-        query={query} onApply={onApply} close={() => setOpen(false)}/> : snapshots(query)}
+        query={query} onApply={onApply} close={() => changeOpen(false)}/> : snapshots(query)}
     </section>
   </ManagementDrawer>;
 }

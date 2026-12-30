@@ -8,7 +8,7 @@ import { DatasetManifests } from "../features/catalog/DatasetManifests";
 import { ExecutionBindings } from "../features/catalog/ExecutionBindings";
 import { StandardInputs } from "../features/catalog/StandardInputs";
 import { Configurations } from "../features/catalog/Configurations";
-import { useProfiles } from "../features/catalog/useProfiles";
+import { PickerEditContext } from "../features/planning/CustomVersions";
 import { SSHResources } from "../features/resources/SSHResources";
 import { EvaluationConsoleTabs } from "../features/planning/EvaluationConsoleTabs";
 import { EvaluationRuns } from "../features/evaluation/EvaluationRuns";
@@ -64,11 +64,18 @@ const adminMenus = [
 ];
 const allMenus = [...menus, ...adminMenus];
 
+function configVersionToEdit(path: string) {
+  const prefix = "config/edit/";
+  return path.startsWith(prefix) ? path.slice(prefix.length) : "";
+}
+
 export function App() {
   const [initialTarget, setInitialTarget] = useState("");
   const [page, setPage] = useState(location.hash.slice(1) || "console");
   const [configOwner, setConfigOwner] = useState("all");
-  const [profiles, setProfiles] = useProfiles(page === "config" || page.startsWith("config/"), configOwner === "mine");
+  const [pickerEdit, setPickerEdit] = useState<{versionId: string; saved: boolean} | null>(null);
+  const editVersionId = configVersionToEdit(page);
+  const editingFromConsole = Boolean(editVersionId && pickerEdit);
   const [executorFilesEnabled, setExecutorFilesEnabled] = useState(false);
   const [workbenchEnabled, setWorkbenchEnabled] = useState(false);
   const [candidateScoresOpen, setCandidateScoresOpen] = useState(false);
@@ -99,7 +106,13 @@ export function App() {
   useEffect(() => {
     const onHashChange = (event?: HashChangeEvent) => {
       const hash = location.hash.slice(1) || "console";
-      if (hash === "config/legacy") setConfigOwner("all");
+      const versionId = configVersionToEdit(hash);
+      if (hash === "config/legacy" || versionId) setConfigOwner("all");
+      if (versionId && event && (event.oldURL.split("#")[1] || "console") === "console") {
+        setPickerEdit({versionId, saved: false});
+      } else if (hash !== "console") {
+        setPickerEdit(null);
+      }
       if (hash === "config/ssh-pool" || hash === "config/ssh-pool/add") {
         setPoolReturn(history.state?.consoleReturn ?? null);
       } else if (event?.oldURL.split("#")[1]?.startsWith("config/ssh-pool")
@@ -285,10 +298,14 @@ export function App() {
         </header>}
 
         {page === "home" && <Overview go={go} />}
-        {(consolePage || (poolPage && poolReturn)) && <div hidden={!consolePage}>
-          <EvaluationConsoleTabs initialVersion={history.state?.customConfigLaunch} initialTarget={initialTarget} page={consolePage ? page : poolReturn!} go={go} poolRevision={poolRevision} onManagePool={(add) => {
-            openPool(add ? "config/ssh-pool/add" : "config/ssh-pool", page);
-          }} />
+        {(consolePage || editingFromConsole || (poolPage && poolReturn)) && <div hidden={!consolePage}>
+          <PickerEditContext.Provider value={pickerEdit && {
+            ...pickerEdit, editing: editingFromConsole, clear: () => setPickerEdit(null),
+          }}>
+            <EvaluationConsoleTabs initialVersion={history.state?.customConfigLaunch} initialTarget={initialTarget}
+              page={poolPage ? poolReturn! : editingFromConsole ? "console" : page} go={go} poolRevision={poolRevision}
+              onManagePool={(add) => openPool(add ? "config/ssh-pool/add" : "config/ssh-pool", page)} />
+          </PickerEditContext.Provider>
         </div>}
         {poolPage && <SSHResources
           adding={page.endsWith("/add")}
@@ -304,10 +321,17 @@ export function App() {
           {import.meta.env.DEV && <ManagementDrawer title="标准仓输入与版本"><StandardInputs /></ManagementDrawer>}
         </div>}
         {(page === "config" || (page.startsWith("config/") && !poolPage)) && (
-          <Configurations key={page} legacy={page === "config/legacy"} onLaunch={config => {
-            go("console");
-            history.replaceState({ ...history.state, customConfigLaunch: config }, "");
-          }} profiles={profiles} setProfiles={setProfiles} go={go} notify={setToast} owner={configOwner} onOwnerChange={setConfigOwner} />
+          <Configurations key={page} legacy={page === "config/legacy"} editVersionId={editVersionId}
+            onFinishEdit={savedId => {
+              if (location.hash.slice(1) !== page) return;
+              if (!editingFromConsole) { go("console"); return; }
+              if (savedId) setPickerEdit({versionId: savedId, saved: true});
+              history.back();
+            }}
+            onLaunch={config => {
+              go("console");
+              history.replaceState({ ...history.state, customConfigLaunch: config }, "");
+            }} go={go} notify={setToast} owner={configOwner} onOwnerChange={setConfigOwner} />
         )}
         {evaluationPage && (
           <div className="stack evaluation-tasks">

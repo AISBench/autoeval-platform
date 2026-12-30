@@ -50,3 +50,35 @@
   overflow-wrap: anywhere;
   color: var(--error, #b42318);
 }
+
+.config-model-panel {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.config-shared-model { display: grid; gap: 6px; min-width: 0; }
+.config-shared-model label {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  font-weight: 600;
+}
+.config-shared-model select { width: 100%; min-width: 0; font-weight: 400; }
+.config-shared-model small, .config-missing-bindings { margin-left: 142px; }
+.config-model-panel :is(button, select):focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.config-missing-bindings { font-size: 13px; flex-wrap: wrap; }
+.custom-parameter-panel .dataset-execution-binding {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  gap: 12px;
+}
+.dataset-execution-binding h4 { margin: 0; }
+.dataset-execution-binding label { display: grid; min-width: 0; gap: 4px; }
+.dataset-execution-binding select { min-width: 0; width: 100%; }
+@media (max-width: 760px) {
+  .config-shared-model label { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .config-shared-model small, .config-missing-bindings { margin-left: 0; }
+}

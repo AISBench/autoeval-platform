@@ -49,6 +49,8 @@
 .configuration-picker .custom-choice-header label { display: flex; align-items: center; gap: 12px; cursor: pointer; flex: 1; min-width: 0; font-size: 16px; }
 .configuration-picker .custom-choice-header input[type="radio"] { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); flex-shrink: 0; }
 .configuration-picker .custom-choice-header select { max-width: 38%; min-width: 5.5em; width: auto; padding-block: 6px; }
+.custom-choice-edit { display: inline-flex; align-items: center; gap: 5px; color: var(--primary); white-space: nowrap; text-decoration: none; padding-block: 6px; }
+.custom-choice-edit:hover { text-decoration: underline; }
 .custom-choice-data { margin: 6px 0 0 30px; }
 .custom-choice-data > div { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
 .custom-choice-data small { color: var(--muted); }
@@ -63,7 +65,9 @@
 @media (max-width: 620px) {
   .configuration-picker { gap: 10px; }
   .custom-choice { padding: 12px; }
-  .configuration-picker .custom-choice-header label { font-size: 14px; gap: 6px; }
+  .custom-choice-header { flex-wrap: wrap; gap: 8px; }
+  .configuration-picker .custom-choice-header label { flex-basis: 100%; font-size: 14px; gap: 6px; }
+  .configuration-picker .custom-choice-header select { max-width: calc(100% - 7em); }
   .custom-choice-data { margin-left: 0; }
   .custom-preview { grid-template-columns: 1fr 1fr; gap: 8px; }
   .custom-preview div + div { padding: 0; border: 0; }

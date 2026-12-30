@@ -42,7 +42,7 @@ def test_custom_version_survives_standard_batch_and_service_switch(browser_page)
             data = [{"id": "node", "binding_key": "fixture", "host": "fixture.invalid", "port": 22}]
         elif path == "/planning/active-probe":
             data = None
-        elif path == "/test-configs" and "model_asset_id" in route.request.url:
+        elif path == "/test-configs":
             data = [
                 {
                     "id": "v1",
@@ -160,6 +160,19 @@ def test_custom_version_survives_standard_batch_and_service_switch(browser_page)
     expect(drawer).to_contain_text("5 个样本")
     drawer.get_by_role("searchbox").fill("第一版")
     expect(drawer.get_by_label(name + "版本")).to_have_value("v1")
+    edit = drawer.get_by_role("link", name="编辑配置")
+    expect(edit).to_have_attribute("href", "#config/edit/v1")
+    edit.press("Enter")
+    editor = page.get_by_role("dialog", name="配置编辑")
+    expect(editor).to_contain_text("当前版本：第一版")
+    expect(editor.locator(".config-save-fields select")).to_have_value("gpqa")
+    output = editor.locator(".adapter-fields label").filter(has_text="输出长度上限").locator("input")
+    expect(output).to_have_value("2048")
+    output.fill("1234")
+    editor.get_by_role("button", name="取消", exact=True).click()
+    expect(drawer.get_by_role("searchbox")).to_have_value("第一版")
+    expect(drawer).to_contain_text("2048 tokens")
+    assert not resolved and not submitted
     drawer.get_by_role("searchbox").fill("")
     page.screenshot(path=browser_page[2] / "custom-picker.png")
     drawer.get_by_role("button", name="载入所选配置").click()
@@ -182,6 +195,15 @@ def test_custom_version_survives_standard_batch_and_service_switch(browser_page)
     expect(standard.get_by_role("listitem")).to_contain_text("MMMU-Pro")
     expect(standard).to_contain_text("全量 · 10 个样本")
     expect(summary).to_contain_text("2 个数据集 · 4 个作业 · 25 个样本")
+    page.get_by_role("button", name="选择配置", exact=True).click()
+    edit.click()
+    expect(editor).to_contain_text("当前版本：第二版")
+    page.go_back()
+    expect(drawer).to_contain_text("4096 tokens")
+    drawer.get_by_role("button", name="取消", exact=True).click()
+    expect(page.get_by_label("GPQA 测评次数")).to_have_value("3")
+    expect(custom).to_contain_text("版本 第一版")
+    expect(standard).to_contain_text("全量 · 10 个样本")
     service("B")
     expect(page.get_by_text("无适用执行资源")).to_be_visible()
     expect(summary.get_by_text("模型服务", exact=True).locator("..")).to_contain_text("B")
@@ -296,6 +318,12 @@ def test_unbound_history_remains_accessible_after_a_bound_successor(browser_page
     page.get_by_label("规划模型服务", exact=True).click()
     page.get_by_text("服务 A", exact=True).last.click()
     page.get_by_role("button", name="选择配置", exact=True).click()
+    expect(page.get_by_role("radio", name="存量配置")).to_be_disabled()
+    page.get_by_role("link", name="编辑配置", exact=True).click()
+    editor = page.get_by_role("dialog", name="配置编辑")
+    expect(editor).to_contain_text("当前版本：新版")
+    editor.get_by_role("button", name="关闭", exact=True).click()
+    expect(page.get_by_role("button", name="载入所选配置")).to_be_disabled()
     page.get_by_role("link", name="查看并补全历史配置").click()
     expect(page.get_by_label("仅看未绑定模型的历史版本")).to_be_checked()
     expect(page.get_by_label("存量配置版本")).to_have_value("旧版")
@@ -321,6 +349,12 @@ def test_unbound_history_remains_accessible_after_a_bound_successor(browser_page
     assert saved[0]["items"] == config["items"]
     assert saved[0]["standard_inputs"] == {"GPQA": "std"}
     assert saved[0]["profile_bindings"] == {"GPQA": "rule"}
+
+    page.goto(url + "/#config/edit/missing")
+    expect(page.get_by_text("找不到指定的自定义配置版本，请重新选择。")).to_be_visible()
+    expect(page.get_by_role("dialog", name="配置编辑")).to_have_count(0)
+    page.goto(url + "/#config/edit/new")
+    expect(page.get_by_role("dialog", name="配置编辑")).to_contain_text("当前版本：新版")
 
 
 @pytest.mark.parametrize("theme", ["紫色", "金黄色"])
@@ -552,6 +586,118 @@ def test_deepswe_version_with_local_api(browser_page, core_postgres_url, monkeyp
             page.screenshot(path=artifacts / f"pier-console-{theme}.png")
         else:
             page.screenshot(path=artifacts / f"console-{theme}.png", full_page=True)
+
+
+def test_selected_datasets_share_model_and_keep_compatible_rules(browser_page, core_postgres_url):
+    from uuid import UUID
+
+    from fastapi.testclient import TestClient
+    from test_custom_config_versions import seed, seed_dataset
+
+    from autoeval.catalog.models import Asset
+    from autoeval.entrypoints.api import create_app
+    from autoeval.infrastructure.config import Settings
+
+    page, url, artifacts = browser_page
+    app = create_app(Settings(environment="test", auth_mode="local", database_url=core_postgres_url))
+
+    async def seed_pair():
+        sessions = app.state.sessions
+        model, gpqa, _, gpqa_rules = await seed(sessions)
+        async with sessions.begin() as db:
+            name = (await db.get(Asset, UUID(model))).name
+            alias = Asset(kind="model", asset_key=f"provider/{name}", name=name)
+            db.add(alias)
+            await db.flush()
+            alias_id = str(alias.id)
+        deep, deep_rules = await seed_dataset(
+            sessions, name, "DeepSWE", None, None, built_in=True, parent_model=model
+        )
+        return model, alias_id, gpqa, gpqa_rules[0][0], deep, deep_rules[0][0]
+
+    with TestClient(app) as client:
+        model, alias, gpqa, gpqa_rule, deep, deep_rule = client.portal.call(seed_pair)
+        saved = []
+
+        def api(route):
+            request = route.request
+            parsed = urlparse(request.url)
+            path = parsed.path.split("/v1")[-1]
+            if path == "/models":
+                data = [
+                    {"id": model, "name": "测试模型", "model_id": "flash"},
+                    {"id": alias, "name": "测试模型", "model_id": "provider/flash"},
+                ]
+            elif path in {
+                "/auth/me",
+                "/system/capabilities",
+                "/test-configs",
+                "/test-configs/standard-options",
+                "/profiles",
+                "/dataset-manifests",
+            }:
+                response = client.request(
+                    request.method,
+                    parsed.path + "?" + parsed.query,
+                    content=request.post_data,
+                    headers={"Content-Type": "application/json"},
+                )
+                if request.method == "POST":
+                    saved.append(request.post_data_json)
+                route.fulfill(status=response.status_code, json=response.json())
+                return
+            else:
+                data = []
+            route.fulfill(json={"data": data, "next_offset": None})
+
+        page.route("**/api/autoeval/v1/**", api)
+        page.goto(url + "/#config/legacy")
+        page.get_by_role("button", name="新建配置").click()
+        editor = page.get_by_role("dialog", name="配置编辑")
+        shared = editor.get_by_label("配置所属模型", exact=True)
+        expect(shared).to_have_count(1)
+        expect(editor.locator(".workflow-grid").get_by_label("配置所属模型")).to_have_count(0)
+        shared.select_option(model)
+        editor.locator(".adapter-fields select").select_option(label="Lite")
+        editor.get_by_label("GPQA 标准输入").select_option(gpqa)
+        editor.get_by_label("GPQA 执行规则与样本清单").select_option(gpqa_rule)
+        editor.get_by_role("button", name="添加数据集").click()
+        page.get_by_label("选择 DeepSWE", exact=True).check()
+        page.get_by_role("button", name="确认添加").click()
+        expect(editor).to_contain_text("所选 2 个数据集共用此模型")
+        editor.get_by_role("button", name="补全 DeepSWE").click()
+        expect(shared).to_have_value(model)
+        editor.get_by_label("DeepSWE 标准输入").select_option(deep)
+        rule = editor.get_by_label("DeepSWE 执行规则与样本清单")
+        rule.select_option(deep_rule)
+        editor.get_by_placeholder("例如：多模态验证-第三版").fill("共享模型")
+        save = editor.get_by_role("button", name="保存配置", exact=True)
+
+        # The second asset accepts both inputs but cannot use the first asset's private rule.
+        shared.select_option(alias)
+        expect(editor.get_by_label("DeepSWE 标准输入")).to_have_value(deep)
+        expect(rule).to_have_value("")
+        editor.get_by_role("button", name="GPQA", exact=True).click()
+        expect(editor.get_by_label("GPQA 执行规则与样本清单")).to_have_value(gpqa_rule)
+        save.click()
+        expect(editor.get_by_role("alert")).to_have_text("DeepSWE 需选择执行规则与样本清单")
+        expect(rule).to_be_visible()
+        assert not saved
+        editor.screenshot(path=artifacts / "missing-rule.png")
+
+        shared.select_option(model)
+        expect(rule).to_have_value(deep_rule)
+        expect(editor.locator(".config-missing-bindings")).to_have_count(0)
+        editor.screenshot(path=artifacts / "shared-model.png")
+        with page.expect_response("**/test-configs") as created:
+            save.click()
+        assert created.value.status == 201, created.value.text()
+        assert saved[0]["model_asset_id"] == model
+        assert saved[0]["standard_inputs"] == {"GPQA": gpqa, "DeepSWE": deep}
+        assert saved[0]["profile_bindings"] == {"GPQA": gpqa_rule, "DeepSWE": deep_rule}
+        manifests = created.value.json()["data"]["manifests"]
+        assert manifests["GPQA"]["sample_count"] == 5
+        assert manifests["DeepSWE"]["sample_count"] == 7
 
 
 def test_new_drawer_service_keeps_unbound_launch_for_same_model(browser_page):
@@ -804,3 +950,37 @@ def test_gpqa_picker_with_bound_versions(browser_page, core_postgres_url, theme)
         assert previous["items"]["GPQA"]["output"] == 1024
         assert previous["manifests"]["GPQA"]["sample_count"] == 2
         expect(row.get_by_role("combobox")).to_have_value("v2")
+
+        # Saving a new version must not replace the pinned console input.
+        row.get_by_role("button", name="发起测评").click()
+        expect(page.get_by_text("Lite · lite-5 · 5 个样本")).to_be_visible()
+        page.get_by_label("GPQA 测评次数").fill("3")
+        opener.click()
+        drawer.get_by_role("searchbox").fill("v2")
+        card = drawer.locator(".custom-choice").filter(has_text=name)
+        edit = card.get_by_role("link", name="编辑配置")
+        expect(edit).to_have_attribute("href", f"#config/edit/{chosen}")
+        edit.hover()
+        edit.press("Enter")
+        editor = page.get_by_role("dialog", name="配置编辑")
+        expect(editor).to_contain_text("当前版本：v2")
+        expect(editor.get_by_label("GPQA 执行规则与样本清单")).to_have_value(rules[0][0])
+        output = editor.locator(".adapter-fields label").filter(has_text="输出长度上限")
+        expect(output.locator("input")).to_have_value("2048")
+        output.locator("input").fill("8192")
+        editor.screenshot(path=artifacts / f"edit-version-{theme}.png")
+        with page.expect_response("**/test-configs") as saved:
+            submit.click()
+        saved_id = saved.value.json()["data"]["id"]
+        expect(drawer.get_by_role("searchbox")).to_have_value("")
+        expect(drawer.get_by_label(name + "版本")).to_have_value(saved_id)
+        expect(radio).to_be_checked()
+        expect(card).to_contain_text("8192 tokens")
+        drawer.screenshot(path=artifacts / f"saved-version-{theme}.png")
+        expect(card).to_contain_text("5 个样本")
+        assert resolved[-1]["version_id"] == chosen
+        drawer.get_by_role("button", name="确认替换并载入").click()
+        expect(page.get_by_label("GPQA 测评次数")).to_have_value("3")
+        expect(page.get_by_text("Lite · lite-5 · 5 个样本")).to_be_visible()
+        assert resolved[-1]["version_id"] == saved_id
+        assert resolved[-1]["parameters"]["output"] == 8192
