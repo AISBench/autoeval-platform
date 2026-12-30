@@ -482,6 +482,63 @@ async def test_performance_submission_and_report_catalog_postgres(tmp_path, monk
                 assert narrowed["filters"]["creators"] == [creator_name]
                 assert narrowed["filters"]["datasets"] == ["Synthetic"]
 
+                # 历史单数据集报告：摘要不含 dataset_results 时列表按样本前缀显示 GPQA-Diamond。
+                async with sessions() as session, session.begin():
+                    legacy_run = EvaluationRun(
+                        trigger_scope=trigger_scope,
+                        idempotency_key="legacy-diamond-report",
+                        request_hash="1" * 64,
+                        state="completed",
+                        run_mode="exploration",
+                        created_by="local:operator:fixture",
+                    )
+                    session.add(legacy_run)
+                    await session.flush()
+                    legacy_snapshot = RunSnapshot(
+                        run_id=legacy_run.id,
+                        schema_version="task-report.v1",
+                        canonical_body={
+                            "schema_version": "task-report.v1",
+                            "remote_model": "fixture",
+                            "dataset_key": "GPQA",
+                            "task_type": "accuracy",
+                            "manifest_sha256": "a" * 64,
+                            "tool": {"revision": "fixture-v1"},
+                            "parameters": {
+                                "output": 1,
+                                "concurrency": 1,
+                                "temperature": 0,
+                                "top_p": 1,
+                                "scope": "full",
+                            },
+                            "samples": [{"sample_id": "gpqa_diamond:0"}],
+                            "inputs": {"tasks": []},
+                        },
+                        sha256=uuid.uuid4().hex * 2,
+                    )
+                    session.add(legacy_snapshot)
+                    session.add(
+                        EvaluationReport(
+                            run_id=legacy_run.id,
+                            validity=current.validity,
+                            snapshot_sha256=legacy_snapshot.sha256,
+                            summary={
+                                k: v
+                                for k, v in current.summary.items()
+                                if k != "dataset_results"
+                            },
+                            object_key=current.object_key,
+                            sha256=current.sha256,
+                            execution_origin=current.execution_origin,
+                        )
+                    )
+                legacy = (await client.get(url, params={"dataset": "GPQA-Diamond"})).json()
+                assert legacy["total"] == 1
+                assert legacy["data"][0]["run_id"] == str(legacy_run.id)
+                assert legacy["data"][0]["dataset_key"] == "GPQA-Diamond"
+                assert "GPQA-Diamond" in legacy["filters"]["datasets"]
+                assert "GPQA" in legacy["filters"]["datasets"]
+
                 from types import SimpleNamespace
                 from unittest.mock import AsyncMock
 

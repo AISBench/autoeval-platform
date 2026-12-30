@@ -148,8 +148,63 @@ def report_result_datasets():
     return dataset_array(EvaluationReport.summary["dataset_results"])
 
 
+SAMPLE_ID_PATH = literal_column("'$[*].sample_id'::jsonpath")
+NON_DIAMOND_SAMPLE_PATH = literal_column(
+    "'$[*].sample_id ? (@ == null || !(@ like_regex \"^gpqa_diamond:\"))'::jsonpath"
+)
+MISSING_RESULT_NAME_PATH = literal_column(
+    "'$.dataset_results[*] ? (!(exists (@.dataset_key)) || @.dataset_key == null"
+    " || @.dataset_key == \"\")'::jsonpath"
+)
+
+
+def snapshot_samples():
+    """报告样本：顶层 samples 为空且只有一个任务时取该任务的样本。"""
+    body = RunSnapshot.canonical_body
+    top = dataset_array(body["samples"])
+    return case(
+        (
+            func.jsonb_array_length(top) == 0,
+            dataset_array(body["inputs"]["tasks"][0]["samples"]),
+        ),
+        else_=top,
+    )
+
+
+def derived_report_dataset():
+    """历史报告在列表中的显示名，复用 report_dataset() 的样本前缀推导规则。
+
+    归档摘要缺失或含空名称且快照带 parameters 时，列表使用推导名，
+    数据集选项与筛选条件需跟随同一名称，否则按显示名选不到该报告。
+    """
+    body = RunSnapshot.canonical_body
+    samples = snapshot_samples()
+    diamond = and_(
+        func.jsonb_array_length(samples) > 0,
+        func.jsonb_array_length(func.jsonb_path_query_array(samples, SAMPLE_ID_PATH))
+        == func.jsonb_array_length(samples),
+        ~func.jsonb_path_exists(samples, NON_DIAMOND_SAMPLE_PATH),
+    )
+    name = case(
+        (
+            body["dataset_key"].astext.in_(("AutomationBench", "MMMU-Pro", "DeepSWE")),
+            body["dataset_key"].astext,
+        ),
+        (diamond, "GPQA-Diamond"),
+        else_="GPQA",
+    )
+    missing = and_(
+        body.has_key("parameters"),
+        or_(
+            func.jsonb_array_length(report_result_datasets()) == 0,
+            func.jsonb_path_exists(EvaluationReport.summary, MISSING_RESULT_NAME_PATH),
+        ),
+    )
+    return case((missing, name), else_=None)
+
+
 def report_dataset_condition(dataset: str):
-    """按数据集名称筛选：匹配归档摘要、冻结任务与根数据集标识。"""
+    """按数据集名称筛选：匹配归档摘要、冻结任务、根数据集标识与历史推导名。"""
     result_item = (
         func.jsonb_array_elements(report_result_datasets())
         .table_valued("value")
@@ -166,6 +221,7 @@ def report_dataset_condition(dataset: str):
         RunSnapshot.canonical_body["dataset_key"].astext == dataset,
         select(1).select_from(result_item).where(result_name == dataset).exists(),
         select(1).select_from(task_item).where(task_name == dataset).exists(),
+        derived_report_dataset() == dataset,
     )
 
 
@@ -293,6 +349,7 @@ async def catalog(
                         String,
                     ),
                     RunSnapshot.canonical_body["dataset_key"].astext,
+                    derived_report_dataset(),
                 ).distinct()
             )).all()
             filters = {

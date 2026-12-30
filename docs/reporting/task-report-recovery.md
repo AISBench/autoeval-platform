@@ -101,4 +101,4 @@ python -m autoeval.reporting.recover_results RUN_UUID --recover-mounted-output -
 
 ## 报告列表与证据校验
 
-报告管理和首页通过 `GET /api/autoeval/v1/reports?summary_only=true&evidence_check=deferred` 读取归档摘要。列表中的归档准确率对应报告生成时的成绩，证据状态为 `not_checked`（待校验）。详情和录入有效历史时会实时读取并核验证据。默认查询模式 `live` 返回当前校验结果，数据工作台继续使用该模式。列表还支持 `creator`（创建人登录名）和 `dataset`（数据集名称）筛选；`filters.creators` 与 `filters.datasets` 返回当前范围内的可选项，数据集名称取自归档摘要、冻结任务与根数据集标识。
+报告管理和首页通过 `GET /api/autoeval/v1/reports?summary_only=true&evidence_check=deferred` 读取归档摘要。列表中的归档准确率对应报告生成时的成绩，证据状态为 `not_checked`（待校验）。详情和录入有效历史时会实时读取并核验证据。默认查询模式 `live` 返回当前校验结果，数据工作台继续使用该模式。列表还支持 `creator`（创建人登录名）和 `dataset`（数据集名称）筛选；`filters.creators` 与 `filters.datasets` 返回当前范围内的可选项，数据集名称取自归档摘要、冻结任务与根数据集标识；历史单数据集报告缺少归档摘要时，选项与筛选沿用列表显示名，按样本前缀推导为 GPQA-Diamond。
