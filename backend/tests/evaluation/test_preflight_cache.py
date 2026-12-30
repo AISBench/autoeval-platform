@@ -1,4 +1,5 @@
 import json
+import sys
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -905,15 +906,50 @@ def test_collect_native_files_ignores_only_budget_overflow():
     assert planning_runtime._collect_native_files(lambda *_: 1 / 0, "output", None) == []
 
 
-def test_collect_native_files_real_budget_overflow(tmp_path):
+@pytest.mark.parametrize("oversized", [False, True])
+def test_execute_preserves_unified_score_when_native_files_exceed_budget(
+    tmp_path, monkeypatch, oversized
+):
+    monkeypatch.delenv("AE_JOB_OUTPUT_DIR", raising=False)
+    monkeypatch.setitem(sys.modules, "native_predictions", native_predictions)
+    monkeypatch.setattr(planning_runtime, "package_available", lambda _: True)
+    monkeypatch.setattr(planning_runtime, "tool_available", lambda _: ("a" * 40, [], []))
+    monkeypatch.setattr(planning_runtime, "adaptor_options", lambda _: [])
+    completed = SimpleNamespace(pid=123, returncode=0, poll=lambda: 0)
+    monkeypatch.setattr(planning_runtime.subprocess, "Popen", lambda *a, **kw: completed)
+    (tmp_path / "credential.json").write_text(json.dumps({"value": "fixture-key"}))
     output = tmp_path / "output"
     predictions = output / "predictions" / "model"
     predictions.mkdir(parents=True)
-    (predictions / "mmmu_pro.jsonl").write_bytes(b"x" * (12 * 1024 * 1024 + 1))
-    contract = {"model_abbr": "model", "case_ids": ["a"]}
-    assert (
-        planning_runtime._collect_native_files(
-            native_predictions.collect, output, contract
-        )
-        == []
-    )
+    row = {"id": "a", "data_abbr": "mmmu_pro", "success": True, "prediction": "A"}
+    path = predictions / "mmmu_pro.jsonl"
+    path.write_text(json.dumps(row))
+    if oversized:
+        with path.open("ab") as stream:
+            stream.truncate(12 * 1024 * 1024 + 1)
+    case = {"case_id": "a", "score": 1}
+    (output / "unified_result.json").write_text(json.dumps({"cases": [case]}))
+    spec = {
+        "kind": "adaptor",
+        "tool": {"revision": "a" * 40},
+        "credential": {},
+        "compilation": {
+            "adaptor_revision": planning_runtime.ADAPTOR_REVISION,
+            "config": {"subcommand": "llm_accuracy", "params": {}},
+        },
+        "case_contract": {
+            "model_abbr": "model",
+            "dataset_abbr": "mmmu_pro",
+            "case_ids": ["a"],
+            "sample_ids": {"a": "sample-a"},
+        },
+    }
+    result = planning_runtime.execute(tmp_path, spec)
+    assert result["tool_exit_code"] == 0 and result["diagnostic"] is None
+    (actual,) = result["unified_result"]["cases"]
+    if oversized:
+        assert result["native_files"] == []
+        assert actual == case
+    else:
+        assert len(result["native_files"]) == 1
+        assert actual["score"] == 1 and actual["observed_replies"][0]["kind"] == "answer"

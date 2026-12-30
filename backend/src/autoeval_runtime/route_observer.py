@@ -182,17 +182,21 @@ def patch(task_base, inferencer, model, folder, contract, target):
                     )
                 except Exception:  # noqa: BLE001 - telemetry must not change execution
                     failed(folder)
-            if values is not None:
-                sequence = next(serial)
-                emit({"index": sample[0], "values": values, "sequence": sequence})
-            returned = False
+            if values is None:
+                return await send(self, request_body, output)
+            sequence = next(serial)
+            emit({"index": sample[0], "values": values, "sequence": sequence})
+            succeeded = False
             try:
                 result = await send(self, request_body, output)
-                returned = True
+                # AISBench can return normally after a non-200 response.
+                try:
+                    succeeded = getattr(output, "success", None) is True
+                except Exception:  # noqa: BLE001 - telemetry must not change execution
+                    failed(folder)
                 return result
             finally:
-                if values is not None:
-                    emit({"completion": sequence, "returned": returned})
+                emit({"completion": sequence, "returned": succeeded})
 
         return wrapped
 

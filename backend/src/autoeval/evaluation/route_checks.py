@@ -314,14 +314,16 @@ async def observe(sessions, settings, run_id, job, progress, *, terminal=False):
     ):
         return
     raw = progress.pop("route_observation", None)
-    if not raw:
-        if terminal:
-            await record(sessions, run_id, job, "observation_failed", stage="observer")
+    if not raw and not terminal:
         return
     try:
-        evidence = sanitize(raw, len(job.payload["samples"]))
         async with sessions() as session:
             sent, _ = await decisions(session, run_id, job.id)
+        if not raw:
+            if sent.get("observed") is True:
+                await record(sessions, run_id, job, "observation_failed", stage="observer")
+            return
+        evidence = sanitize(raw, len(job.payload["samples"]))
         result = compare(job.payload, sent, evidence, "live")
         if result.affected_samples:
             await record(
@@ -365,6 +367,9 @@ async def observe(sessions, settings, run_id, job, progress, *, terminal=False):
                 .on_conflict_do_nothing()
             )
     except Exception:  # noqa: BLE001 - telemetry must not change execution
+        if not raw:
+            logger.warning("Route dispatch decision unavailable job=%s", job.id)
+            return
         await record(
             sessions, run_id, job, "observation_failed", stage="archive" if terminal else "observer"
         )

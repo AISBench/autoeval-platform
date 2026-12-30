@@ -100,8 +100,8 @@ def test_compare_all_requests_and_missing_evidence(dataset):
         route.sanitize(data, 1)
 
 
-@pytest.mark.asyncio
-async def test_task_hooks_preserve_warmup_requests_errors_and_dispatch(tmp_path):
+@pytest.fixture
+def chat_hooks(tmp_path):
     class BaseTask:
         def __init__(self):
             self.concurrency = 8
@@ -121,13 +121,16 @@ async def test_task_hooks_preserve_warmup_requests_errors_and_dispatch(tmp_path)
             await asyncio.sleep(0)
             if output == "raise":
                 raise RuntimeError("native error")
+            if hasattr(output, "status"):
+                output.success = output.status == 200
             return request_body
 
         stream_infer = text_infer
 
     class Infer:
         async def do_request(self, data):
-            return await Chat().stream_infer(data["body"], data.get("output"))
+            send = Chat().stream_infer if data.get("stream", True) else Chat().text_infer
+            return await send(data["body"], data.get("output", SimpleNamespace(status=200)))
 
         async def warmup(self, data):
             return await self.do_request(data)
@@ -145,6 +148,31 @@ async def test_task_hooks_preserve_warmup_requests_errors_and_dispatch(tmp_path)
         "api_key": SECRET,
     }
     sample = {"index": 0, "data_abbr": "GPQA_diamond", "body": body}
+    return infer, Chat, calls, sample
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("status", [200, 402, None])
+async def test_route_requires_explicit_send_success(tmp_path, chat_hooks, stream, status):
+    infer, _, calls, sample = chat_hooks
+    output = SimpleNamespace(status=status) if status else SimpleNamespace()
+    assert await infer.do_request({**sample, "stream": stream, "output": output}) is sample["body"]
+    assert calls == [sample["body"]]
+    payload = task()
+    payload["samples"] = [{}]
+    sent = route.expected(payload, FROZEN, payload["compilation"])
+    data = route.sanitize(observer.snapshot(tmp_path, 1, final=True), 1)
+    result = route.compare(payload, sent, data, "archive")
+    assert result.requests == 1 and result.affected_samples == 0
+    assert result.send_errors == (0 if status == 200 else 1)
+    assert result.status == ("matched" if status == 200 else "pending")
+
+
+@pytest.mark.asyncio
+async def test_task_hooks_preserve_warmup_requests_errors_and_dispatch(tmp_path, chat_hooks):
+    infer, Chat, calls, sample = chat_hooks
+    body = sample["body"]
     assert await infer.warmup(sample) is body
     assert not observer.snapshot(tmp_path, 2)["groups"]
     result = await asyncio.gather(
@@ -160,7 +188,7 @@ async def test_task_hooks_preserve_warmup_requests_errors_and_dispatch(tmp_path)
     assert data["allocation"]["workers"] == [4, 4]
     assert [g["requests"] for g in data["groups"]] == [2, 1]
     assert [g["values"]["service"] for g in data["groups"]] == [True, False]
-    assert data["groups"][1]["errors"] == 1
+    assert [g["errors"] for g in data["groups"]] == [0, 1]
     all_text = log.getvalue().decode() + "".join(p.read_text() for p in tmp_path.glob("*.jsonl"))
     assert not any(secret in all_text for secret in [SECRET, "image:data", "invalid", "messages"])
     assert all_text.count("[AISBench route]") == 2
@@ -184,6 +212,50 @@ def test_bad_data_and_disabled_observation():
     for invalid in [True, "nan", "inf", None, {}]:
         assert observer.numeric(invalid) is None
     assert observer.numeric("0") == 0
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_missing_terminal_evidence_uses_dispatch_setting(core_postgres_url, enabled):
+    settings = Settings(environment="test", auth_mode="local", database_url=core_postgres_url)
+    app = create_app(settings)
+    run_id, job_id = uuid4(), uuid4()
+    payload = task()
+
+    async def finish():
+        sessions = app.state.sessions
+        async with sessions() as session, session.begin():
+            session.add(
+                EvaluationRun(
+                    id=run_id,
+                    state="running",
+                    created_by="fixture",
+                    trigger_scope="local-operator:orchestration",
+                    idempotency_key=str(run_id),
+                    request_hash="c" * 64,
+                    run_mode="exploration",
+                )
+            )
+            await session.flush()
+            job = DatasetExecution(
+                id=job_id, run_id=run_id, task_id=str(job_id), state="succeeded", payload=payload
+            )
+            session.add(job)
+            sent = route.expected(payload, FROZEN, payload["compilation"])
+            await route.append(session, run_id, job_id, "routed", {**sent, "observed": enabled})
+        # The worker may have restarted with a different setting after dispatch.
+        settings.route_observation_enabled = not enabled
+        await route.observe(sessions, settings, run_id, job, {"job_id": str(job_id)}, terminal=True)
+
+    with TestClient(app) as client:
+        client.portal.call(finish)
+        base = f"/api/autoeval/v1/evaluation-tasks/{run_id}"
+        events = client.get(base + f"/route-events?job_id={job_id}").json()["data"]
+        check = client.get(base + f"/jobs/{job_id}/route-check").json()["data"]
+        assert check["status"] == "pending"
+        assert check["observation_failed"] is enabled
+        assert [e["kind"] for e in events] == (
+            ["routed", "observation_failed"] if enabled else ["routed"]
+        )
 
 
 def test_job_events_and_archive(core_postgres_url, monkeypatch):

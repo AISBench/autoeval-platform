@@ -2314,6 +2314,7 @@ def execute(folder, spec):
             diagnostic = diagnostic.replace(key, "[REDACTED]")
         result, size = read_unified_result(output, key)
         restore_accuracy_indices(result, contract)
+        native_files = _collect_native_files(collect, output, contract)
         if spec.get("harbor_dispatch_contract"):
             # A diagnostic read cannot invalidate a completed tool result.
             try:
@@ -2326,7 +2327,7 @@ def execute(folder, spec):
                 if trial in trials:
                     case["observed_replies"] = trials[trial]
         elif contract:
-            native = selected(collect(output, contract), contract)
+            native = selected(native_files, contract)
             for case in result.get("cases", []):
                 match = native.get(str(case.get("case_id")))
                 if match:
@@ -2334,7 +2335,6 @@ def execute(folder, spec):
                     case["observed_replies"] = [reply({**case, **row}, row.get("success") is True)]
         if config.get("subcommand") in {"harbor_agent", "pier_agent"}:
             attach_harbor_evidence(output, result, max(0, 12 * 1024 * 1024 - size), key)
-        native_files = _collect_native_files(collect, output, contract)
         if completed.returncode:
             result_diagnostic = diagnostic
         elif contract and contract["case_ids"] and not result.get("cases") and not native_files:
