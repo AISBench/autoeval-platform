@@ -31,6 +31,7 @@ def test_one_head_includes_published_lineages_and_asset_scope():
     scripts = ScriptDirectory.from_config(config)
     (head,) = scripts.get_heads()
     revisions = [r.revision for r in scripts.walk_revisions(head=head)]
+    assert {"0066_merge_metrics_custom", "0064_job_route_events"} <= set(revisions)
     assert {"0063_merge_custom_asset", "0065_merge_metrics_planner"} <= set(revisions)
     assert revisions.count("0055_target_versions") == 1
     assert {"0061_merge_runtime_custom", "0062_merge_reviews_targets"} <= set(revisions)

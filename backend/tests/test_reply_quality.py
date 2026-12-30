@@ -653,8 +653,8 @@ async def test_harbor_scan_to_published_sample_ids(tmp_path, monkeypatch, subcom
     )
 
     def command(args):
-        path = root / "progress.json" if args[-1].endswith(".json") else root
-        return subprocess.check_output([sys.executable, "-c", args[-2], str(path)])
+        assert args[-1] == "--poll" and args[-2].endswith("/" + root.name)
+        return subprocess.check_output([sys.executable, "-c", args[-3], str(root), args[-1]])
 
     adapter = SimpleNamespace(container_id="fixture", command=command)
     job = SimpleNamespace(submission_key=str(child.id))

@@ -141,9 +141,15 @@ async def test_poll_reads_live_verifier_and_result_files_in_one_command(tmp_path
     root = tmp_path / job.submission_key
     write_json(root / "spec.json", {"compilation": {"config": {"subcommand": "harbor_agent"}}})
     stage = {"planned_ids": ["x"], "events": [], "status": "running"}
+    replies = [{"sample": "x", "trial": "trial-x", "attempt": 1, "replies": []}]
     write_json(
         root / "progress.json",
-        {"job_id": root.name, "stage": "tool_running", "stages": {"judging": stage}},
+        {
+            "job_id": root.name,
+            "stage": "tool_running",
+            "stages": {"judging": stage},
+            "answer_observations": replies,
+        },
     )
 
     def command(argv):
@@ -156,6 +162,7 @@ async def test_poll_reads_live_verifier_and_result_files_in_one_command(tmp_path
     assert result["source"] == "harbor_result_files"
     assert result["finish_count"] == 0
     assert result["stages"]["judging"] == stage
+    assert result["answer_observations"] == replies
     (root / "spec.json").unlink()
     other = {"job_id": root.name, "source": "aisbench_native_predictions", "finish_count": 1}
     write_json(root / "progress.json", other)

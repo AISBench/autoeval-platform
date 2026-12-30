@@ -101,8 +101,17 @@ async def submit_follow_up(
             )
             or 0
         )
+        from autoeval.evaluation.route_checks import freeze, supported
+        from autoeval.infrastructure.models import RunSnapshot
+
+        frozen = {}
+        if any(map(supported, scope.shards)):
+            frozen = await session.scalar(
+                select(RunSnapshot.canonical_body).where(RunSnapshot.run_id == run_id)
+            ) or {}
         for position, payload in enumerate(scope.shards):
             shard_id = uuid.uuid4()
+            await freeze(session, run_id, shard_id, payload, frozen, successor.number)
             session.add(
                 ExecutionShard(
                     id=shard_id,

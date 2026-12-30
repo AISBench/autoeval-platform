@@ -198,7 +198,7 @@ if live.get("job_id") == root.name:
         native = phases.get(phase, {})
         if not native.get("status") or stage.get("status") in ("succeeded", "failed", "timeout", "cancelled"):
             payload.setdefault("stages", {})[phase] = stage
-    for field in ("observed_at", "snapshot_kind", "tool_exit_code", "answer_observations"):
+    for field in ("observed_at", "snapshot_kind", "tool_exit_code", "answer_observations", "route_observation"):
         if field in live:
             payload[field] = live[field]
 print(json.dumps(payload))
@@ -271,6 +271,7 @@ def runtime_files():
         "process_counts.py": RUNTIME.with_name("process_counts.py").read_bytes(),
         "automation_pier.py": RUNTIME.with_name("automation_pier.py").read_bytes(),
         "process_observer.py": RUNTIME.with_name("process_observer.py").read_bytes(),
+        "route_observer.py": RUNTIME.with_name("route_observer.py").read_bytes(),
         "sample_dispatch.py": RUNTIME.with_name("sample_dispatch.py").read_bytes(),
         **planner_package_files(),
     }

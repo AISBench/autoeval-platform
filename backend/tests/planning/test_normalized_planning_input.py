@@ -557,6 +557,7 @@ def test_create_run_accepts_normalized_plan_payload_and_rejects_changed_inputs(m
     class _Session:
         def __init__(self):
             self.added = []
+            self.execute = AsyncMock()
 
         async def scalar(self, _statement):
             return None
