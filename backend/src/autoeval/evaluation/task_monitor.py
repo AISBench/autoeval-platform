@@ -225,6 +225,9 @@ def normalize(task, identity, source, observed_at, *, snapshot_kind="live"):
         else None,
         "tool_status": status,
         "finish_count": finished,
+        "finished_sample_ids": task.get("finished_sample_ids")
+        if source in {"harbor_result_files", "pier_result_files"}
+        else None,
         "total_count": total,
         "cases": result_cases,
         "score_count": score_count,
@@ -359,6 +362,7 @@ async def save_observation(sessions, settings, binding_id, task, source, observe
             for k in [
                 "tool_status",
                 "finish_count",
+                "finished_sample_ids",
                 "total_count",
                 "cases",
                 "score_count",
@@ -370,6 +374,14 @@ async def save_observation(sessions, settings, binding_id, task, source, observe
                 "diagnostics",
             ]
         )
+        prior_replies = (binding.latest or {}).get("answer_observations", [])
+        if task.get("answer_observations") or prior_replies:
+            from autoeval.evaluation.reply_quality import merge_observations
+
+            projection["answer_observations"] = merge_observations(
+                prior_replies, task.get("answer_observations", []), observed_at
+            )
+            changed = changed or projection["answer_observations"] != prior_replies
         if changed:
             raw = canonical_manifest(
                 {

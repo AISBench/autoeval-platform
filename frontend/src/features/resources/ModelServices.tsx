@@ -4,8 +4,8 @@ import { apiGetOptions, apiPost } from "../../shared/api";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { serviceLabel, serviceLabels, type ServiceKind } from "./serviceKind";
 import { ServiceBindings } from "./ServiceBindings";
-type Service = { service_kind?: ServiceKind | null; id: string; service_name: string; model_key: string; model_version: string; remote_model: string; base_url: string; archived: boolean };
-export function ModelServices({ onUse }: { onUse?: (id: string) => void }) {
+type Service = { model_id?: string; service_kind?: ServiceKind | null; id: string; service_name: string; model_key: string; model_version: string; remote_model: string; base_url: string; archived: boolean };
+export function ModelServices({ onUse }: { onUse?: (id: string, modelId?: string) => void }) {
   const [rows, setRows] = useState<Service[]>([]); const [message, setMessage] = useState(""); const [query, setQuery] = useState(""); const [revision, setRevision] = useState(0); const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState("");
   const [editError, setEditError] = useState("");
@@ -54,6 +54,6 @@ export function ModelServices({ onUse }: { onUse?: (id: string) => void }) {
         } finally {
           setBusy(false);
         }
-      }}><label>服务名称<input name="name" required maxLength={128} defaultValue={row.service_name} /></label><label>服务来源<select name="kind" defaultValue={row.service_kind || ""}>{!row.service_kind && <option value="">待确认</option>}<option value="local">{serviceLabels.local}</option><option value="official">{serviceLabels.official}</option></select></label>{editError && <p role="alert">{editError}</p>}<button disabled={busy}>保存</button></form></ManagementDrawer><button disabled={busy} onClick={() => void act(() => update(row, row.service_name, true))}>删除</button><button type="button" onClick={() => onUse ? onUse(row.id) : location.assign(`#evaluate?target=${encodeURIComponent(row.id)}`)}>用于测评</button></td></tr>)}{listState === "failed" && <tr><td colSpan={7} role="alert">服务列表加载失败 <button type="button" onClick={() => setRevision(v => v + 1)}>重试</button></td></tr>}
+      }}><label>服务名称<input name="name" required maxLength={128} defaultValue={row.service_name} /></label><label>服务来源<select name="kind" defaultValue={row.service_kind || ""}>{!row.service_kind && <option value="">待确认</option>}<option value="local">{serviceLabels.local}</option><option value="official">{serviceLabels.official}</option></select></label>{editError && <p role="alert">{editError}</p>}<button disabled={busy}>保存</button></form></ManagementDrawer><button disabled={busy} onClick={() => void act(() => update(row, row.service_name, true))}>删除</button><button type="button" onClick={() => onUse ? onUse(row.id, row.model_id) : location.assign(`#evaluate?target=${encodeURIComponent(row.id)}`)}>用于测评</button></td></tr>)}{listState === "failed" && <tr><td colSpan={7} role="alert">服务列表加载失败 <button type="button" onClick={() => setRevision(v => v + 1)}>重试</button></td></tr>}
       {visibleRows.length === 0 && listState !== "failed" && <tr><td colSpan={7} role="status">{listState === "loading" ? "正在加载服务…" : "暂无匹配的模型服务"}</td></tr>}</tbody></table></div></section>;
 }

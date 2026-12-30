@@ -164,6 +164,7 @@ observed_scores = [
 payload = {
     'job_id': root.name,
     'source': 'harbor_result_files' if subcommand == 'harbor_agent' else 'pier_result_files',
+    'finished_case_ids': sorted(states),
     'finish_count': len(states), 'total_count': len(expected) or None,
     'observed_at': datetime.now(timezone.utc).isoformat(), 'snapshot_kind': 'live',
     'cases': cases,
@@ -192,7 +193,13 @@ def planner_package_files():
 def runtime_files():
     """Ship exact calculation and validation source without importing the API in containers."""
     source = (PACKAGE_ROOT / "catalog" / "standard_compilation.py").read_text(encoding="utf-8")
-    names = {"COMMON", "ACCURACY", "AGENT", "digest", "leaves", "validate_config", "reject_secrets"}
+    from autoeval.catalog.adaptor_versions import RUNTIME_FIELDS
+
+    names = {
+        "COMMON", "ACCURACY", "AGENT", "PIER_TOOL_FIELDS", "PIER_PLATFORM_FIELDS", "PIER",
+        "SUBCOMMAND_ALLOWED", "TOOL_BY_SUBCOMMAND", "digest", "leaves", "validate_config",
+        "reject_secrets", "compilation_fields",
+    }
     pieces = []
     for node in ast.parse(source).body:
         name = getattr(node, "name", None)
@@ -201,10 +208,12 @@ def runtime_files():
         if name in names:
             pieces.append(ast.get_source_segment(source, node))
     contract = "import hashlib\nimport json\n" + "\n\n".join(pieces)
+    contract += f"\nRUNTIME_FIELDS = set({sorted(RUNTIME_FIELDS)!r})\n"
     engine = (
         Path(__file__)
         .with_name("planning_engine.py")
         .read_text(encoding="utf-8")
+        .replace("from autoeval.catalog.standard_compilation import", "from planning_contract import")
         .replace("from autoeval.catalog.standard_inputs import", "from planning_contract import")
         .replace("from autoeval.evaluation.repetitions import", "from repetitions import")
     )
@@ -216,6 +225,8 @@ def runtime_files():
         "planning_calculation.py": engine.encode(),
         "repetitions.py": (PACKAGE_ROOT / "evaluation" / "repetitions.py").read_bytes(),
         "planning_contract.py": contract.encode(),
+        "trial_replies.py": RUNTIME.with_name("trial_replies.py").read_bytes(),
+        "answer_quality.py": RUNTIME.with_name("answer_quality.py").read_bytes(),
         "native_predictions.py": RUNTIME.with_name("native_predictions.py").read_bytes(),
         "aisbench_native.py": RUNTIME.with_name("aisbench_native.py").read_bytes(),
         "sample_dispatch.py": RUNTIME.with_name("sample_dispatch.py").read_bytes(),
@@ -248,7 +259,7 @@ async def read_container_progress(adapter, job):
             adapter.command,
             ["exec", adapter.container_id, "python3", "-c", script, root + "/" + key],
         )
-        value = json.loads(extra)
+        value = {**json.loads(extra), "answer_observations": value.get("answer_observations", [])}
     if value and value.get("job_id") != key:
         raise ValueError("Progress belongs to another job")
     return value

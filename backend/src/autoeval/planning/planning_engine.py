@@ -6,7 +6,7 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
-from autoeval.catalog.standard_inputs import digest, leaves, validate_config
+from autoeval.catalog.standard_inputs import digest, validate_config
 from autoeval_planner import PLANNER_REVISION
 from autoeval_planner.adapters import describe_task
 from autoeval_planner.capabilities import (
@@ -193,10 +193,13 @@ def apply_concurrency(compilation, concurrency):
     for key, value in runtime_fields.items():
         if key in result.get("locked_fields", {}):
             result["locked_fields"][key] = value
+    from autoeval.catalog.standard_compilation import compilation_fields
+
+    fields = compilation_fields(result)
     conflicts = [
         key
         for key, value in result.get("locked_fields", {}).items()
-        if leaves(config).get(key) != value
+        if fields.get(key) != value
     ]
     if conflicts:
         raise ValueError("Standard lock conflicts: " + ", ".join(conflicts))

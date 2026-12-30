@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
+import type { ConfigLaunch } from "../evaluation/types";
 import { TaskPlanning } from "./TaskPlanning";
 import { PerformanceTaskForm } from "./PerformanceTaskForm";
 
-type Props = { initialTarget?: string; page: string; go: (page: string) => void; poolRevision: number; onManagePool: (add?: boolean) => void };
+type Props = { initialVersion?: ConfigLaunch; initialTarget?: string; page: string; go: (page: string) => void; poolRevision: number; onManagePool: (add?: boolean) => void };
 
 const tabs = [
   { path: "console", label: "精度测评", id: "accuracy" },
   { path: "console/performance", label: "性能测评", id: "performance" },
 ];
 
-export function EvaluationConsoleTabs({ page, go, ...props }: Props) {
+export function EvaluationConsoleTabs({ page, go, initialVersion, ...props }: Props) {
   const [visited, setVisited] = useState(() => new Set([page]));
   useEffect(() => {
     setVisited(previous => previous.has(page) ? previous : new Set([...previous, page]));
@@ -30,7 +31,7 @@ export function EvaluationConsoleTabs({ page, go, ...props }: Props) {
     {tabs.map(tab => <div key={tab.id} className="console-tab-panel" id={`panel-${tab.id}`} role="tabpanel"
       aria-labelledby={`tab-${tab.id}`} hidden={page !== tab.path}>
       {(visited.has(tab.path) || page === tab.path) && (tab.id === "accuracy"
-        ? <TaskPlanning {...props} /> : <PerformanceTaskForm {...props} />)}
+        ? <TaskPlanning initialVersion={initialVersion} {...props} /> : <PerformanceTaskForm {...props} />)}
     </div>)}
   </>;
 }
