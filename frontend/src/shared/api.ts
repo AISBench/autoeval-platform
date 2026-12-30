@@ -34,7 +34,11 @@ export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> 
   return (await apiGetPage<T>(path, signal)).data;
 }
 
-type Page<T> = { data: T; next_offset: number | null; total?: number | null; statistics?: TaskStatistics; filters?: components["schemas"]["ReportFilters"] };
+export type PageFilters = {
+  models?: string[];
+  analysis_statuses?: string[];
+} & components["schemas"]["ListFilters"];
+type Page<T> = { data: T; next_offset: number | null; total?: number | null; statistics?: TaskStatistics; filters?: PageFilters };
 // Share only in-flight reads. Completed responses are never cached, so polling and
 // reads after a mutation remain fresh. Caller-owned abort signals stay isolated.
 const pendingReads = new Map<string, Promise<Page<unknown>>>();

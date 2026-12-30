@@ -3421,6 +3421,44 @@
               "default": false,
               "title": "Mine"
             }
+          },
+          {
+            "name": "creator",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "创建人登录名",
+              "title": "Creator"
+            },
+            "description": "创建人登录名"
+          },
+          {
+            "name": "dataset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "数据集名称",
+              "title": "Dataset"
+            },
+            "description": "数据集名称"
           }
         ],
         "responses": {
@@ -7439,6 +7477,44 @@
               "default": false,
               "title": "Mine"
             }
+          },
+          {
+            "name": "creator",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "创建人登录名",
+              "title": "Creator"
+            },
+            "description": "创建人登录名"
+          },
+          {
+            "name": "dataset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "数据集名称",
+              "title": "Dataset"
+            },
+            "description": "数据集名称"
           }
         ],
         "responses": {
@@ -7564,7 +7640,7 @@
           "reports"
         ],
         "summary": "Review",
-        "description": "Mark one immutable report as an approved history source; never edits evidence.\n\n仅管理员可审核（approve）或撤销（revoke）；操作人与操作结果写入审计与\n报告字段，普通用户调用会被角色守卫以 403 拒绝。",
+        "description": "按子任务审核报告历史来源；不修改报告证据本身。\n\n单子任务报告可沿用无 dataset_key 的旧调用；多子任务报告必须指定\ndataset_key 与 repeat_index，避免把整个大任务一次性录入/排除。",
         "operationId": "review_api_autoeval_v1_reports__report_id__review_post",
         "parameters": [
           {
@@ -8718,8 +8794,8 @@
           "tool_root": {
             "type": "string",
             "maxLength": 1024,
-            "minLength": 1,
-            "title": "Tool Root"
+            "title": "Tool Root",
+            "default": ""
           },
           "directory": {
             "type": "string",
@@ -8738,7 +8814,6 @@
         "required": [
           "name",
           "execution",
-          "tool_root",
           "directory",
           "concurrency"
         ],
@@ -11898,6 +11973,27 @@
         ],
         "title": "LeaderboardGroup"
       },
+      "ListFilters": {
+        "properties": {
+          "creators": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Creators"
+          },
+          "datasets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Datasets"
+          }
+        },
+        "type": "object",
+        "title": "ListFilters",
+        "description": "列表筛选可选项：创建人登录名与数据集名称。"
+      },
       "LogoutResult": {
         "properties": {
           "ok": {
@@ -12996,6 +13092,20 @@
       },
       "ReportFilters": {
         "properties": {
+          "creators": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Creators"
+          },
+          "datasets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Datasets"
+          },
           "models": {
             "items": {
               "type": "string"
@@ -13239,6 +13349,36 @@
               }
             ],
             "title": "Review Note"
+          },
+          "subtask_reviews": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtask Reviews"
+          },
+          "subtask_review_targets": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtask Review Targets"
           }
         },
         "type": "object",
@@ -13308,6 +13448,31 @@
               }
             ],
             "title": "Note"
+          },
+          "dataset_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Key"
+          },
+          "repeat_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeat Index"
           }
         },
         "type": "object",
@@ -14184,6 +14349,9 @@
           "statistics": {
             "$ref": "#/components/schemas/TaskStatistics"
           },
+          "filters": {
+            "$ref": "#/components/schemas/ListFilters"
+          },
           "next_offset": {
             "anyOf": [
               {
@@ -14204,6 +14372,7 @@
         "required": [
           "data",
           "statistics",
+          "filters",
           "next_offset",
           "request_id"
         ],

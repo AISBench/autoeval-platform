@@ -6,7 +6,7 @@ the hand-written dictionaries the routes used to return; dynamic payloads
 """
 
 from fastapi import Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 def envelope(data, request: Request):
@@ -48,9 +48,17 @@ class TotalPageEnvelope[T](BaseModel):
     request_id: str
 
 
+class ListFilters(BaseModel):
+    """列表筛选可选项：创建人登录名与数据集名称。"""
+
+    creators: list[str] = Field(default_factory=list)
+    datasets: list[str] = Field(default_factory=list)
+
+
 class TaskListEnvelope[T](BaseModel):
     data: list[T]
     statistics: TaskStatistics
+    filters: ListFilters
     next_offset: int | None
     request_id: str
 

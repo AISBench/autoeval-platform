@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import HTTPException, Request
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from autoeval.identity.models import PlatformUser, UserSession
@@ -158,6 +158,17 @@ def owner_login(created_by: str | None) -> str:
         return ""
     parts = created_by.split(":", 2)
     return parts[-1] if len(parts) >= 2 else created_by
+
+
+def creator_login_expression(column):
+    """SQL 中按 split(":", 2) 取最后一段，与 owner_login 的取值口径一致。"""
+    once = func.regexp_replace(column, "^[^:]*:", "")
+    return func.regexp_replace(once, "^[^:]*:", "")
+
+
+def creator_condition(column, name: str):
+    """按完整创建人登录名等值筛选，避免 team:alice 被 alice 误命中。"""
+    return creator_login_expression(column) == name
 
 
 async def require_user(request: Request) -> Principal:

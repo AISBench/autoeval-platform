@@ -238,9 +238,9 @@ async def test_performance_submission_and_report_catalog_postgres(tmp_path, monk
     from autoeval.entrypoints.api import create_app
     from autoeval.evaluation import orchestration
     from autoeval.evaluation.inputs import resolve_inputs
-    from autoeval.evaluation.models import DatasetExecution
+    from autoeval.evaluation.models import DatasetExecution, EvaluationReport
     from autoeval.infrastructure.config import get_settings
-    from autoeval.infrastructure.models import RunSnapshot
+    from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
     from autoeval.planning.models import PlanningArtifact
     from autoeval.resources.models import TargetBinding
 
@@ -401,12 +401,187 @@ async def test_performance_submission_and_report_catalog_postgres(tmp_path, monk
                 state = first["data"][0]["analysis_status"]
                 assert "fixture" in first["filters"]["models"]
                 assert state in first["filters"]["analysis_statuses"]
+                assert "Synthetic" in first["filters"]["datasets"]
+                creator_name = first["data"][0]["created_by_name"]
+                assert creator_name in first["filters"]["creators"]
+                for params, expected in (
+                    ({"dataset": "Synthetic"}, 1),
+                    ({"creator": creator_name}, 1),
+                    ({"dataset": "NoSuchDataset"}, 0),
+                    ({"creator": "no-such-user"}, 0),
+                ):
+                    assert (
+                        await client.get(url, params=filters | params)
+                    ).json()["total"] == expected
                 for extra in ({"analysis_status": "failed"}, {"query": "%"}, {"model": "absent"}):
                     assert (await client.get(url, params=filters | extra)).json()["total"] == 0
                 empty = (
                     await client.get(url, params=filters | {"analysis_status": state, "offset": 1})
                 ).json()
                 assert empty["data"] == [] and empty["total"] == 1
+
+                async with sessions() as session, session.begin():
+                    current = await session.scalar(
+                        select(EvaluationReport).where(
+                            EvaluationReport.run_id == run, EvaluationReport.is_current
+                        )
+                    )
+                    source = await session.scalar(
+                        select(RunSnapshot).where(RunSnapshot.run_id == run)
+                    )
+                    trigger_scope = await session.scalar(
+                        select(EvaluationRun.trigger_scope).where(EvaluationRun.id == run)
+                    )
+                    other = EvaluationRun(
+                        trigger_scope=trigger_scope,
+                        idempotency_key="cross-scope-report",
+                        request_hash="0" * 64,
+                        state="completed",
+                        run_mode="exploration",
+                        created_by="local:alice:alice",
+                    )
+                    session.add(other)
+                    await session.flush()
+                    other_body = json.loads(
+                        json.dumps(source.canonical_body).replace("Synthetic", "MMMU-Pro")
+                    )
+                    other_body["remote_model"] = "fixture-b"
+                    other_snapshot = RunSnapshot(
+                        run_id=other.id,
+                        schema_version=source.schema_version,
+                        canonical_body=other_body,
+                        sha256=uuid.uuid4().hex * 2,
+                    )
+                    session.add(other_snapshot)
+                    session.add(
+                        EvaluationReport(
+                            run_id=other.id,
+                            validity=current.validity,
+                            snapshot_sha256=other_snapshot.sha256,
+                            summary=json.loads(
+                                json.dumps(current.summary).replace("Synthetic", "MMMU-Pro")
+                            ),
+                            object_key=current.object_key,
+                            sha256=current.sha256,
+                            execution_origin=current.execution_origin,
+                        )
+                    )
+                # 选项只来自当前已应用模型、分析状态与搜索条件的范围。
+                scoped = (await client.get(url, params={"model": "fixture"})).json()
+                assert scoped["total"] == 1
+                assert "alice" not in scoped["filters"]["creators"]
+                assert "MMMU-Pro" not in scoped["filters"]["datasets"]
+                crossed = (await client.get(url, params={"model": "fixture-b"})).json()
+                assert crossed["total"] == 1
+                assert crossed["filters"]["creators"] == ["alice"]
+                assert crossed["filters"]["datasets"] == ["MMMU-Pro"]
+                assert (
+                    await client.get(url, params={"model": "fixture", "creator": "alice"})
+                ).json()["total"] == 0
+                narrowed = (await client.get(url, params=filters)).json()
+                assert narrowed["filters"]["creators"] == [creator_name]
+                assert narrowed["filters"]["datasets"] == ["Synthetic"]
+
+                # 历史单数据集报告：摘要不含 dataset_results 时列表按样本前缀显示 GPQA-Diamond。
+                async with sessions() as session, session.begin():
+                    legacy_run = EvaluationRun(
+                        trigger_scope=trigger_scope,
+                        idempotency_key="legacy-diamond-report",
+                        request_hash="1" * 64,
+                        state="completed",
+                        run_mode="exploration",
+                        created_by="local:operator:fixture",
+                    )
+                    session.add(legacy_run)
+                    await session.flush()
+                    legacy_snapshot = RunSnapshot(
+                        run_id=legacy_run.id,
+                        schema_version="task-report.v1",
+                        canonical_body={
+                            "schema_version": "task-report.v1",
+                            "remote_model": "fixture",
+                            "dataset_key": "GPQA",
+                            "task_type": "accuracy",
+                            "manifest_sha256": "a" * 64,
+                            "tool": {"revision": "fixture-v1"},
+                            "parameters": {
+                                "output": 1,
+                                "concurrency": 1,
+                                "temperature": 0,
+                                "top_p": 1,
+                                "scope": "full",
+                            },
+                            "samples": [{"sample_id": "gpqa_diamond:0"}],
+                            "inputs": {"tasks": []},
+                        },
+                        sha256=uuid.uuid4().hex * 2,
+                    )
+                    session.add(legacy_snapshot)
+                    session.add(
+                        EvaluationReport(
+                            run_id=legacy_run.id,
+                            validity=current.validity,
+                            snapshot_sha256=legacy_snapshot.sha256,
+                            summary={
+                                k: v
+                                for k, v in current.summary.items()
+                                if k != "dataset_results"
+                            },
+                            object_key=current.object_key,
+                            sha256=current.sha256,
+                            execution_origin=current.execution_origin,
+                        )
+                    )
+                legacy = (await client.get(url, params={"dataset": "GPQA-Diamond"})).json()
+                assert legacy["total"] == 1
+                assert legacy["data"][0]["run_id"] == str(legacy_run.id)
+                assert legacy["data"][0]["dataset_key"] == "GPQA-Diamond"
+                assert "GPQA-Diamond" in legacy["filters"]["datasets"]
+                assert "GPQA" in legacy["filters"]["datasets"]
+
+                # 创建人按完整登录名等值匹配：三段格式的 team:alice 不应被 alice 命中。
+                legacy_summary = {
+                    k: v for k, v in current.summary.items() if k != "dataset_results"
+                }
+                for index, created_by in enumerate(
+                    ("alice", "local:alice", "aiclusterhub:42:team:alice")
+                ):
+                    async with sessions() as session, session.begin():
+                        run_row = EvaluationRun(
+                            trigger_scope=trigger_scope,
+                            idempotency_key=f"creator-format-{index}",
+                            request_hash=str(index + 2) * 64,
+                            state="completed",
+                            run_mode="exploration",
+                            created_by=created_by,
+                        )
+                        session.add(run_row)
+                        await session.flush()
+                        snapshot_row = RunSnapshot(
+                            run_id=run_row.id,
+                            schema_version="task-report.v1",
+                            canonical_body=legacy_snapshot.canonical_body,
+                            sha256=uuid.uuid4().hex * 2,
+                        )
+                        session.add(snapshot_row)
+                        session.add(
+                            EvaluationReport(
+                                run_id=run_row.id,
+                                validity=current.validity,
+                                snapshot_sha256=snapshot_row.sha256,
+                                summary=legacy_summary,
+                                object_key=current.object_key,
+                                sha256=current.sha256,
+                                execution_origin=current.execution_origin,
+                            )
+                        )
+                alice = (await client.get(url, params={"creator": "alice"})).json()
+                assert alice["total"] == 3
+                assert {item["created_by_name"] for item in alice["data"]} == {"alice"}
+                team = (await client.get(url, params={"creator": "team:alice"})).json()
+                assert team["total"] == 1
+                assert team["data"][0]["created_by_name"] == "team:alice"
+                assert {"alice", "team:alice"} <= set(team["filters"]["creators"])
 
                 from types import SimpleNamespace
                 from unittest.mock import AsyncMock

@@ -86,7 +86,9 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
   const [statusFilter, setStatusFilter] = useState("全部状态");
   const [resourceFilter, setResourceFilter] = useState("全部资源");
   const [ownerFilter, setOwnerFilter] = useState("all");
+  const [datasetFilter, setDatasetFilter] = useState("");
   const [query, setQuery] = useState("");
+  const [listFilters, setListFilters] = useState<{ creators: string[]; datasets: string[] }>({ creators: [], datasets: [] });
 
   useEffect(() => {
     if (!initialTarget) return;
@@ -109,16 +111,18 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
     setRuns([]);
     setNext(null);
     setListLoading(true);
-  }, [offset, pageSize, statusFilter, resourceFilter, ownerFilter, query, includeTest]);
+  }, [offset, pageSize, statusFilter, resourceFilter, ownerFilter, datasetFilter, query, includeTest]);
   usePolling(
     async () => {
       const generation = listGeneration.current;
       try {
-        const page = await apiGetPage<Run[]>(`/evaluation-tasks?offset=${offset}&limit=${pageSize}&include_test=${debugEnabled && includeTest}&mine=${ownerFilter === "mine"}&state=${encodeURIComponent(statusFilter === "全部状态" ? "" : statusFilter === "执行中" ? "active" : statusFilter)}&resource_kind=${encodeURIComponent(resourceFilter === "全部资源" ? "" : resourceFilter)}&query=${encodeURIComponent(query)}`);
+        const creator = ownerFilter.startsWith("user:") ? ownerFilter.slice(5) : "";
+        const page = await apiGetPage<Run[]>(`/evaluation-tasks?offset=${offset}&limit=${pageSize}&include_test=${debugEnabled && includeTest}&mine=${ownerFilter === "mine"}&creator=${encodeURIComponent(creator)}&dataset=${encodeURIComponent(datasetFilter)}&state=${encodeURIComponent(statusFilter === "全部状态" ? "" : statusFilter === "执行中" ? "active" : statusFilter)}&resource_kind=${encodeURIComponent(resourceFilter === "全部资源" ? "" : resourceFilter)}&query=${encodeURIComponent(query)}`);
         if (generation !== listGeneration.current) return;
         setRuns(page.data);
         setNext(page.next_offset);
         if (page.statistics) setStatistics(page.statistics);
+        if (page.filters) setListFilters({ creators: page.filters.creators ?? [], datasets: page.filters.datasets ?? [] });
         setListError("");
         setListLoading(false);
       } catch {
@@ -129,7 +133,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
     },
     { intervalMs: 5000 },
   );
-  useEffect(() => { setOffset(0); }, [statusFilter, resourceFilter, ownerFilter, query, includeTest]);
+  useEffect(() => { setOffset(0); }, [statusFilter, resourceFilter, ownerFilter, datasetFilter, query, includeTest]);
 
   // Terminal runs can still be reclaiming their dataset containers.
   usePolling(
@@ -247,7 +251,8 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
               <label className="select-field"><span>资源</span><select aria-label="任务资源筛选" value={resourceFilter} onChange={(event) => setResourceFilter(event.target.value)}><option value="全部资源">全部资源</option><option value="docker_local">本机 Docker</option><option value="customer_ssh">客户 SSH 服务器</option><option value="aisbench_monitor">远程 AISBench</option></select></label>
               {debugEnabled && <label><input type="checkbox" checked={includeTest} onChange={event => setIncludeTest(event.target.checked)} /> 包含验证任务</label>}
               <label className="search"><input aria-label="搜索任务" placeholder="搜索任务 ID 或模型" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
-              <label className="select-field"><span>创建人</span><select aria-label="任务创建人筛选" value={ownerFilter} onChange={(event) => setOwnerFilter(event.target.value)}><option value="all">所有人</option><option value="mine">只看我</option></select></label>
+              <label className="select-field"><span>数据集</span><select aria-label="任务数据集筛选" value={datasetFilter} onChange={(event) => setDatasetFilter(event.target.value)}><option value="">全部数据集</option>{[...new Set([...listFilters.datasets, ...(datasetFilter ? [datasetFilter] : [])])].map(name => <option key={name} value={name}>{name}</option>)}</select></label>
+              <label className="select-field"><span>创建人</span><select aria-label="任务创建人筛选" value={ownerFilter} onChange={(event) => setOwnerFilter(event.target.value)}><option value="all">所有人</option><option value="mine">只看我</option>{[...new Set([...listFilters.creators, ...(ownerFilter.startsWith("user:") ? [ownerFilter.slice(5)] : [])])].map(name => <option key={name} value={`user:${name}`}>{name}</option>)}</select></label>
             </div>
 
             <TableWrap>
