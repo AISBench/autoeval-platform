@@ -278,11 +278,11 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
           <label className="select-field"><span>创建人</span>
             <select aria-label="报告创建人筛选" value={owner} onChange={event => { setOffset(0); setOwner(event.target.value); }}>
               <option value="all">所有人</option><option value="mine">只看我</option>
-              {(filters.creators ?? []).map(name => <option key={name} value={`user:${name}`}>{name}</option>)}
+              {[...new Set([...(filters.creators ?? []), ...(owner.startsWith("user:") ? [owner.slice(5)] : [])])].map(name => <option key={name} value={`user:${name}`}>{name}</option>)}
             </select>
           </label>
           <label className="select-field"><span>任务类型</span>
-            <select value={taskType} onChange={event => { setOffset(0); setTaskType(event.target.value); }}>
+            <select aria-label="报告任务类型筛选" value={taskType} onChange={event => { setOffset(0); setTaskType(event.target.value); }}>
               <option value="">全部</option><option value="accuracy">精度</option><option value="performance">性能</option><option value="other">其他</option>
             </select>
           </label>
@@ -295,7 +295,7 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
           <label className="select-field"><span>数据集</span>
             <select aria-label="报告数据集筛选" value={datasetFilter} onChange={event => { setOffset(0); setDatasetFilter(event.target.value); }}>
               <option value="">全部数据集</option>
-              {(filters.datasets ?? []).map(name => <option key={name}>{name}</option>)}
+              {[...new Set([...(filters.datasets ?? []), ...(datasetFilter ? [datasetFilter] : [])])].map(name => <option key={name}>{name}</option>)}
             </select>
           </label>
           <label className="select-field report-analysis-filter"><span>分析状态</span>
