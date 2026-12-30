@@ -539,6 +539,50 @@ async def test_performance_submission_and_report_catalog_postgres(tmp_path, monk
                 assert "GPQA-Diamond" in legacy["filters"]["datasets"]
                 assert "GPQA" in legacy["filters"]["datasets"]
 
+                # 创建人按完整登录名等值匹配：三段格式的 team:alice 不应被 alice 命中。
+                legacy_summary = {
+                    k: v for k, v in current.summary.items() if k != "dataset_results"
+                }
+                for index, created_by in enumerate(
+                    ("alice", "local:alice", "aiclusterhub:42:team:alice")
+                ):
+                    async with sessions() as session, session.begin():
+                        run_row = EvaluationRun(
+                            trigger_scope=trigger_scope,
+                            idempotency_key=f"creator-format-{index}",
+                            request_hash=str(index + 2) * 64,
+                            state="completed",
+                            run_mode="exploration",
+                            created_by=created_by,
+                        )
+                        session.add(run_row)
+                        await session.flush()
+                        snapshot_row = RunSnapshot(
+                            run_id=run_row.id,
+                            schema_version="task-report.v1",
+                            canonical_body=legacy_snapshot.canonical_body,
+                            sha256=uuid.uuid4().hex * 2,
+                        )
+                        session.add(snapshot_row)
+                        session.add(
+                            EvaluationReport(
+                                run_id=run_row.id,
+                                validity=current.validity,
+                                snapshot_sha256=snapshot_row.sha256,
+                                summary=legacy_summary,
+                                object_key=current.object_key,
+                                sha256=current.sha256,
+                                execution_origin=current.execution_origin,
+                            )
+                        )
+                alice = (await client.get(url, params={"creator": "alice"})).json()
+                assert alice["total"] == 3
+                assert {item["created_by_name"] for item in alice["data"]} == {"alice"}
+                team = (await client.get(url, params={"creator": "team:alice"})).json()
+                assert team["total"] == 1
+                assert team["data"][0]["created_by_name"] == "team:alice"
+                assert {"alice", "team:alice"} <= set(team["filters"]["creators"])
+
                 from types import SimpleNamespace
                 from unittest.mock import AsyncMock
 
