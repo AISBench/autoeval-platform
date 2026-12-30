@@ -44,6 +44,7 @@ def target():
     )
 
 
+@pytest.mark.smoke("offline")
 @pytest.mark.parametrize("index", range(6))
 def test_compile_full_inputs_without_activating_execution(index):
     entry = discover(bundle())[index]
@@ -197,6 +198,7 @@ def test_missing_startup_requires_platform_template(index):
     assert not result["execution_enabled"]
 
 
+@pytest.mark.smoke("postgres")
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("core_postgres_url")
 async def test_postgres_concurrent_import_conflict_and_immutable_history():

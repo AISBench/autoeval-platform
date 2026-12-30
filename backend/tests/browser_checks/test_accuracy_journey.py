@@ -4,13 +4,17 @@ import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import pytest
 from playwright.sync_api import expect
 
+from autoeval.evaluation.evaluation_tasks import SubmitTask
 
+
+@pytest.mark.smoke("browser")
 def test_accuracy_to_review(browser_page):
     page, url, artifacts = browser_page
     model = "AutoEval-Demo"
-    manifest = "gpqa-lite"
+    manifest = "11111111-1111-1111-1111-111111111111"
     summary = {
         "expected_samples": 4,
         "executed_attempts": 4,
@@ -69,28 +73,28 @@ def test_accuracy_to_review(browser_page):
         "created_at": report["created_at"],
     }
     target = {
-        "id": "target",
+        "id": "22222222-2222-2222-2222-222222222222",
         "remote_model": model,
         "service_name": model,
         "service_kind": "local",
         "base_url": "https://model.example.invalid/v1",
     }
     node = {
-        "id": "node",
+        "id": "33333333-3333-3333-3333-333333333333",
         "binding_key": "演示执行节点",
         "host": "runner.example.invalid",
         "port": 22,
         "username": "demo",
     }
     config = {
-        "id": "gpqa-config",
+        "id": "44444444-4444-4444-4444-444444444444",
         "display_name": "GPQA · 示例配置",
-        "target_id": "target",
+        "target_id": target["id"],
         "dataset": "GPQA",
         "sha256": "b" * 64,
         "input_ready": True,
         "config": {"subcommand": "llm_accuracy", "params": {}},
-        "runtime_config": {"manifest_ids": [manifest], "resource_ids": ["node"]},
+        "runtime_config": {"manifest_ids": [manifest], "resource_ids": [node["id"]]},
     }
     entries = []
     submitted = []
@@ -212,6 +216,7 @@ def test_accuracy_to_review(browser_page):
             route.fulfill(status=503, json={"detail": "探测执行器未启用"})
             return
         elif path == "/evaluation-tasks":
+            assert request.headers.get("idempotency-key")
             submitted.append(request.post_data_json)
             data = {"run_id": task["id"]}
         elif path == "/data-workbench/entries":
@@ -263,6 +268,9 @@ def test_accuracy_to_review(browser_page):
     submit.click()
     expect(page).to_have_url(url + "/#run/task")
     assert len(submitted) == 1
+    task_input = SubmitTask.model_validate(submitted[0])
+    assert str(task_input.target_id) == target["id"]
+    assert str(task_input.resource_id) == node["id"]
     (selected,) = submitted[0]["tasks"]
     assert (selected["dataset"], selected["compilation_id"], selected["manifest_id"]) == (
         "GPQA",

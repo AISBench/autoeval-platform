@@ -3,10 +3,15 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from playwright.sync_api import expect
 
+from autoeval.planning.schemas import PerformanceTask
 
+
+@pytest.mark.smoke("browser")
 @pytest.mark.parametrize("submit_agentx", [True, False])
 def test_console_tabs_drafts_pool_and_explicit_submit(browser_page, submit_agentx):
     page, url, artifacts = browser_page
+    model_id = "11111111-1111-1111-1111-111111111111"
+    node_id = "22222222-2222-2222-2222-222222222222"
     writes = []
 
     def mock(route):
@@ -30,12 +35,12 @@ def test_console_tabs_drafts_pool_and_explicit_submit(browser_page, submit_agent
             writes.append((path, request.post_data_json))
         if path == "/ssh-resources":
             data = [
-                {"id": "node", "binding_key": "CPU Client", "host": "fixture.invalid", "port": 22}
+                {"id": node_id, "binding_key": "CPU Client", "host": "fixture.invalid", "port": 22}
             ]
         elif path == "/target-bindings":
             data = [
                 {
-                    "id": "model",
+                    "id": model_id,
                     "remote_model": "AutoEval-Demo",
                     "base_url": "https://fixture.invalid",
                 }
@@ -47,6 +52,7 @@ def test_console_tabs_drafts_pool_and_explicit_submit(browser_page, submit_agent
         elif path == "/planning/probes/check":
             data = {"id": "check", "state": "completed", "result": {"execution_ready": True}}
         elif path == "/evaluation-tasks" and request.method == "POST":
+            assert request.headers.get("idempotency-key")
             data = {"run_id": "performance-run"}
         elif path == "/planning/active-probe":
             data = None
@@ -54,8 +60,8 @@ def test_console_tabs_drafts_pool_and_explicit_submit(browser_page, submit_agent
 
     page.route("**/api/autoeval/v1/**", mock)
     page.goto(url + "/#console/performance")
-    page.get_by_label("模型服务", exact=True).select_option("model")
-    page.get_by_label("SSH 执行节点").select_option("node")
+    page.get_by_label("模型服务", exact=True).select_option(model_id)
+    page.get_by_label("SSH 执行节点").select_option(node_id)
     page.get_by_label("最大输出长度（token）").fill("45")
     page.get_by_role("radio", name="AgentX 轨迹回放").check()
     page.get_by_label("会话并发档位").fill("1,4")
@@ -76,6 +82,8 @@ def test_console_tabs_drafts_pool_and_explicit_submit(browser_page, submit_agent
     expect(page).to_have_url(url + "/#run/performance-run")
     assert [p for p, _ in writes] == ["/planning/resources/preflight", "/evaluation-tasks"]
     assert writes[0][1] == writes[1][1]
+    task = PerformanceTask.model_validate(writes[1][1])
+    assert str(task.target_id) == model_id and str(task.resource_id) == node_id
     if not submit_agentx:
         assert writes[1][1]["performance"] == {
             "kind": "inference",

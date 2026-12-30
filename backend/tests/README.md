@@ -4,8 +4,44 @@
 
 按目录可单独运行一类用例，例如 `uv run pytest -q tests/recovery/`。
 
+## 基础功能冒烟
+
+改动后先跑离线组。只需 Python 3.12 和 uv，安装依赖后无需启动 API、数据库、Docker 或浏览器。从仓库根目录执行：
+
+```powershell
+cd backend
+uv sync --locked --python 3.12
+uv run --no-sync pytest --smoke offline -q -x
+```
+
+| 分组 | 检查内容 | 实际使用的环境 |
+| --- | --- | --- |
+| `offline` | [API](smoke/test_api.py) 存活、就绪降级、会话保护、提交门禁与请求 ID；标准输入编译、模型凭据要求、计划受理与改参冲突、任务进度、报告计分、证据校验与性能 CSV | 进程内调用 FastAPI，不执行启动清理；依赖和预检用替身，产物用固定样本或内存存储 |
+| `postgres` | 首管理员登录、配置导入与编译；[精度任务](evaluation/test_evaluation_tasks.py) 预检失败零写入、幂等提交与取消；[性能任务](evaluation/test_performance_tasks.py) 提交、报告筛选与重试 | 已迁移的可丢弃 PostgreSQL，真实 SQL 和 API，执行环境和归档使用夹具 |
+| `browser` | [首页到精度报告、证据与入榜](browser_checks/test_accuracy_journey.py)，[普通推理与 AgentX 预检及提交](browser_checks/test_console_performance.py)；核对提交幂等键和后端请求模型 | 真实浏览器加载本地生产构建，拦截 API 返回固定数据，不连接开发后端 |
+
+**数据库组**：请先按[运行与 CI](#运行与-ci)准备独立测试库并执行迁移，再在同一终端执行 `uv run --no-sync pytest --smoke postgres -q -x`。此组会写入数据、创建和删除临时数据库；不要指向开发或生产库。必须显式设置 `AE_CORE_POSTGRES_TEST=1` 和 `AE_DATABASE_URL`，不会回退到其他专项的数据库。
+
+**浏览器组**：从 `backend/` 执行下列命令。每次修改前端后重新构建。夹具在回环地址随机端口提供静态文件，退出时关闭，不需要另开 Vite 或设置 `AE_BROWSER_TEST`。已有 Chrome 时可设置 `AE_CHROME_PATH` 指向可执行文件，替代 Chromium 安装步骤。
+
+```powershell
+cd ../frontend
+npm ci
+npm run build
+cd ../backend
+uv run --no-sync playwright install chromium
+uv run --no-sync pytest --smoke browser -q -x
+```
+
+[PR 检查](../../.github/workflows/pr-checks.yml)在 PR、推送到 `main` 和手动触发时运行三组冒烟。后端先跑离线组，迁移后跑数据库组，再用 `-m 'not smoke'` 运行其余回归；前端构建后跑浏览器组。任一组失败、跳过用例或未选中用例都会返回非零退出码。查看对应步骤的首个失败断言，或下载 `backend-smoke`、`browser-smoke` 中的 JUnit XML 与浏览器截图（保留 7 天）。本地可追加 `--junitxml=test-results/smoke.xml`，截图默认写入 `.screenshots/browser-checks/`。
+
+**扩展**：优先在所属业务目录给已有快速、可重复用例加一个 `@pytest.mark.smoke("offline")`、`@pytest.mark.smoke("postgres")` 或 `@pytest.mark.smoke("browser")`。跨模块的离线 API 检查放在 [smoke/](smoke/)。用 `--smoke offline --collect-only -q` 等参数核对入选清单。不带 `--smoke` 的 pytest 仍按原有前置条件执行。三组均不调用真实模型、SSH、Temporal 或 S3；这类验收见[额外前置条件](#额外前置条件)。
+
+## 测试目录
+
 | 目录 | 覆盖范围 |
 | --- | --- |
+| [smoke/](smoke/) | 跨模块 API 冒烟；其他冒烟用例由各业务目录的标记选取 |
 | [configuration/](configuration/) | 标准输入、模型服务登记与绑定 |
 | [evaluation/](evaluation/) | 精度与性能任务、资源预检缓存 |
 | [recovery/](recovery/) | 样本执行结果、中断恢复、续跑派发与单 Case 重试 |

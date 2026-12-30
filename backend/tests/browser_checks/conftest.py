@@ -1,18 +1,42 @@
 """Opt-in, bounded browser checks; no persistent Chrome profiles or fixed ports."""
 
 import os
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from urllib.parse import urlparse
 
 import pytest
 from playwright.sync_api import sync_playwright
 
 
-@pytest.fixture
-def browser_page(request):
+@pytest.fixture(scope="session")
+def browser_url(pytestconfig):
+    if pytestconfig.getoption("smoke") == "browser":
+        # Serve only the production build, without Vite's API proxy or a fixed port.
+        dist = Path(__file__).resolve().parents[3] / "frontend" / "dist"
+        if not (dist / "index.html").is_file():
+            pytest.fail("Build frontend/ with npm ci and npm run build before browser smoke")
+        handler = partial(SimpleHTTPRequestHandler, directory=str(dist))
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                yield f"http://127.0.0.1:{server.server_port}"
+            finally:
+                server.shutdown()
+                thread.join()
+        return
+
     if os.getenv("AE_BROWSER_TEST") != "1":
         pytest.skip("Set AE_BROWSER_TEST=1 and start the frontend")
-    url = os.getenv("AE_BROWSER_URL", "http://127.0.0.1:5173").rstrip("/")
+    yield os.getenv("AE_BROWSER_URL", "http://127.0.0.1:5173").rstrip("/")
+
+
+@pytest.fixture
+def browser_page(request, browser_url):
+    url = browser_url
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or parsed.hostname not in {"localhost", "127.0.0.1"}:
         pytest.fail("Browser checks require a local frontend URL")

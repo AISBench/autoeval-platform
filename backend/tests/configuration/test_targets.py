@@ -88,6 +88,7 @@ async def test_explicit_probe_uses_only_selected_ssh_resource(monkeypatch, ssh_f
     assert not data["generation_tested"]
 
 
+@pytest.mark.smoke("offline")
 @pytest.mark.parametrize("kind", ["local", "official", None])
 async def test_register_without_credential(kind, tmp_path):
     from unittest.mock import MagicMock

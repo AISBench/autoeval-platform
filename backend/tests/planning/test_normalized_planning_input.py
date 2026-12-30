@@ -463,6 +463,7 @@ def test_runtime_files_include_new_planner_modules_and_run_isolated(tmp_path):
     assert output["sha"] == planning_payload_digest(payload["inputs"])
 
 
+@pytest.mark.smoke("offline")
 def test_create_run_accepts_normalized_plan_payload_and_rejects_changed_inputs(monkeypatch):
     import uuid
     from unittest.mock import AsyncMock
