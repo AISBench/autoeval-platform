@@ -180,7 +180,10 @@ def test_filter_and_view_performance_csv(browser_page):
     assert all(request["offset"] == ["0"] for request in filters)
     page.get_by_role("button", name="下一页").click()
     expect(page.get_by_text("共 6 条 · 第 2 / 2 页")).to_be_visible()
-    more = page.get_by_role("button", name="更多", exact=True)
+    # The page counter updates before the requested report rows arrive.
+    rows = page.locator(".reports-table tbody tr")
+    expect(rows).to_have_count(1)
+    more = rows.get_by_role("button", name="更多", exact=True)
     more.click()
     expect(page.get_by_role("menu")).to_contain_text("性能报告不参与有效历史评审")
     expect(page.get_by_role("menuitem")).to_be_disabled()
