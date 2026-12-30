@@ -2,14 +2,14 @@ import type { components } from "../../shared/types/api";
 
 export const splits = ["think", "content", "other"] as const;
 export type Split = typeof splits[number];
-export type Counts = Partial<Record<"input" | "output" | "total" | "reasoning" | Split, number | null>>;
-export type Round = Counts & {
+export type TokenCounts = Partial<Record<"input" | "output" | "total" | "reasoning" | Split, number | null>>;
+export type Round = TokenCounts & {
   content_estimated?: number; think_verified?: number; other_estimated?: number;
   split_reason?: string; finish_reason?: string; inference_seconds?: number;
 };
 type Totals = Record<Split,number>;
 type Metric = components["schemas"]["ProcessMetric"];
-type Attempt = { usage: Counts; rounds: Round[]; source: string; sources?: Record<string,string> };
+type Attempt = { usage: TokenCounts; rounds: Round[]; source: string; sources?: Record<string,string> };
 export type Coverage = {
   observed: number; expected: number; unit: "轮" | "次尝试";
   reason: string; unknownAttempts?: number; totals?: Totals; estimated?: Set<Split>;
@@ -54,7 +54,7 @@ export function roundSplit(r: Round) {
   return { think, content, other, reason, complete: !reason };
 }
 
-export function caseCoverage(usage: Counts & { attempts: Attempt[]; detail_unavailable?: boolean },
+export function caseCoverage(usage: TokenCounts & { attempts: Attempt[]; detail_unavailable?: boolean },
   archived?: components["schemas"]["RoundCoverage"] | null): Coverage {
   const attempts = usage.attempts;
   const byRound = attempts.some(a => a.rounds.length > 0);

@@ -7,7 +7,7 @@ import type { DatasetChartResult } from "./ReportCharts";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { CaseHistory } from "./CaseHistory";
 import { caseCoverage, reasons, roundSplit, roundTruncated, scopeCoverage, splitReason, splits,
-  type Counts, type Coverage, type Round, type Split } from "./verifiedUsage";
+  type TokenCounts, type Coverage, type Round, type Split } from "./verifiedUsage";
 import "./process.css";
 
 type Scope = "selected" | "cumulative";
@@ -18,14 +18,14 @@ type Metrics = Record<string, Metric>;
 export type ProcessData = { observation_rule?: string; tokenizer_status?: components["schemas"]["ProcessMetrics"]["tokenizer_status"]; agent: boolean; metrics: Metrics } & Record<Scope, {
   metrics: Metrics; case_token_distribution: Record<string, Distribution>;
 }>;
-type Attempt = { attempt: number; status: string; usage: Counts; timeout: boolean | null; timeout_stage?: string;
+type Attempt = { attempt: number; status: string; usage: TokenCounts; timeout: boolean | null; timeout_stage?: string;
   inference: number | null; judging: number | null; rounds: Round[]; source: string;
   sources?: Record<string,string>; generated?: number | null; truncated?: number;
   rule_version?: string; tokenizer_version?: string; events_sha256?: string };
 type Row = Pick<components["schemas"]["ProcessCase"], "score" | "round_coverage"> & { sample_id: string; failed: boolean | null; timeout: boolean | null; value: number | null;
   iterations: number | null; truncated: boolean | null;
   selection?: {n: number; selected: string; selector_version: string; correct: boolean; sequence_scores?: number[]} | null;
-  usage: Counts & { sources?: Record<string,string>; attempts: Attempt[]; source: string; detail_unavailable?: boolean } };
+  usage: TokenCounts & { sources?: Record<string,string>; attempts: Attempt[]; source: string; detail_unavailable?: boolean } };
 type Page = { items: Row[]; total: number };
 const overview = ["accuracy", "case_failure_rate", "case_timeout_rate", "mean_input_tokens_per_case",
   "mean_output_tokens_per_case", "mean_total_tokens_per_case"];

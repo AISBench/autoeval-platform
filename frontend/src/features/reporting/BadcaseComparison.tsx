@@ -155,7 +155,7 @@ const BANDS: Record<Band, { label: string; tone: string }> = {
 };
 
 const REVIEW_LABELS: Record<string, string> = {
-  pending: "待审核（完整报告参与历史对比）",
+  pending: "待审核（确认后参与历史对比）",
   approved: "已审核有效历史",
   revoked: "已排除历史",
 };
@@ -664,7 +664,7 @@ export function BadcaseComparison({
           <span>
             有效历史报告{" "}
             <ReportHint label="有效历史">
-              比较模型服务、数据集、清单、工具版本和执行参数均匹配的完整真实历史结果；已审核历史优先，未撤销的待审核历史同样参与对比，已撤销报告不参与。每份报告只计一次，报告中的多次测评分别计入样本历史。
+              比较标准配置（standard_config.json 摘要、来源模型与数据集）一致且已审核的完整真实历史结果；待审核需先确认有效历史，已撤销报告不参与。每份报告只计一次，报告中的多次已审核测评分别计入样本历史。
             </ReportHint>
           </span>
           <strong>{summary.reports}</strong>

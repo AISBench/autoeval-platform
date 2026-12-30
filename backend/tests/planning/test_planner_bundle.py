@@ -56,6 +56,35 @@ def test_remote_container_bundles_planner_without_external_distribution():
     assert container.container_environment("jobs")[-1] == container.remote_dir + "/deps"
 
 
+def test_aisbench_container_shm_size_uses_node_memory_with_floor_and_errors():
+    from autoeval.planning.planning_transport import (
+        IsolatedPlanningContainer,
+        NodeEnvironmentUnavailable,
+    )
+
+    container = object.__new__(IsolatedPlanningContainer)
+    raw = {"value": b"17179869184"}
+    container.control = SimpleNamespace(
+        command=lambda client, argv, **kwargs: raw["value"]
+    )
+    assert container._aisbench_shm_size(None) == 2 << 30
+    raw["value"] = b"4294967296"
+    assert container._aisbench_shm_size(None) == 1 << 30
+    raw["value"] = b"not-a-number"
+    with pytest.raises(NodeEnvironmentUnavailable, match="environment_memory_unavailable"):
+        container._aisbench_shm_size(None)
+    raw["value"] = b"0"
+    with pytest.raises(NodeEnvironmentUnavailable, match="environment_memory_unavailable"):
+        container._aisbench_shm_size(None)
+
+    def fail(client, argv, **kwargs):
+        raise RuntimeError("docker info failed")
+
+    container.control = SimpleNamespace(command=fail)
+    with pytest.raises(NodeEnvironmentUnavailable, match="environment_memory_unavailable"):
+        container._aisbench_shm_size(None)
+
+
 def test_planning_docker_command_injects_planner_pythonpath():
     docker = PlanningDocker("docker", "container", "sha256:" + "a" * 64)
     captured = {}

@@ -6,7 +6,7 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
-from autoeval.catalog.standard_inputs import digest, leaves, validate_config
+from autoeval.catalog.standard_inputs import digest, validate_config
 from autoeval_planner import PLANNER_REVISION
 from autoeval_planner.adapters import describe_task
 from autoeval_planner.capabilities import (
@@ -193,10 +193,13 @@ def apply_concurrency(compilation, concurrency):
     for key, value in runtime_fields.items():
         if key in result.get("locked_fields", {}):
             result["locked_fields"][key] = value
+    from autoeval.catalog.standard_compilation import compilation_fields
+
+    fields = compilation_fields(result)
     conflicts = [
         key
         for key, value in result.get("locked_fields", {}).items()
-        if leaves(config).get(key) != value
+        if fields.get(key) != value
     ]
     if conflicts:
         raise ValueError("Standard lock conflicts: " + ", ".join(conflicts))
@@ -204,42 +207,77 @@ def apply_concurrency(compilation, concurrency):
     return result
 
 
+class _TotalConcurrencyProvider:
+    """Expose planner capacity with a global in-flight case/request ceiling."""
+
+    def __init__(self, provider, limit: int) -> None:
+        self._provider = provider
+        self._limit = max(1, int(limit))
+
+    def capacity(self):
+        return replace(
+            self._provider.capacity(),
+            max_case_concurrency=min(
+                self._provider.capacity().max_case_concurrency, self._limit
+            ),
+        )
+
+    def capacity_for(self, task_id):
+        capacity = self._provider.capacity_for(task_id)
+        return replace(
+            capacity,
+            max_case_concurrency=min(capacity.max_case_concurrency, self._limit),
+        )
+
+    def case_resources(self, task_id):
+        return self._provider.case_resources(task_id)
+
+
+
 def import_history(library, observations):
     """Only known token observations enter Planner; unknown tokens stay unknown upstream."""
+    from collections import defaultdict
+
     from autoeval_planner.library.db import CaseRecord
 
-    for observation in observations:
-        meta = observation["metadata"]
-        if meta.get("input_tokens") is None or meta.get("output_tokens") is None:
-            continue
-        dataset = observation["dataset"]
-        task_type = "ais_bench/" + (
-            "harbor_agent" if dataset in {"DeepSWE", "AutomationBench"} else "llm_accuracy"
-        )
-        run_id = observation["run_id"]
-        # The pinned Planner keys cases by (text run ID, dataset, sample, attempt).
-        if observation.get("repeat_index", 1) > 1:
-            run_id = f"{run_id}#{observation['repeat_index']}"
-        library.upsert_run(
-            run_id=run_id,
-            source_type="autoeval",
-            source_uri="run:" + run_id,
-            model_name=None,
-            task_type=task_type,
-            observed_concurrency=None,
-            imported_at=observation["finished_at"],
-            notes="Archived real case evidence",
-        )
-        library.upsert_dataset(
-            dataset_key=dataset,
-            task_type=task_type,
-            display_name=dataset,
-            created_at=observation["finished_at"],
-        )
-        library.add_cases(
-            run_id,
-            dataset,
-            [
+    runs = set()
+    datasets = set()
+    cases_by_run = defaultdict(list)
+    library.begin_bulk()
+    try:
+        for observation in observations:
+            meta = observation["metadata"]
+            if meta.get("input_tokens") is None or meta.get("output_tokens") is None:
+                continue
+            dataset = observation["dataset"]
+            task_type = "ais_bench/" + (
+                "harbor_agent" if dataset in {"DeepSWE", "AutomationBench"} else "llm_accuracy"
+            )
+            run_id = observation["run_id"]
+            # The pinned Planner keys cases by (text run ID, dataset, sample, attempt).
+            if observation.get("repeat_index", 1) > 1:
+                run_id = f"{run_id}#{observation['repeat_index']}"
+            if run_id not in runs:
+                library.upsert_run(
+                    run_id=run_id,
+                    source_type="autoeval",
+                    source_uri="run:" + run_id,
+                    model_name=None,
+                    task_type=task_type,
+                    observed_concurrency=None,
+                    imported_at=observation["finished_at"],
+                    notes="Archived real case evidence",
+                )
+                runs.add(run_id)
+            if dataset not in datasets:
+                library.upsert_dataset(
+                    dataset_key=dataset,
+                    task_type=task_type,
+                    display_name=dataset,
+                    created_at=observation["finished_at"],
+                )
+                datasets.add(dataset)
+            cases_by_run[(run_id, dataset)].append(
                 CaseRecord(
                     case_id=observation["sample_id"],
                     attempt=observation["attempt"],
@@ -249,8 +287,33 @@ def import_history(library, observations):
                     overhead_sec=meta.get("overhead_sec") or 0,
                     status="success" if observation["state"] == "succeeded" else "failed",
                 )
-            ],
-        )
+            )
+        for (run_id, dataset), cases in cases_by_run.items():
+            library.add_cases(run_id, dataset, cases, commit=False)
+        library.end_bulk()
+    except BaseException:
+        library.end_bulk(commit=False)
+        raise
+
+
+# Planning must stay interactive. Monte Carlo cost grows with the number of
+# repeated cases, so cap simulated case-events instead of letting a repeat=3
+# MMMU/DeepSWE plan spend tens of seconds in the simulator.
+SIMULATION_CASE_BUDGET = 30_000
+
+
+def simulation_runs(inputs) -> int:
+    requested = int(inputs.get("runs", 100))
+    workload = 0
+    for item in inputs.get("tasks") or []:
+        case_count = len(item.get("samples") or [])
+        repeat_count = int(item.get("repeat_count", 1) or 1)
+        attempts = int(item.get("attempts", 1) or 1)
+        workload += case_count * repeat_count * attempts
+    if workload <= 0:
+        return requested
+    budgeted = max(1, SIMULATION_CASE_BUDGET // workload)
+    return max(1, min(requested, budgeted))
 
 
 def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
@@ -376,6 +439,7 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
                     mapped[model.task_id] = capacity
             return mapped or None
 
+        simulation_count = simulation_runs(inputs)
         taskset = parse_taskset(
             {
                 "target": inputs["target"],
@@ -383,7 +447,7 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
                 "resources": resource_spec,
                 "tasks": task_specs,
                 "simulation": {
-                    "runs": inputs.get("runs", 100),
+                    "runs": simulation_count,
                     "seed": inputs.get("seed", 20261111),
                     "throughput_cv": 0.1,
                 },
@@ -424,6 +488,11 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
         provider = build_provider(
             taskset.resources, library, models, task_capacities=_model_capacities(models)
         )
+        total_concurrency = inputs.get("total_concurrency")
+        if isinstance(total_concurrency, int) and not isinstance(total_concurrency, bool):
+            if total_concurrency < 1:
+                raise ValueError("total_concurrency must be a positive integer")
+            provider = _TotalConcurrencyProvider(provider, total_concurrency)
         throughput = ThroughputProfile.from_dict(curve)
         result = optimize(
             models,
@@ -457,6 +526,8 @@ def calculate(inputs, curve, snapshot, history, directory, *, recommend=True):
                 models,
                 task_capacities=_model_capacities(models),
             )
+            if isinstance(total_concurrency, int) and not isinstance(total_concurrency, bool):
+                provider = _TotalConcurrencyProvider(provider, total_concurrency)
         if not recommend or repeat:
             order = [m.task_id for m in models]
             case_limits = (

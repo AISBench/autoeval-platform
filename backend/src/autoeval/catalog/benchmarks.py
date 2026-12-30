@@ -151,6 +151,11 @@ def compare_frozen_standard(summary, task):
                   source_notes=body.get('notes'), source_details=body.get('source'),
                   tolerance=body.get('tolerance'), range=body.get('range'), verdict=None)
     measured = summary.get('accuracy')
+    from autoeval.catalog.custom_parameters import custom_conditions
+
+    custom = custom_conditions(task)
+    if custom and (not custom["differences_available"] or custom["differences"]):
+        return result
     if (summary.get('subset_scope') == 'full' and summary.get('scoring_status') == 'succeeded'
             and summary.get('validity') == 'complete' and type(measured) in (int, float)
             and math.isfinite(measured) and 0 <= measured <= 100):

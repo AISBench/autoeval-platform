@@ -1036,6 +1036,13 @@ def blocking_detail(code, context):
             "detail": f"数据集 {dataset} 的挂载源在服务器上不存在：{data_path}",
             "action": "恢复挂载源目录或更新资源登记后重新预检。",
         }
+    if code == "environment_memory_unavailable":
+        return {
+            "code": code,
+            "title": "节点内存容量不可用",
+            "detail": f"无法读取资源 {resource_id} 的 Docker 总内存以规划 AISBench /dev/shm。",
+            "action": "确认节点 Docker 可用并能返回 docker info MemTotal 后重新预检。",
+        }
     if code == "shared_image_unavailable":
         return {
             "code": code,
@@ -1510,20 +1517,29 @@ def validate_spec(spec):
         if set(spec) - {"kind", "options", "credential"}:
             raise ValueError("Unknown probe fields")
         options = spec["options"]
-        if set(options) != {
+        required = {
             "base_url",
             "model",
             "concurrency_levels",
             "requests_per_level",
             "prompt_tokens",
             "max_tokens",
+        }
+        if not required.issubset(options) or set(options) - required - {
+            "adaptive",
+            "max_concurrency",
         }:
             raise ValueError("Unsupported probe options")
+        maximum = options.get("max_concurrency", 1024)
+        if type(maximum) is not int or not 1 <= maximum <= MAX_PROBE_CONCURRENCY:
+            raise ValueError("Invalid max concurrency")
         if any(
-            type(n) is not int or not 1 <= n <= MAX_PROBE_CONCURRENCY
+            type(n) is not int or not 1 <= n <= maximum
             for n in options["concurrency_levels"]
         ):
             raise ValueError("Invalid concurrency")
+        if type(options.get("adaptive", False)) is not bool:
+            raise ValueError("Invalid adaptive flag")
         if (
             not 1 <= options["requests_per_level"] <= 64
             or not 1 <= options["max_tokens"] <= 4096
@@ -2320,24 +2336,25 @@ def execute(folder, spec):
                 def redirect_request(self, req, fp, code, msg, headers, newurl):
                     return None
 
-            urllib.request.install_opener(urllib.request.build_opener(NoRedirect()))
+            # 探测请求直接访问已登记的模型 endpoint；平台容器继承 HTTP(S) 代理，
+            # 私有模型地址经代理可能返回空响应，探测分支需显式绕过代理。
+            urllib.request.install_opener(
+                urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
+            )
 
             import time
 
-            import autoeval_planner.probe as probe_module
-
-            completed_levels = set()
-            original_level = probe_module._run_level
             started = time.monotonic()
             progress_path = folder / "progress.json"
+            initial_total = len(spec["options"]["concurrency_levels"])
 
-            def publish(stage, concurrency=None):
+            def publish(stage, concurrency=None, completed=0, total=None):
                 value = {
                     "job_id": folder.name,
                     "stage": stage,
                     "current_concurrency": concurrency,
-                    "completed_levels": len(completed_levels),
-                    "total_levels": len(spec["options"]["concurrency_levels"]),
+                    "completed_levels": completed,
+                    "total_levels": total if total is not None else initial_total,
                     "observed_at": datetime.now(UTC).isoformat(),
                     "elapsed_sec": round(time.monotonic() - started, 3),
                 }
@@ -2353,29 +2370,29 @@ def execute(folder, spec):
                             raise
                         time.sleep(0.02)
 
-            def observed_level(**kwargs):
-                concurrency = kwargs["concurrency"]
-                completed_levels.discard(concurrency)
-                publish("probing", concurrency)
-                result = original_level(**kwargs)
-                completed_levels.add(concurrency)
-                publish("level_completed", concurrency)
-                return result
+            def progress_update(stage, concurrency, completed, total):
+                publish(stage, concurrency, completed, total)
 
-            probe_module._run_level = observed_level
-            publish("preparing")
+            publish("preparing", completed=0)
+            probe_options = dict(spec["options"])
+            adaptive = bool(probe_options.pop("adaptive", False))
+            maximum = int(probe_options.pop("max_concurrency", 1024))
             # Retries disabled; budget includes a full non-stream fallback per level.
-            try:
-                profile = run_probe(
-                    api_key=key, **spec["options"], retries=0, timeout=120, stream=True
-                )
-                publish("archiving")
-                return {
-                    "curve": profile.to_dict(),
-                    "progress": json.loads(progress_path.read_text()),
-                }
-            finally:
-                probe_module._run_level = original_level
+            profile = run_probe(
+                api_key=key,
+                adaptive=adaptive,
+                max_concurrency=maximum,
+                progress=progress_update,
+                **probe_options,
+                retries=0,
+                timeout=120,
+                stream=True,
+            )
+            publish("archiving", completed=len(profile.levels), total=len(profile.levels))
+            return {
+                "curve": profile.to_dict(),
+                "progress": json.loads(progress_path.read_text()),
+            }
         config = spec["compilation"]["config"]
         # Keep the public directory entry in the ephemeral job tree. The browser
         # opens the verified bind source for this entry when a mount is recorded.
@@ -2609,6 +2626,10 @@ def execute(folder, spec):
             and contract
             else None
         )
+        if __package__:
+            from autoeval_runtime.answer_quality import live_trials, reply
+        else:
+            from answer_quality import live_trials, reply
         progress = {
             "job_id": folder.name,
             "stage": "tool_running",
@@ -2646,6 +2667,11 @@ def execute(folder, spec):
                 if contract:
                     try:
                         found = selected(collect(output, contract), contract)
+                        value["answer_observations"] = [
+                            {"sample": contract["sample_ids"][key], "attempt": 1,
+                             "replies": [reply(row, row.get("success") is True)]}
+                            for key, (row, _) in found.items()
+                        ]
                         value.update(
                             finish_count=len(found),
                             total_count=len(contract["case_ids"]),
@@ -2690,6 +2716,13 @@ def execute(folder, spec):
                     except (LookupError, TypeError, OSError, ValueError, RuntimeError, AttributeError):
                         # Optional telemetry must not interrupt a running tool.
                         value["collection_error"] = "phase_observation_failed"
+                if spec.get("harbor_dispatch_contract"):
+                    try:
+                        value["answer_observations"] = live_trials(
+                            output, folder / "sample-dispatch", spec["harbor_dispatch_contract"]
+                        )
+                    except (OSError, ValueError):
+                        value["collection_error"] = "trajectory_observation_failed"
                 temporary = folder / "progress.tmp"
                 temporary.write_text(json.dumps(value))
                 temporary.replace(folder / "progress.json")
@@ -2714,6 +2747,24 @@ def execute(folder, spec):
                 process_observer.singleton_timing(folder, result, final_stages)
             except (KeyError, TypeError, OSError, ValueError, AttributeError):
                 pass
+        if spec.get("harbor_dispatch_contract"):
+            # A diagnostic read cannot invalidate a completed tool result.
+            try:
+                observations = live_trials(output, folder / "sample-dispatch", spec["harbor_dispatch_contract"])
+            except (OSError, ValueError):
+                observations = []
+            trials = {g["trial"]: g["replies"] for g in observations}
+            for case in result.get("cases", []):
+                trial = case.get("trial_name") or case.get("trial_dir")
+                if trial in trials:
+                    case["observed_replies"] = trials[trial]
+        elif contract:
+            native = selected(collect(output, contract), contract)
+            for case in result.get("cases", []):
+                match = native.get(str(case.get("case_id")))
+                if match:
+                    row = match[0]
+                    case["observed_replies"] = [reply({**case, **row}, row.get("success") is True)]
         if config.get("subcommand") in {"harbor_agent", "pier_agent"}:
             attach_harbor_evidence(
                 output, result, max(0, 12 * 1024 * 1024 - size), key,

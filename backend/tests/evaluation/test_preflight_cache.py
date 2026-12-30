@@ -978,6 +978,64 @@ async def test_legacy_preflight_reports_the_selected_binding_and_mounts(monkeypa
     adapter.remove.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_preflight_memory_timeout_blocks_current_dataset_and_continues_next(monkeypatch):
+    template = {
+        "family": "aisbench",
+        "image_id": "sha256:" + "a" * 64,
+        "readonly_mounts": [],
+    }
+
+    def item(task_id, dataset):
+        return {
+            "assigned_resource_id": "node",
+            "execution_template": template,
+            "task_id": task_id,
+            "dataset": dataset,
+            "compilation": {"config": {"subcommand": "llm_accuracy"}},
+            "tool": {"revision": "rev"},
+        }
+
+    blocked_adapter = AsyncMock()
+    blocked_adapter.ensure.side_effect = planning_worker.NodeEnvironmentUnavailable(
+        "environment_memory_unavailable"
+    )
+    blocked_adapter.remove.return_value = True
+    ok_adapter = AsyncMock()
+    ok_adapter.ensure.return_value = "container-ok"
+    ok_adapter.preflight.return_value = {
+        "execution_ready": True,
+        "dataset_checks": [{"dataset": "GPQA", "blocking_reasons": []}],
+    }
+    ok_adapter.remove.return_value = True
+    monkeypatch.setattr(
+        planning_worker, "current_template_matches", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(
+        planning_worker,
+        "isolated_transport",
+        AsyncMock(side_effect=[blocked_adapter, ok_adapter]),
+    )
+
+    blocked = await planning_worker.preflight_isolated_task(
+        MagicMock(), SimpleNamespace(), uuid4(), item("mmmu-pro", "MMMU-Pro"), {}, AsyncMock()
+    )
+    assert blocked["execution_ready"] is False
+    assert blocked["blocking_reasons"] == ["environment_memory_unavailable"]
+    assert blocked["blocking_details"][0]["title"] == "节点内存容量不可用"
+    assert blocked["dataset_checks"][0]["blocking_reasons"] == [
+        "environment_memory_unavailable"
+    ]
+
+    continued = await planning_worker.preflight_isolated_task(
+        MagicMock(), SimpleNamespace(), uuid4(), item("gpqa", "GPQA"), {}, AsyncMock()
+    )
+    assert continued["execution_ready"] is True
+    assert continued["dataset_checks"][0]["dataset"] == "GPQA"
+    blocked_adapter.remove.assert_awaited_once()
+    ok_adapter.remove.assert_awaited_once()
+
+
 @pytest.mark.parametrize(
     ("endpoint", "http_endpoint", "allowed"),
     [

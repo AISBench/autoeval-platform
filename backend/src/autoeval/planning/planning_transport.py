@@ -182,6 +182,7 @@ payload = {
     'job_id': root.name,
     'source': 'harbor_result_files' if subcommand == 'harbor_agent' else 'pier_result_files',
     **({'stages': phases} if phases else {}),
+    'finished_case_ids': sorted(states),
     'finish_count': len(states), 'total_count': len(expected) or None,
     'observed_at': datetime.now(timezone.utc).isoformat(), 'snapshot_kind': 'live',
     'cases': cases,
@@ -197,7 +198,7 @@ if live.get("job_id") == root.name:
         native = phases.get(phase, {})
         if not native.get("status") or stage.get("status") in ("succeeded", "failed", "timeout", "cancelled"):
             payload.setdefault("stages", {})[phase] = stage
-    for field in ("observed_at", "snapshot_kind", "tool_exit_code"):
+    for field in ("observed_at", "snapshot_kind", "tool_exit_code", "answer_observations"):
         if field in live:
             payload[field] = live[field]
 print(json.dumps(payload))
@@ -226,7 +227,13 @@ def runtime_files():
                 "Executor tokenizer wheel unavailable or unverified, skipping optional dependency"
             )
     source = (PACKAGE_ROOT / "catalog" / "standard_compilation.py").read_text(encoding="utf-8")
-    names = {"COMMON", "ACCURACY", "AGENT", "digest", "leaves", "validate_config", "reject_secrets"}
+    from autoeval.catalog.adaptor_versions import RUNTIME_FIELDS
+
+    names = {
+        "COMMON", "ACCURACY", "AGENT", "PIER_TOOL_FIELDS", "PIER_PLATFORM_FIELDS", "PIER",
+        "SUBCOMMAND_ALLOWED", "TOOL_BY_SUBCOMMAND", "digest", "leaves", "validate_config",
+        "reject_secrets", "compilation_fields",
+    }
     pieces = []
     for node in ast.parse(source).body:
         name = getattr(node, "name", None)
@@ -235,10 +242,12 @@ def runtime_files():
         if name in names:
             pieces.append(ast.get_source_segment(source, node))
     contract = "import hashlib\nimport json\n" + "\n\n".join(pieces)
+    contract += f"\nRUNTIME_FIELDS = set({sorted(RUNTIME_FIELDS)!r})\n"
     engine = (
         Path(__file__)
         .with_name("planning_engine.py")
         .read_text(encoding="utf-8")
+        .replace("from autoeval.catalog.standard_compilation import", "from planning_contract import")
         .replace("from autoeval.catalog.standard_inputs import", "from planning_contract import")
         .replace("from autoeval.evaluation.repetitions import", "from repetitions import")
     )
@@ -252,6 +261,8 @@ def runtime_files():
         "repetitions.py": (PACKAGE_ROOT / "evaluation" / "repetitions.py").read_bytes(),
         "planning_contract.py": contract.encode(),
         "beam_cpu.py": RUNTIME.with_name("beam_cpu.py").read_bytes(),
+        "trial_replies.py": RUNTIME.with_name("trial_replies.py").read_bytes(),
+        "answer_quality.py": RUNTIME.with_name("answer_quality.py").read_bytes(),
         "native_predictions.py": RUNTIME.with_name("native_predictions.py").read_bytes(),
         "aisbench_native.py": RUNTIME.with_name("aisbench_native.py").read_bytes(),
         "job_tokenizer.py": RUNTIME.with_name("job_tokenizer.py").read_bytes(),
@@ -924,6 +935,29 @@ else:
             args.extend(["--mount", f"type=bind,src={source},dst={target},readonly"])
         return args
 
+    def _aisbench_shm_size(self, client):
+        """Size /dev/shm from the execution node's real memory capacity.
+
+        AISBench's LLM inferencer puts the whole dataset into a multiprocessing
+        shared-memory segment. Docker's default 64 MiB /dev/shm is too small for
+        MMMU-Pro (about 877 MiB) and other large AISBench datasets. Use an eighth
+        of the node's total memory, with a 1 GiB floor for small nodes; tmpfs is
+        demand-paged, so this is a capacity bound rather than a reservation.
+        """
+        try:
+            raw = self.control.command(
+                client, ["docker", "info", "--format", "{{.MemTotal}}"]
+            )
+        except (RuntimeError, TimeoutError) as exc:
+            raise NodeEnvironmentUnavailable("environment_memory_unavailable") from exc
+        try:
+            total_bytes = int(raw.decode().strip())
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise NodeEnvironmentUnavailable("environment_memory_unavailable") from exc
+        if total_bytes <= 0:
+            raise NodeEnvironmentUnavailable("environment_memory_unavailable")
+        return max(1 << 30, total_bytes // 8)
+
     def _ensure(self):
         with self.control.connect() as client:
             row = self._find(client)
@@ -980,6 +1014,9 @@ else:
                         # 数值 UID/GID 在镜像内可能没有 passwd 条目，补齐账号映射
                         argv += self._account_mounts(client, identity, readonly_mounts)
                     if self.template["family"] == "aisbench":
+                        # AISBench's inferencer puts datasets into multiprocessing
+                        # shared memory; Docker's 64 MiB default is insufficient.
+                        argv += ["--shm-size", str(self._aisbench_shm_size(client))]
                         # AISBench writes task configs relative to /benchmark, owned by root.
                         # Give only this container's execution account a private scratch mount.
                         uid, gid = uid_gid

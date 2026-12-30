@@ -7,7 +7,7 @@ import { serviceLabel, serviceLabels } from "./serviceKind";
 import { ServiceBindings } from "./ServiceBindings";
 import type { components } from "../../shared/types/api";
 type Service = components["schemas"]["ServiceView"];
-export function ModelServices({ onUse }: { onUse?: (id: string) => void }) {
+export function ModelServices({ onUse }: { onUse?: (id: string, modelId?: string) => void }) {
   const [rows, setRows] = useState<Service[]>([]); const [message, setMessage] = useState(""); const [query, setQuery] = useState(""); const [revision, setRevision] = useState(0); const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState("");
   const [editError, setEditError] = useState("");
@@ -77,6 +77,6 @@ export function ModelServices({ onUse }: { onUse?: (id: string) => void }) {
         <label>API Base URL<input name="url" type="url" required maxLength={2048} defaultValue={row.base_url} /></label>
         <label>远程模型名<input name="model" required maxLength={128} defaultValue={row.remote_model} /></label>
         <label>访问密钥<input name="key" type="password" autoComplete="new-password" placeholder={row.credential_configured ? "已配置，留空沿用原密钥" : "未配置"} /></label>
-        {editError && <p role="alert">{editError}</p>}<button disabled={busy}>保存</button></form></ManagementDrawer><button disabled={busy} onClick={() => void act(() => update(row, { service_name: row.service_name, archived: true }))}>删除</button><button type="button" onClick={() => onUse ? onUse(row.id) : location.assign(`#evaluate?target=${encodeURIComponent(row.id)}`)}>用于测评</button></td></tr>)}{listState === "failed" && <tr><td colSpan={8} role="alert">服务列表加载失败 <button type="button" onClick={() => setRevision(v => v + 1)}>重试</button></td></tr>}
+        {editError && <p role="alert">{editError}</p>}<button disabled={busy}>保存</button></form></ManagementDrawer><button disabled={busy} onClick={() => void act(() => update(row, { service_name: row.service_name, archived: true }))}>删除</button><button type="button" onClick={() => onUse ? onUse(row.id, row.model_id) : location.assign(`#evaluate?target=${encodeURIComponent(row.id)}`)}>用于测评</button></td></tr>)}{listState === "failed" && <tr><td colSpan={8} role="alert">服务列表加载失败 <button type="button" onClick={() => setRevision(v => v + 1)}>重试</button></td></tr>}
       {visibleRows.length === 0 && listState !== "failed" && <tr><td colSpan={8} role="status">{listState === "loading" ? "正在加载服务…" : "暂无匹配的模型服务"}</td></tr>}</tbody></table></div></section>;
 }

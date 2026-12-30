@@ -1,7 +1,9 @@
 """Present archived report metadata using the existing API fields."""
 
 from autoeval.catalog.benchmarks import compare_baseline
+from autoeval.catalog.custom_parameters import custom_conditions, generation_parameters
 from autoeval.catalog.dataset_identity import report_dataset
+from autoeval.evaluation.repetitions import repetition_fields
 from autoeval.identity.guards import owner_login
 from autoeval.reporting.gates import report_gate
 from autoeval.reporting.subtask_reviews import (
@@ -9,7 +11,14 @@ from autoeval.reporting.subtask_reviews import (
     subtask_review_entries,
 )
 
-ACCURACY_DATASETS = {"GPQA", "GPQA_Diamond", "gpqa-diamond", "DeepSWE", "AutomationBench", "MMMU-Pro"}
+ACCURACY_DATASETS = {
+    "GPQA",
+    "GPQA_Diamond",
+    "gpqa-diamond",
+    "DeepSWE",
+    "AutomationBench",
+    "MMMU-Pro",
+}
 
 
 def report_task_type(frozen):
@@ -33,7 +42,11 @@ def report_task_type(frozen):
         datasets = [task.get("dataset") for task in tasks]
     else:
         datasets = [frozen.get("dataset_key")]
-    return "accuracy" if all(isinstance(d, str) and d in ACCURACY_DATASETS for d in datasets) else "other"
+    return (
+        "accuracy"
+        if all(isinstance(d, str) and d in ACCURACY_DATASETS for d in datasets)
+        else "other"
+    )
 
 
 def tool_identity_conditions(frozen, summary):
@@ -98,7 +111,9 @@ def report_data(
         "process_tokenizer": snapshot.canonical_body.get("process_tokenizer"),
         "id": str(row.id),
         "run_id": str(row.run_id),
-        "dataset_concurrency": (snapshot.canonical_body.get("inputs") or {}).get("dataset_concurrency", 1),
+        "dataset_concurrency": (snapshot.canonical_body.get("inputs") or {}).get(
+            "dataset_concurrency", 1
+        ),
         "execution_kind": "planned"
         if snapshot.canonical_body.get("schema_version") == "planned-run.v1"
         else "evaluation",
@@ -112,7 +127,9 @@ def report_data(
         "dataset_key": (
             ", ".join(t["dataset"] for t in snapshot.canonical_body["inputs"]["tasks"])
             if snapshot.canonical_body.get("task_type") == "performance"
-            else "多个数据集" if aggregate else report_dataset(snapshot.canonical_body)
+            else "多个数据集"
+            if aggregate
+            else report_dataset(snapshot.canonical_body)
         ),
         "sha256": row.sha256,
         "snapshot_sha256": row.snapshot_sha256,
@@ -120,6 +137,28 @@ def report_data(
         "remote_model": snapshot.canonical_body["remote_model"],
         "config_version_id": snapshot.canonical_body.get("config_version_id"),
         "manifest_id": snapshot.canonical_body.get("manifest_id"),
+        "custom_configurations": [
+            {
+                **conditions,
+                **generation_parameters(task["compilation"].get("config") or {}),
+                "sample_count": len(task["samples"]) if isinstance(task.get("samples"), list) else None,
+                "scope": task.get("subset_scope"),
+                "manifest_name": conditions.get("manifest_name")
+                or (snapshot.canonical_body.get("dataset_display_labels") or {})
+                .get(task["dataset"], {})
+                .get("manifest_name"),
+                **repetition_fields(task),
+                "dataset": task["dataset"],
+                "concurrency": task.get("concurrency"),
+                "compilation_id": task.get("compilation_id"),
+                "target_id": snapshot.canonical_body.get("target_id"),
+                "target_version_id": snapshot.canonical_body.get("target_version_id")
+                or snapshot.canonical_body.get("target_id"),
+                "tool_revision": (task.get("tool") or {}).get("revision"),
+            }
+            for task in (snapshot.canonical_body.get("inputs") or {}).get("tasks", [])
+            if (conditions := custom_conditions(task))
+        ],
         "nomination_conditions": {
             **snapshot.canonical_body.get("parameters", {}),
             "manifest_sha256": snapshot.canonical_body.get("manifest_sha256"),
@@ -133,11 +172,7 @@ def report_data(
         "baseline_comparison": comparison,
         "review_status": getattr(row, "review_status", "pending"),
         "reviewed_by": getattr(row, "reviewed_by", None),
-        "reviewed_at": (
-            row.reviewed_at.isoformat()
-            if getattr(row, "reviewed_at", None)
-            else None
-        ),
+        "reviewed_at": (row.reviewed_at.isoformat() if getattr(row, "reviewed_at", None) else None),
         "review_note": getattr(row, "review_note", None),
         "subtask_reviews": subtask_review_entries(row),
         "subtask_review_targets": effective_review_targets(row, snapshot),

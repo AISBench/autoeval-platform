@@ -273,6 +273,7 @@ async def check_connection(
 
 class ServiceView(BaseModel):
     id: str
+    service_version_id: str
     model_id: str
     model_key: str
     model_name: str
@@ -331,6 +332,7 @@ async def list_targets(
             data = [
                 {
                     "id": str(service_id(t)),
+                    "service_version_id": str(t.id),
                     "model_id": str(model.id),
                     "model_key": model.asset_key,
                     "model_name": model.name,
@@ -444,7 +446,7 @@ async def deduplicate_services(request: Request):
             (
                 await session.scalars(
                     select(TargetBinding)
-                    .where(TargetBinding.archived.is_(False))
+                    .where(TargetBinding.archived.is_(False), TargetBinding.superseded.is_(False))
                     .order_by(TargetBinding.created_at, TargetBinding.id)
                     .with_for_update()
                 )

@@ -321,6 +321,9 @@ async def archive_output(
         folder = "" if repeat_index == 1 else f"repeat-{repeat_index}/"
         key = f"unified-results/{run_id}/{folder}{sha}.json"
         await asyncio.to_thread(write_manifest, settings, key, raw)
+        from autoeval_runtime.answer_quality import agent_output_total, archived_replies
+
+        agent = TOOLS[json.loads(raw)["subcommand"]].uses_trials
         for case, evidence, evidence_sha in pending:
             identifier = uuid.uuid4()
             evidence_key = f"case-evidence/{run_id}/{identifier}/{evidence_sha}.json"
@@ -365,6 +368,10 @@ async def archive_output(
                             if case["raw"].get("process")
                             else {}
                         ),
+                        "quality_replies": archived_replies(case["raw"], agent),
+                        "quality_snapshot": agent and bool(case["raw"].get("observed_replies")),
+                        "quality_trial": (case["raw"].get("trial_name") or case["raw"].get("trial_dir")) if agent else None,
+                        "quality_attempt_tokens": agent_output_total(case["raw"]) if agent else None,
                     },
                 )
             )

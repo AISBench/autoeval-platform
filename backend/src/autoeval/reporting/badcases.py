@@ -1,25 +1,35 @@
-"""Compare one report's cases with approved history that shares the exact config.
+"""Compare one report's cases with approved history sharing the scoring config.
 
 The scoring adapts the T1 branch of the harbor badcase skill: hard signals, a
 Beta-Binomial shrinkage pass rate, and an explicit low-confidence fallback when
 no approved same-config history exists. IRT and cross-config neighbour voting
 are intentionally out of scope because history is restricted to the same model
-service and execution conditions.
+service and execution conditions. Target placement and case concurrency are
+execution logistics; server/placement changes and parallelism do not make an
+otherwise identical model/data configuration incomparable. Only approved
+history is included; approved repeats are separate measurements.
 """
 
+import asyncio
 import copy
 import hashlib
+import json
 import math
+import threading
 import uuid
+from collections import OrderedDict
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from autoeval.catalog.custom_parameters import generation_parameters
 from autoeval.catalog.dataset_identity import report_dataset
 from autoeval.catalog.datasets import canonical_manifest, read_manifest
+from autoeval.catalog.standard_inputs import StandardInputVersion
 from autoeval.evaluation.models import EvaluationReport
 from autoeval.evaluation.repetitions import repetition_fields
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
@@ -27,7 +37,6 @@ from autoeval.reporting.models import CaseExecutionRecord
 from autoeval.reporting.report_integrity import verified_report_body
 from autoeval.reporting.subtask_reviews import (
     CANONICAL_DATASETS,
-    HISTORY_REVIEW_STATUSES,
     canonical_dataset_name,
     section_repeat,
     subtask_review_data,
@@ -35,7 +44,7 @@ from autoeval.reporting.subtask_reviews import (
     subtask_review_status,
 )
 from autoeval.reporting.unified_outputs import parse_output
-from autoeval.resources.target_versions import frozen_version_id, snapshot_pin
+from autoeval.resources.target_versions import snapshot_pin
 
 ALPHA = 1.0
 BETA = 1.0
@@ -75,11 +84,10 @@ def config_view(context):
     task = task[0] if len(task) == 1 else None
     frozen = context.get("parameters") or {}
     if task:
-        params = ((task.get("compilation") or {}).get("config") or {}).get("params") or {}
-        generation = params.get("generation_kwargs", params.get("sampling_args", {})) or {}
-        output = params.get("max_out_len", generation.get("max_tokens"))
-        temperature = generation.get("temperature")
-        top_p = generation.get("top_p")
+        generation = generation_parameters((task.get("compilation") or {}).get("config") or {})
+        output = generation["output"]
+        temperature = generation["temperature"]
+        top_p = generation["top_p"]
         concurrency = task.get("concurrency")
         scope = task.get("subset_scope")
         manifest_sha256 = task.get("manifest_sha256")
@@ -112,23 +120,19 @@ def config_signature(config):
 
 
 def same_config(left, right):
+    # Compare the scoring-relevant model/data configuration. The target binding
+    # (server placement) and concurrency are execution logistics; a changed
+    # target row or parallelism should not hide otherwise identical history.
     keys = (
         "remote_model",
         "manifest_sha256",
         "tool_revision",
         "output",
-        "concurrency",
         "temperature",
         "top_p",
         "scope",
     )
-    if any(left.get(key) != right.get(key) for key in keys):
-        return False
-    # A frozen target identity is required: the same model name on another
-    # endpoint is not comparable history.
-    if not left.get("target_id") or not right.get("target_id"):
-        return False
-    return frozen_version_id(left) == frozen_version_id(right)
+    return all(left.get(key) == right.get(key) for key in keys)
 
 
 def dataset_keys_for(dataset_key):
@@ -263,7 +267,7 @@ async def dataset_cases(session, settings, run_id, context, archive, dataset_key
     sample_ids = section_samples(context)
     try:
         cases, from_archive = await _section_cases_async(settings, context, archive)
-    except (ValueError, KeyError, TypeError, OSError):
+    except (ValueError, KeyError, TypeError, OSError, BotoCoreError, ClientError):
         cases, from_archive = {}, False
     records = await latest_records(
         session, run_id, sample_ids, dataset_keys_for(dataset_key),
@@ -312,12 +316,53 @@ async def dataset_cases(session, settings, run_id, context, archive, dataset_key
     return result, from_archive or bool(cases)
 
 
+def _lightweight_case(case):
+    return {key: value for key, value in case.items() if key != "raw"}
+
+
+def _case_cache_bytes(cases):
+    try:
+        return len(json.dumps(cases, ensure_ascii=False, default=str).encode())
+    except (TypeError, ValueError):
+        return _SECTION_CASES_MAX_ENTRY_BYTES + 1
+
+
 async def _section_cases_async(settings, context, archive):
     if not archive:
         return {}, False
-    import asyncio
-
-    return await asyncio.to_thread(section_cases, context, archive, settings)
+    key = (
+        str(archive.get("sha256") or ""),
+        str(archive.get("object_key") or ""),
+        str(section_dataset_key(context) or ""),
+    )
+    with _SECTION_CASES_CACHE_LOCK:
+        cached = _SECTION_CASES_CACHE.get(key)
+        if cached is not None:
+            _SECTION_CASES_CACHE.move_to_end(key)
+            return cached, True
+    cases, from_archive = await asyncio.to_thread(section_cases, context, archive, settings)
+    lightweight = {
+        sample_id: _lightweight_case(case) for sample_id, case in cases.items()
+    }
+    if lightweight:
+        size = _case_cache_bytes(lightweight)
+        if size <= _SECTION_CASES_MAX_ENTRY_BYTES:
+            with _SECTION_CASES_CACHE_LOCK:
+                if key in _SECTION_CASES_CACHE:
+                    _SECTION_CASES_CACHE.pop(key)
+                total = sum(
+                    _SECTION_CASES_CACHE_SIZES.get(existing, 0)
+                    for existing in _SECTION_CASES_CACHE
+                )
+                while _SECTION_CASES_CACHE and (
+                    len(_SECTION_CASES_CACHE) >= _SECTION_CASES_CACHE_SIZE
+                    or total + size > _SECTION_CASES_CACHE_BYTES
+                ):
+                    old_key, _ = _SECTION_CASES_CACHE.popitem(last=False)
+                    total -= _SECTION_CASES_CACHE_SIZES.pop(old_key, 0)
+                _SECTION_CASES_CACHE[key] = lightweight
+                _SECTION_CASES_CACHE_SIZES[key] = size
+    return lightweight, from_archive
 
 
 def history_stats(entries):
@@ -583,57 +628,339 @@ async def selected_report(session, run_id, report_id=None):
     return report
 
 
+_SECTION_CASES_CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
+_SECTION_CASES_CACHE_SIZES: dict[tuple, int] = {}
+_SECTION_CASES_CACHE_SIZE = 512
+_SECTION_CASES_CACHE_BYTES = 64 * 1024 * 1024
+_SECTION_CASES_MAX_ENTRY_BYTES = 4 * 1024 * 1024
+_SECTION_CASES_CACHE_LOCK = threading.Lock()
+_HISTORY_SECTIONS_CACHE: "OrderedDict[tuple, list]" = OrderedDict()
+_HISTORY_SECTIONS_CACHE_SIZE = 512
+_HISTORY_SECTIONS_CACHE_LOCK = threading.Lock()
+_STANDARD_IDENTITY_CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
+_STANDARD_IDENTITY_CACHE_SIZE = 1024
+_STANDARD_IDENTITY_CACHE_LOCK = threading.Lock()
+
+
+def _standard_input_id(context):
+    task = section_task(context) or {}
+    compilation = task.get("compilation") or {}
+    return str(compilation.get("input_id") or "").strip()
+
+
+def _standard_config_digest(standard):
+    if not isinstance(standard, dict):
+        return None
+    digest_value = standard.get("sha256")
+    if isinstance(digest_value, str) and digest_value.strip():
+        return digest_value.strip()
+    raw = standard.get("raw")
+    if isinstance(raw, bytes):
+        return hashlib.sha256(raw).hexdigest()
+    if isinstance(raw, str):
+        return hashlib.sha256(raw.encode()).hexdigest()
+    return None
+
+
+def _standard_identity_from_row(row):
+    files = (row.payload or {}).get("files") or {}
+    standard = files.get("standard_config.json") or {}
+    digest = _standard_config_digest(standard)
+    if not digest:
+        return None
+    return {
+        "standard_config_sha256": digest,
+        "source_model": str(row.source_model or ""),
+        "benchmark": str(row.benchmark or ""),
+    }
+
+
+async def _prefetch_standard_identities(session, contexts):
+    pending = {}
+    for context in contexts:
+        input_id = _standard_input_id(context)
+        if not input_id or input_id in pending:
+            continue
+        with _STANDARD_IDENTITY_CACHE_LOCK:
+            cached = _STANDARD_IDENTITY_CACHE.get((input_id,))
+            if cached is not None:
+                _STANDARD_IDENTITY_CACHE.move_to_end((input_id,))
+                continue
+        try:
+            pending[input_id] = uuid.UUID(input_id)
+        except (TypeError, ValueError):
+            continue
+    if not pending:
+        return
+    rows = (
+        await session.scalars(
+            select(StandardInputVersion).where(
+                StandardInputVersion.id.in_(list(pending.values()))
+            )
+        )
+    ).all()
+    rows_by_id = {str(row.id): row for row in rows}
+    for input_id in pending:
+        row = rows_by_id.get(input_id)
+        if row is None:
+            continue
+        identity = _standard_identity_from_row(row)
+        if identity is None:
+            continue
+        key = (input_id,)
+        with _STANDARD_IDENTITY_CACHE_LOCK:
+            _STANDARD_IDENTITY_CACHE[key] = identity
+            _STANDARD_IDENTITY_CACHE.move_to_end(key)
+            if len(_STANDARD_IDENTITY_CACHE) > _STANDARD_IDENTITY_CACHE_SIZE:
+                _STANDARD_IDENTITY_CACHE.popitem(last=False)
+
+
+async def _standard_identity(session, context):
+    input_id = _standard_input_id(context)
+    if not input_id:
+        return None
+    key = (input_id,)
+    with _STANDARD_IDENTITY_CACHE_LOCK:
+        cached = _STANDARD_IDENTITY_CACHE.get(key)
+        if cached is not None:
+            _STANDARD_IDENTITY_CACHE.move_to_end(key)
+            return cached
+    try:
+        row = await session.get(StandardInputVersion, uuid.UUID(input_id))
+    except (TypeError, ValueError):
+        return None
+    if row is None:
+        return None
+    identity = _standard_identity_from_row(row)
+    if identity is None:
+        return None
+    with _STANDARD_IDENTITY_CACHE_LOCK:
+        _STANDARD_IDENTITY_CACHE[key] = identity
+        _STANDARD_IDENTITY_CACHE.move_to_end(key)
+        if len(_STANDARD_IDENTITY_CACHE) > _STANDARD_IDENTITY_CACHE_SIZE:
+            _STANDARD_IDENTITY_CACHE.popitem(last=False)
+    return identity
+
+
+def _history_sections_from_snapshot(snapshot):
+    context = getattr(snapshot, "canonical_body", None)
+    context = context if isinstance(context, dict) else {}
+    tasks = context_tasks(context)
+    if tasks:
+        sections = []
+        for task in tasks:
+            if not isinstance(task, dict):
+                continue
+            task_context = legacy_task_context(context, task)
+            sections.append(
+                {
+                    "dataset_key": canonical_dataset(task_context),
+                    **repetition_fields(task),
+                    "context": task_context,
+                }
+            )
+        if sections:
+            return sections
+    return [{"dataset_key": canonical_dataset(context), "context": context}]
+
+
+async def _history_entries(session, settings, history_rows, datasets=None):
+    entries = []
+    for history_report, history_run, history_snapshot in history_rows:
+        if history_report.execution_origin != "real":
+            continue
+        key = (
+            str(history_report.id),
+            str(getattr(history_report, "sha256", "") or ""),
+            str(getattr(history_snapshot, "sha256", "") or ""),
+        )
+        with _HISTORY_SECTIONS_CACHE_LOCK:
+            sections = _HISTORY_SECTIONS_CACHE.get(key)
+            if sections is not None:
+                _HISTORY_SECTIONS_CACHE.move_to_end(key)
+        if sections is None:
+            sections = _history_sections_from_snapshot(history_snapshot)
+            with _HISTORY_SECTIONS_CACHE_LOCK:
+                _HISTORY_SECTIONS_CACHE[key] = sections
+                if len(_HISTORY_SECTIONS_CACHE) > _HISTORY_SECTIONS_CACHE_SIZE:
+                    _HISTORY_SECTIONS_CACHE.popitem(last=False)
+        filtered = []
+        for section in sections:
+            context = section["context"]
+            section_dataset = section.get("dataset_key") or canonical_dataset(context)
+            if datasets is not None and section_dataset not in datasets:
+                continue
+            task = section_task(context) or {}
+            history_repeat = section_repeat(section, task)
+            if subtask_review_status(history_report, section_dataset, history_repeat) != "approved":
+                continue
+            filtered.append(section)
+        if not filtered:
+            continue
+        await _prefetch_standard_identities(
+            session, [section["context"] for section in filtered]
+        )
+        matched_sections = []
+        for section in filtered:
+            identity = await _standard_identity(session, section["context"])
+            if identity is not None:
+                matched_sections.append({**section, "standard_identity": identity})
+        if matched_sections:
+            entries.append((history_report, history_run, history_snapshot, matched_sections))
+    return entries
+
+
+def _history_section_match(
+    history_report, history_section, dataset_key, standard_identity, repeat_index
+):
+    history_context = history_section["context"]
+    section_dataset = history_section.get("dataset_key") or canonical_dataset(history_context)
+    if section_dataset != dataset_key:
+        return None
+    if not standard_identity or history_section.get("standard_identity") != standard_identity:
+        return None
+    task = section_task(history_context) or {}
+    history_repeat = section_repeat(history_section, task)
+    # Approved repeats are separate measurements of the same standard/config.
+    review_status = subtask_review_status(history_report, section_dataset, history_repeat)
+    if review_status != "approved":
+        return None
+    return review_status, history_repeat
+
+
+def _history_repeat_fields(history_section, task, history_repeat):
+    fields = repetition_fields(history_section or task)
+    if "repeat_index" not in fields and (
+        (isinstance(history_section, dict) and history_section.get("repeat_index") is not None)
+        or (isinstance(task, dict) and task.get("repeat_index") is not None)
+    ):
+        fields["repeat_index"] = history_repeat
+    return fields
+
+
+def _history_body_section(report, snapshot, body, dataset_key, repeat):
+    try:
+        sections = report_sections(report, snapshot, body)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    for section in sections:
+        context = section.get("context") or {}
+        section_dataset = section.get("dataset_key") or canonical_dataset(context)
+        if section_dataset != dataset_key:
+            continue
+        task = section_task(context) or {}
+        if section_repeat(section, task) != repeat:
+            continue
+        return section
+    return None
+
+
+async def _history_archive_cases(settings, body_section):
+    archive = body_section.get("archive") if isinstance(body_section, dict) else None
+    if not archive:
+        return {}, False
+    context = body_section.get("context") or {}
+    try:
+        return await _section_cases_async(settings, context, archive)
+    except (ValueError, KeyError, TypeError, OSError, BotoCoreError, ClientError):
+        return {}, False
+
+
+async def _history_record_cases(session, run_id, context, dataset_key, repeat):
+    sample_ids = section_samples(context)
+    if not sample_ids:
+        return {}
+    try:
+        records = await latest_records(
+            session,
+            run_id,
+            sample_ids,
+            dataset_keys_for(dataset_key),
+            repeat,
+            original_only=True,
+        )
+    except (ValueError, KeyError, TypeError, OSError):
+        return {}
+    return {
+        sample_id: record_view(record, "unsupported")
+        for sample_id, record in records.items()
+    }
+
+
 async def comparable_history(
-    session, settings, history_rows, dataset_key, config, repeat_index=None
+    session,
+    settings,
+    history_rows,
+    dataset_key,
+    standard_identity,
+    repeat_index=None,
+    history_entries=None,
 ):
     """Count each matching measurement once while keeping report counts distinct."""
     seen = set()
     report_ids = set()
     report_statuses = {}
     history_scores = {}
-    for history_report, history_run, history_snapshot in history_rows:
-        if history_report.execution_origin != "real":
-            continue
-        status, history_body = await verified_report_body(
-            settings, history_report, history_run, history_snapshot
+    if history_entries is None:
+        history_entries = await _history_entries(
+            session, settings, history_rows, datasets={dataset_key}
         )
-        if status != "verified" or history_body is None:
-            continue
-        report_id = str(history_report.id)
-        for history_section in report_sections(history_report, history_snapshot, history_body):
-            history_context = history_section["context"]
-            section_dataset = history_section.get(
-                "dataset_key"
-            ) or canonical_dataset(history_context)
-            if section_dataset != dataset_key:
-                continue
-            if not same_config(config, config_view(history_context)):
-                continue
-            task = section_task(history_context) or {}
-            history_repeat = section_repeat(history_section, task)
-            if repeat_index is not None and history_repeat != repeat_index:
-                continue
-            review_status = subtask_review_status(
-                history_report, section_dataset, history_repeat
+    for history_report, history_run, history_snapshot, raw_sections in history_entries:
+        candidates = []
+        for history_section in raw_sections:
+            match = _history_section_match(
+                history_report, history_section, dataset_key, standard_identity, repeat_index
             )
-            if review_status not in HISTORY_REVIEW_STATUSES:
-                continue
-            history_key = (report_id, section_dataset, history_repeat)
+            if match is not None:
+                candidates.append((history_section, *match))
+        if not candidates:
+            continue
+        history_body = None
+        status, fetched_body = await verified_report_body(
+            settings,
+            history_report,
+            history_run,
+            history_snapshot,
+            verify_case_evidence=False,
+        )
+        if status == "verified" and isinstance(fetched_body, dict):
+            history_body = fetched_body
+        report_id = str(history_report.id)
+        for history_section, review_status, history_repeat in candidates:
+            history_context = history_section["context"]
+            history_key = (report_id, dataset_key, history_repeat)
             if history_key in seen:
                 continue
             seen.add(history_key)
             report_ids.add(report_id)
             report_statuses.setdefault(report_id, set()).add(review_status)
-            try:
-                history_cases, _ = await _section_cases_async(
-                    settings, history_context, history_section.get("archive")
+            history_cases = {}
+            archived = False
+            if history_body is not None:
+                body_section = _history_body_section(
+                    history_report,
+                    history_snapshot,
+                    history_body,
+                    dataset_key,
+                    history_repeat,
                 )
-            except (ValueError, KeyError, TypeError, OSError):
-                history_cases = {}
-            if not history_cases and not history_section.get("archive"):
-                history_cases, _ = await _fallback_cases(
-                    session, history_report.run_id, history_context, dataset_key
+                if body_section is not None:
+                    history_cases, archived = await _history_archive_cases(
+                        settings, body_section
+                    )
+            if not archived:
+                history_cases = await _history_record_cases(
+                    session,
+                    history_report.run_id,
+                    history_context,
+                    dataset_key,
+                    history_repeat,
                 )
+            task = section_task(history_context) or {}
+            repeat_fields = _history_repeat_fields(
+                history_section, task, history_repeat
+            )
+            remote_model = history_context.get("remote_model")
             for sample_id, case in history_cases.items():
                 if case.get("score") is None:
                     continue
@@ -641,7 +968,8 @@ async def comparable_history(
                     {
                         "report_id": report_id,
                         "review_status": review_status,
-                        **repetition_fields(history_section or task),
+                        **repeat_fields,
+                        "remote_model": remote_model,
                         "attempt_no": case.get("attempt_no"),
                         "run_id": str(history_report.run_id),
                         "created_at": history_report.created_at.isoformat(),
@@ -666,6 +994,24 @@ async def comparable_history(
     }
 
 
+def _current_dataset_keys(report, snapshot):
+    context = getattr(snapshot, "canonical_body", None)
+    context = context if isinstance(context, dict) else {}
+    keys = set()
+    tasks = context_tasks(context)
+    for task in tasks:
+        if isinstance(task, dict) and task.get("dataset"):
+            keys.add(canonical_dataset_name(task["dataset"]))
+    if not keys and isinstance(context, dict) and context.get("samples"):
+        keys.add(canonical_dataset(context))
+    summary = getattr(report, "summary", None)
+    if isinstance(summary, dict):
+        for item in summary.get("dataset_results") or []:
+            if isinstance(item, dict) and item.get("dataset_key"):
+                keys.add(canonical_dataset_name(item["dataset_key"]))
+    return keys or None
+
+
 async def comparison(session, settings, run_id, report_id=None):
     report = await selected_report(session, run_id, report_id)
     if report is None:
@@ -674,11 +1020,9 @@ async def comparison(session, settings, run_id, report_id=None):
     snapshot = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
     if run is None or snapshot is None:
         raise HTTPException(409, "report_evidence_unverified")
-    current_status, body = await verified_report_body(settings, report, run, snapshot)
-    if current_status != "verified" or body is None:
-        raise HTTPException(409, "report_evidence_unverified")
-
-    current_sections = report_sections(report, snapshot, body)
+    current_verification = asyncio.create_task(
+        verified_report_body(settings, report, run, snapshot)
+    )
     history_rows = (
         await session.execute(
             select(EvaluationReport, EvaluationRun, RunSnapshot)
@@ -696,24 +1040,36 @@ async def comparison(session, settings, run_id, report_id=None):
             .order_by(EvaluationReport.created_at)
         )
     ).all()
+    history_entries = await _history_entries(
+        session,
+        settings,
+        history_rows,
+        datasets=_current_dataset_keys(report, snapshot),
+    )
+    current_status, body = await current_verification
+    if current_status != "verified" or body is None:
+        raise HTTPException(409, "report_evidence_unverified")
 
+    current_sections = report_sections(report, snapshot, body)
     datasets = []
     history_cache = {}
     for section in current_sections:
         context = section["context"]
         dataset_key = section.get("dataset_key") or canonical_dataset(context)
         config = config_view(context)
+        standard_identity = await _standard_identity(session, context)
         task = section_task(context) or {}
         repeat_index = section_repeat(section, task)
-        history_key = (dataset_key, config_signature(config), repeat_index)
+        history_key = (dataset_key, config_signature(standard_identity or {}))
         if history_key not in history_cache:
             history_cache[history_key] = await comparable_history(
                 session,
                 settings,
                 history_rows,
                 dataset_key,
-                config,
+                standard_identity,
                 repeat_index=repeat_index,
+                history_entries=history_entries,
             )
         history_meta = history_cache[history_key]
         history_scores = history_meta["scores"]
@@ -821,8 +1177,8 @@ async def comparison(session, settings, run_id, report_id=None):
             "p_threshold": P_THRESHOLD,
         },
         "history_policy": {
-            "review_statuses": list(HISTORY_REVIEW_STATUSES),
-            "excluded_review_statuses": ["revoked"],
+            "review_statuses": ["approved"],
+            "excluded_review_statuses": ["pending", "revoked"],
             "review_granularity": "subtask",
             "current_report_only": True,
             "legacy_formats": ["gpqa-report.v1", "planned-report.v1", "planned-run.v1"],
@@ -865,12 +1221,15 @@ async def report_case(session, settings, run_id, dataset_key, sample_id, attempt
             or canonical_dataset(section_context) != dataset_key
         ):
             continue
-        try:
-            cases, _ = await _section_cases_async(
-                settings, section_context, section.get("archive")
-            )
-        except (ValueError, KeyError, TypeError, OSError):
-            cases = {}
+        if not section.get("archive"):
+            cases, _ = {}, False
+        else:
+            try:
+                cases, _ = await asyncio.to_thread(
+                    section_cases, section_context, section["archive"], settings
+                )
+            except (ValueError, KeyError, TypeError, OSError, BotoCoreError, ClientError):
+                cases = {}
         if not cases and not section.get("archive"):
             cases, _ = await _fallback_cases(
                 session, run_id, section_context, dataset_key

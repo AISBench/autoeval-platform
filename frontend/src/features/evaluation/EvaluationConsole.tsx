@@ -217,11 +217,11 @@ export function EvaluationConsole({ profiles, setProfiles, notify }: {
               <dl className="readable-config-list">
                 {[
                   ["测评范围", viewParams.scope, "使用配置绑定的 Lite 清单。"],
-                  ["回答长度上限", `${viewParams.output.toLocaleString()} Token`, "限制每次回答的生成长度。"],
+                  ["回答长度上限", viewParams.output == null ? undefined : `${viewParams.output.toLocaleString()} Token`, "限制每次回答的生成长度。"],
                   ["同时处理数量", `${viewParams.concurrency} 个请求`, "后台将按探索路径再次校验。"],
                   ["回答随机性", viewParams.temperature, "生成参数来自所选配置版本。"],
                   ["候选内容范围", viewParams.top_p, "生成参数来自所选配置版本。"],
-                ].map(([label, value, help]) => <div key={label}><dt>{label}</dt><dd><strong>{value}</strong><p>{help}</p></dd></div>)}
+                ].filter(([, value]) => value != null).map(([label, value, help]) => <div key={label}><dt>{label}</dt><dd><strong>{value}</strong><p>{help}</p></dd></div>)}
               </dl>
               <details className="raw-config-details"><summary>查看原始配置（JSON）</summary><pre className="snapshot">{JSON.stringify(viewParams, null, 2)}</pre></details>
             </div>

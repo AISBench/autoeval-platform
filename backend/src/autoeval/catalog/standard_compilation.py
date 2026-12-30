@@ -11,6 +11,7 @@ from autoeval.catalog.adaptor_versions import (
     PIER_ADAPTOR,
     PROCESS_ADAPTOR,
     PROCESS_ADAPTORS,
+    RUNTIME_FIELDS,
     separate_runtime,
 )
 from autoeval.resources.target_versions import service_id, version_pin
@@ -407,6 +408,16 @@ def leaves(value, prefix=""):
         else:
             result[path] = item
     return result
+
+
+def compilation_fields(compiled):
+    """Locks may refer to settings moved out of params by the pinned adapter."""
+    runtime = compiled.get("runtime_config") or {}
+    fields = leaves(compiled["config"])
+    for key in RUNTIME_FIELDS & runtime.keys():
+        for path, value in leaves({key: runtime[key]}, "params").items():
+            fields.setdefault(path, value)
+    return fields
 
 
 def merge(base, overlay):

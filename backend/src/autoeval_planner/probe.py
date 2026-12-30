@@ -18,6 +18,7 @@ import ssl
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 
@@ -29,6 +30,69 @@ DEFAULT_ENDPOINT_SUFFIX = "/chat/completions"
 MAX_CONCURRENCY = 1024
 RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
 USER_AGENT = "autoeval-planner/0.1"
+
+
+def _adaptive_planned_levels(levels: list[int], max_concurrency: int) -> set[int]:
+    planned = set(levels)
+    candidate = 1
+    while candidate <= max_concurrency:
+        planned.add(candidate)
+        candidate *= 2
+    return planned
+
+
+def probe_request_budget(
+    concurrency_levels: list[int],
+    *,
+    adaptive: bool = False,
+    max_concurrency: int = MAX_CONCURRENCY,
+    requests_per_level: int = 2,
+) -> int:
+    """Worst-case request count for registration metadata (including fallback).
+
+    Fixed levels keep the historical formula. For adaptive probes the returned
+    budget covers all powers-of-two levels, every binary-search midpoint path,
+    and a full non-stream fallback per measured level. This helper only reports
+    the budget; ``run_probe`` remains compatible and does not reject requests
+    based on it.
+    """
+    levels = sorted({int(level) for level in concurrency_levels})
+    if not levels:
+        return 0
+    rpl = max(1, int(requests_per_level))
+
+    def level_cost(concurrency: int) -> int:
+        return 2 * max(concurrency, rpl)
+
+    if not adaptive:
+        return sum(level_cost(level) for level in levels)
+
+    planned = sorted(_adaptive_planned_levels(levels, max(1, int(max_concurrency))))
+    cache: dict[tuple[int, int], int] = {}
+
+    def binary_cost(low: int, high: int) -> int:
+        if high - low <= max(1, int(low * 0.10)):
+            return 0
+        key = (low, high)
+        if key in cache:
+            return cache[key]
+        midpoint = (low + high) // 2
+        if midpoint == low:
+            cache[key] = 0
+            return 0
+        cost = level_cost(midpoint) + max(
+            binary_cost(midpoint, high), binary_cost(low, midpoint)
+        )
+        cache[key] = cost
+        return cost
+
+    worst = 0
+    prefix = 0
+    for index, concurrency in enumerate(planned):
+        prefix += level_cost(concurrency)
+        low = planned[index - 1] if index > 0 else 1
+        worst = max(worst, prefix + binary_cost(low, concurrency))
+    return worst
 
 
 @dataclass
@@ -61,6 +125,9 @@ def run_probe(
     model: str,
     api_key: str | None,
     concurrency_levels: list[int],
+    adaptive: bool = False,
+    max_concurrency: int = MAX_CONCURRENCY,
+    progress: Callable[[str, int | None, int, int], None] | None = None,
     requests_per_level: int = 2,
     prompt_tokens: int = 512,
     max_tokens: int = 512,
@@ -80,6 +147,10 @@ def run_probe(
         raise ProbeError("并发档位不能为空")
     if levels[0] < 1 or levels[-1] > MAX_CONCURRENCY:
         raise ProbeError(f"并发档位必须在 1..{MAX_CONCURRENCY} 之间")
+    if not isinstance(max_concurrency, int) or max_concurrency < 1 or max_concurrency > MAX_CONCURRENCY:
+        raise ProbeError(f"最大并发必须在 1..{MAX_CONCURRENCY} 之间")
+    if levels[0] < 1 or levels[-1] > max_concurrency:
+        raise ProbeError(f"并发档位必须在 1..{max_concurrency} 之间")
     if requests_per_level < 1:
         raise ProbeError("--requests-per-level 必须大于等于 1")
     if prompt_tokens < 1 or max_tokens < 1:
@@ -106,9 +177,22 @@ def run_probe(
     levels_out: list[Level] = []
     errors: list[str] = []
     stream_used = stream
+    measured: dict[int, Level | None] = {}
+    completed: set[int] = set()
+    planned: set[int] = (
+        _adaptive_planned_levels(levels, max_concurrency) if adaptive else set(levels)
+    )
 
-    for concurrency in levels:
+    def emit(stage: str, concurrency: int | None) -> None:
+        if progress is not None:
+            progress(stage, concurrency, len(completed), len(planned))
+
+    def measure(concurrency: int) -> Level | None:
+        nonlocal stream_used, options
+        if concurrency in measured:
+            return measured[concurrency]
         total = max(concurrency, requests_per_level)
+        emit("probing", concurrency)
         results = _run_level(
             options=options,
             model=model,
@@ -144,27 +228,63 @@ def run_probe(
         if not ok_results:
             first = next((item.error for item in results if item.error), "未知错误")
             errors.append(f"concurrency={concurrency}: {first}")
-            continue
-
-        # 只统计纯 decode 吞吐：从每个请求的耗时中扣除 TTFT，再按并发聚合，
-        # 避免仿真里再单独计一次首 token 延迟造成重复计算。
-        rates = []
-        for item in ok_results:
-            decode_time = item.duration_sec - (item.ttft_sec or 0.0)
-            if decode_time <= 0.05:
-                decode_time = item.duration_sec
-            rates.append(item.output_tokens / max(decode_time, 0.05))
-        decode_tps = (sum(rates) / len(rates)) * min(concurrency, len(rates))
-        ttfts = [item.ttft_sec for item in ok_results if item.ttft_sec is not None]
-        levels_out.append(
-            Level(
+            level = None
+        else:
+            # 只统计纯 decode 吞吐：从每个请求的耗时中扣除 TTFT，再按并发聚合，
+            # 避免仿真里再单独计一次首 token 延迟造成重复计算。
+            rates = []
+            for item in ok_results:
+                decode_time = item.duration_sec - (item.ttft_sec or 0.0)
+                if decode_time <= 0.05:
+                    decode_time = item.duration_sec
+                rates.append(item.output_tokens / max(decode_time, 0.05))
+            decode_tps = (sum(rates) / len(rates)) * min(concurrency, len(rates))
+            ttfts = [item.ttft_sec for item in ok_results if item.ttft_sec is not None]
+            level = Level(
                 concurrency=concurrency,
                 decode_tps=max(decode_tps, 1e-3),
                 ttft_sec=sum(ttfts) / len(ttfts) if ttfts else None,
                 error_rate=1 - len(ok_results) / len(results),
                 usage_estimated=any(item.output_tokens_estimated for item in ok_results),
             )
-        )
+        measured[concurrency] = level
+        completed.add(concurrency)
+        emit("level_completed", concurrency)
+        return level
+
+    if adaptive:
+        last_healthy: int | None = None
+        first_unhealthy: int | None = None
+        for concurrency in sorted(planned):
+            level = measure(concurrency)
+            if level is None or level.error_rate > 0.05:
+                first_unhealthy = concurrency
+                break
+            last_healthy = concurrency
+        if first_unhealthy is not None:
+            low = last_healthy or 1
+            high = first_unhealthy
+            # Binary search the healthy/unhealthy transition. Stop when the
+            # remaining interval is within 10% of the lower bound (and at
+            # least 1 when the optimum is small); low is the returned healthy
+            # concurrency and is therefore within the allowed relative error
+            # of the true transition.
+            while high - low > max(1, int(low * 0.10)):
+                midpoint = (low + high) // 2
+                if midpoint == low:
+                    break
+                planned.add(midpoint)
+                level = measure(midpoint)
+                if level is not None and level.error_rate <= 0.05:
+                    low = midpoint
+                else:
+                    high = midpoint
+        levels_out = [measured[c] for c in sorted(measured) if measured[c] is not None]
+    else:
+        for concurrency in levels:
+            level = measure(concurrency)
+            if level is not None:
+                levels_out.append(level)
 
     if not levels_out:
         raise ProbeError("所有并发档位均探测失败: " + "; ".join(errors))

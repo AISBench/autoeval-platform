@@ -44,6 +44,10 @@ def _probe(**overrides):
 
 def test_probe_input_accepts_levels_above_64_up_to_1024():
     assert _probe(concurrency=[8, 16, 32, 64, 128, 512, 1024]).concurrency[-1] == 1024
+    assert _probe(concurrency=list(range(1, 9))).adaptive is False
+    assert _probe(concurrency=[8], adaptive=True).adaptive is True
+    with pytest.raises(ValueError):
+        _probe(concurrency=list(range(1, 66)))
     with pytest.raises(ValueError):
         _probe(concurrency=[8, 16, 1025])
     with pytest.raises(ValueError):
@@ -70,3 +74,84 @@ def test_validate_spec_allows_probe_concurrency_1024_and_rejects_above(monkeypat
     }
     with pytest.raises(ValueError, match="Invalid concurrency"):
         planning_runtime.validate_spec(invalid)
+
+    adaptive = {
+        **base,
+        "options": {
+            **base["options"],
+            "concurrency_levels": [8],
+            "adaptive": True,
+            "max_concurrency": 32,
+        },
+    }
+    planning_runtime.validate_spec(adaptive)
+    for bad_options, message in (
+        ({"adaptive": "yes"}, "Invalid adaptive flag"),
+        ({"max_concurrency": 0}, "Invalid max concurrency"),
+        ({"max_concurrency": 1025}, "Invalid max concurrency"),
+        ({"max_concurrency": True}, "Invalid max concurrency"),
+        ({"max_concurrency": 4}, "Invalid concurrency"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            planning_runtime.validate_spec(
+                {**adaptive, "options": {**adaptive["options"], **bad_options}}
+            )
+
+
+def test_runtime_probe_bypasses_proxy_and_publishes_progress(monkeypatch, tmp_path):
+    import json
+    import urllib.request
+
+    folder = tmp_path / "probe-job"
+    folder.mkdir()
+    (folder / "credential.json").write_text(json.dumps({"value": "secret"}))
+    captured = {}
+
+    class FakeProfile:
+        def __init__(self):
+            self.levels = [type("Level", (), {"concurrency": 8})()]
+
+        def to_dict(self):
+            return {"levels": [{"concurrency": 8, "decode_tps": 100.0}]}
+
+    def fake_run_probe(**kwargs):
+        captured.update(kwargs)
+        kwargs["progress"]("probing", 8, 0, 1)
+        captured["progress_file"] = json.loads((folder / "progress.json").read_text())
+        return FakeProfile()
+
+    monkeypatch.setattr("autoeval_planner.probe.run_probe", fake_run_probe)
+    openers = []
+    monkeypatch.setattr("urllib.request.install_opener", lambda opener: openers.append(opener))
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:9")
+    spec = {
+        "kind": "planner_probe",
+        "credential": "",
+        "options": {
+            "base_url": "http://model.internal/v1",
+            "model": "mock",
+            "concurrency_levels": [8],
+            "adaptive": False,
+            "max_concurrency": 32,
+            "requests_per_level": 2,
+            "prompt_tokens": 16,
+            "max_tokens": 8,
+        },
+    }
+    result = planning_runtime.execute(folder, spec)
+
+    assert captured["adaptive"] is False
+    assert captured["max_concurrency"] == 32
+    assert captured["progress_file"]["stage"] == "probing"
+    assert captured["progress_file"]["current_concurrency"] == 8
+    assert captured["progress_file"]["completed_levels"] == 0
+    assert captured["progress_file"]["total_levels"] == 1
+    assert result["curve"] == {"levels": [{"concurrency": 8, "decode_tps": 100.0}]}
+    assert result["progress"]["stage"] == "archiving"
+    assert result["progress"]["completed_levels"] == 1
+    assert result["progress"]["total_levels"] == 1
+    assert len(openers) == 1
+    assert not any(
+        isinstance(handler, urllib.request.ProxyHandler) for handler in openers[0].handlers
+    )

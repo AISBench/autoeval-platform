@@ -17,7 +17,8 @@ class ResourceRef(Strict):
 
 class ProbeInput(ResourceRef):
     target_id: uuid.UUID
-    concurrency: list[int] = Field(default_factory=lambda: [1, 2, 4, 8], min_length=1, max_length=7)
+    concurrency: list[int] = Field(default_factory=lambda: [1, 2, 4, 8], min_length=1, max_length=64)
+    adaptive: bool = False
     requests_per_level: int = Field(default=2, ge=1, le=64)
     prompt_tokens: int = Field(default=512, ge=1, le=4096)
     max_tokens: int = Field(default=512, ge=1, le=4096)
@@ -69,12 +70,17 @@ class PlanInput(ResourceRef):
             value.pop("resource_ids", None)
         if not self.ignore_budget:
             value.pop("ignore_budget", None)
+        if self.total_concurrency is None:
+            value.pop("total_concurrency", None)
         return value
 
     target_id: uuid.UUID
     throughput_profile_id: uuid.UUID | None = None
     tasks: list[TaskInput] = Field(min_length=1, max_length=4)
     dataset_concurrency: int = Field(default=1, ge=1, le=4)
+    # Maximum in-flight requests across all jobs in this plan. Individual task
+    # concurrencies are additive; this is not a per-task ceiling.
+    total_concurrency: int | None = Field(default=None, ge=1, le=1024)
     recommend: bool = True
     runs: int = Field(default=100, ge=1, le=100)
     seed: int = Field(default=20261111, ge=0, le=2147483647)

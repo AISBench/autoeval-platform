@@ -252,6 +252,8 @@ async def copy_compilation(compilation_id: uuid.UUID, body: CompilationCopy, req
         original = await session.get(StandardInputCompilation, compilation_id)
         if not original or compilation_id in request.app.state.settings.archived_compilation_ids:
             raise HTTPException(404, "执行配置不存在")
+        if original.payload.get("custom_version"):
+            raise HTTPException(422, "请在测评配置中另存自定义版本")
         payload = copy.deepcopy(original.payload)
         payload.pop("content_key", None)  # Copies have their own execution settings.
         if not payload.get("input_ready"):
@@ -327,6 +329,7 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
                 select(StandardInputCompilation, superseded_target(
                     StandardInputCompilation.payload["credential_binding"]
                 ))
+                .where(~StandardInputCompilation.payload.has_key("custom_version"))
                 .where(StandardInputCompilation.id.notin_(request.app.state.settings.archived_compilation_ids))
                 .order_by(StandardInputCompilation.created_at.desc(), StandardInputCompilation.id)
                 .offset(offset)
@@ -616,12 +619,18 @@ async def enqueue(kind, payload, request):
 @router.post("/probes", status_code=202, response_model=Envelope[JobAccepted])
 async def probe(body: ProbeInput, request: Request):
     from autoeval.planning.probe_dispatch import consumer_ready
+    from autoeval_planner.probe import MAX_CONCURRENCY, probe_request_budget
 
     async with request.app.state.sessions() as session, session.begin():
         if not await consumer_ready(session):
             raise HTTPException(503, "探测执行器未启用，未创建探测任务；请启动专用探测 Worker")
         target = await target_data(session, body.target_id)
-    count = 2 * sum(max(n, body.requests_per_level) for n in body.concurrency)
+    count = probe_request_budget(
+        body.concurrency,
+        adaptive=body.adaptive,
+        max_concurrency=MAX_CONCURRENCY,
+        requests_per_level=body.requests_per_level,
+    )
     return await enqueue(
         "probe",
         {

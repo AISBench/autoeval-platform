@@ -92,22 +92,44 @@ async def test_comparison_and_zip_preserve_both_history_measurements(monkeypatch
         )
 
     current, old = report(), report()
+    history_tasks = []
+    for index in (1, 2):
+        task = section(index)["context"]["inputs"]["tasks"][0]
+        history_tasks.append({**task, "samples": [{"sample_id": "s"}]})
+    old_snapshot = NS(
+        canonical_body={
+            "remote_model": "serving-green",
+            "inputs": {"tasks": history_tasks},
+        },
+        sha256="repeat-history-snapshot",
+    )
     session = AsyncMock()
     session.scalar.return_value = NS(canonical_body={})
     session.execute.return_value = MagicMock()
-    session.execute.return_value.all.return_value = [(old, NS(), NS())]
+    session.execute.return_value.all.return_value = [(old, NS(id=old.run_id), old_snapshot)]
     selected = AsyncMock(return_value=current)
     monkeypatch.setattr(badcases, "selected_report", selected)
     body = {"schema_version": "task-report.v2", "datasets": [section(1), section(2)]}
     monkeypatch.setattr(
         badcases, "verified_report_body", AsyncMock(return_value=("verified", body))
     )
+    monkeypatch.setattr(
+        badcases,
+        "_standard_identity",
+        AsyncMock(
+            return_value={
+                "standard_config_sha256": "std-sha",
+                "source_model": "deepseek-flash",
+                "benchmark": "AutomationBench",
+            }
+        ),
+    )
 
-    async def cases(settings, context, archive):
-        i = archive["index"]
-        return {"s": {"score": i - 1, "attempt_no": i + 2}}, True
+    async def archive_cases(settings, ctx, archive):
+        index = archive["index"]
+        return {"s": {"score": index - 1, "attempt_no": index + 2}}, True
 
-    monkeypatch.setattr(badcases, "_section_cases_async", cases)
+    monkeypatch.setattr(badcases, "_section_cases_async", archive_cases)
     sample = {
         **badcases.missing_case(),
         "state": "succeeded",
@@ -125,10 +147,11 @@ async def test_comparison_and_zip_preserve_both_history_measurements(monkeypatch
         assert dataset["history"]["approved_reports"] == 1
     history1 = by_repeat[1]["cases"][0]["history"]
     history2 = by_repeat[2]["cases"][0]["history"]
-    assert (history1["n"], history1["mean"]) == (1, 0)
-    assert [(e["repeat_index"], e["score"]) for e in history1["scores"]] == [(1, 0)]
-    assert (history2["n"], history2["mean"]) == (1, 1)
-    assert [(e["repeat_index"], e["score"]) for e in history2["scores"]] == [(2, 1)]
+    assert (history1["n"], history1["mean"]) == (2, 0.5)
+    assert [(e["repeat_index"], e["score"]) for e in history1["scores"]] == [(1, 0), (2, 1)]
+    assert (history2["n"], history2["mean"]) == (2, 0.5)
+    assert [(e["repeat_index"], e["score"]) for e in history2["scores"]] == [(1, 0), (2, 1)]
+    assert [e["remote_model"] for e in history1["scores"]] == ["serving-green", "serving-green"]
     monkeypatch.setattr(export, "comparison", AsyncMock(return_value=data))
     raw = AsyncMock(return_value=None)
     monkeypatch.setattr(export, "report_case", raw)
@@ -144,16 +167,21 @@ async def test_comparison_and_zip_preserve_both_history_measurements(monkeypatch
             assert any(
                 n.endswith(f"/history/{old.id}-repeat-2/inference.json") for n in names
             )
-            assert not any(
+            assert any(
                 n.endswith(f"/history/{old.id}-repeat-1/inference.json") for n in names
             )
+            history_inference = json.loads(
+                archive.read(f"cases/AutomationBench-2-s/history/{old.id}-repeat-2/inference.json")
+            )
+            assert history_inference["model"] == "serving-green"
     finally:
         Path(path).unlink()
     assert [(c.kwargs["report_id"], c.kwargs["repeat_index"]) for c in raw.await_args_list] == [
         (current.id, 2),
+        (old.id, 1),
         (old.id, 2),
     ]
-    assert [c.kwargs["attempt_no"] for c in raw.await_args_list[1:]] == [4]
+    assert [c.kwargs["attempt_no"] for c in raw.await_args_list[1:]] == [3, 4]
 
 
 async def test_recover_second_measurement_preserves_prior_report_and_first_section(monkeypatch):

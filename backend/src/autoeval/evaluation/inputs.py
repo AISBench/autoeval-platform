@@ -19,7 +19,7 @@ from autoeval.resources.target_versions import (
 
 async def target_data(session, target_id):
     target = await current_target(session, target_id)
-    if target is None:
+    if target is None or getattr(target, "archived", False):
         raise HTTPException(404, "Target not found")
     return {"base_url": target.base_url, "model": target.remote_model, **version_pin(target)}
 
@@ -29,6 +29,7 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
         PROFILE_FAMILY_BY_SUBCOMMAND,
         allowed_manifest_ids,
         resolve_profile,
+        resolve_version_profile,
     )
     from autoeval.catalog.registry import Asset, AssetVersion
 
@@ -74,13 +75,17 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
             and requires_direct_https(spec.dataset, compiled)
         ):
             raise HTTPException(422, "AutomationBench Pier 需要 HTTPS，暂不支持当前预算计量网关")
-        profile = await resolve_profile(
-            session,
-            spec.dataset,
-            manifest.id,
-            spec.compilation_id,
-            family=PROFILE_FAMILY_BY_SUBCOMMAND.get(compiled_config.get("subcommand")),
-        )
+        custom = compiled.get("custom_version")
+        if custom:
+            profile = await resolve_version_profile(session, compilation, spec.dataset, manifest, settings)
+        else:
+            profile = await resolve_profile(
+                session,
+                spec.dataset,
+                manifest.id,
+                spec.compilation_id,
+                family=PROFILE_FAMILY_BY_SUBCOMMAND.get(compiled_config.get("subcommand")),
+            )
         if not profile:
             raise HTTPException(
                 422,
@@ -116,9 +121,12 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
         source_input = await session.get(StandardInputVersion, compilation.input_id)
         if source_input.benchmark != ("GPQA_Diamond" if spec.dataset == "GPQA" else spec.dataset):
             raise HTTPException(422, "Compilation dataset identity mismatch")
-        if spec.concurrency is not None:
+        concurrency = spec.concurrency
+        if concurrency is None and custom and compiled_config.get("subcommand") == "harbor_agent":
+            concurrency = compiled_config["params"]["n_concurrent_trials"]
+        if concurrency is not None:
             try:
-                compiled = apply_concurrency(compiled, spec.concurrency)
+                compiled = apply_concurrency(compiled, concurrency)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
         config = compiled["config"]
@@ -231,6 +239,7 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                 runtime_config=compiled.get("runtime_config") or {},
                 archived_manifest_ids=settings.archived_manifest_ids,
                 resource_ids=[assigned_resource],
+                pinned_profile=profile if custom else None,
             )
             if str(manifest.id) not in scoped_manifests:
                 raise HTTPException(
@@ -340,6 +349,10 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
             else:
                 params["task_names"] = list(wanted)
         chosen = selected_samples(config, samples)
+        if custom and (len(chosen) != manifest.sample_count or (
+            manifest.scope == "lite" and {s["sample_id"] for s in chosen} != set(wanted)
+        )):
+            raise HTTPException(422, "工具实际选择的样本与版本固定清单不符")
         if config["subcommand"] == "llm_accuracy":
             # AISBench dataset slicing is authoritative; num_prompts is not consistently
             # honored across supported versions. Freeze the exact effective tool range.
