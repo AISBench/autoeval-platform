@@ -263,12 +263,10 @@ def test_pier_progress_published_before_first_tool_result(tmp_path, monkeypatch,
     monkeypatch.setattr(runtime.subprocess, "Popen", lambda *args, **kw: fake)
 
     if fault:
-        import process_observer
-
         def unavailable(*args):
             raise RuntimeError("observer unavailable")
 
-        monkeypatch.setattr(process_observer, "harbor_stages", unavailable)
+        monkeypatch.setattr(observer, "harbor_stages", unavailable)
 
     class Published(Exception):
         pass
