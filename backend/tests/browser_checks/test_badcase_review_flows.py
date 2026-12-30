@@ -97,7 +97,7 @@ def test_single_subtask_review_updates_header_and_badcase_config(browser_page):
             "created_at": "2026-12-25T00:00:00Z",
         },
         "algorithm": {"name": "beta-binomial-t1"},
-        "history_policy": {"review_statuses": ["approved", "pending"]},
+        "history_policy": {"review_statuses": ["approved"]},
         "datasets": [
             {
                 "dataset_key": "GPQA-Diamond",
@@ -211,8 +211,8 @@ def test_single_subtask_review_updates_header_and_badcase_config(browser_page):
     page.locator(".badcase-embedded-head summary").click()
     meta = page.locator(".badcase-meta")
     config = page.locator(".badcase-config")
-    expect(meta).to_contain_text("待审核（完整报告参与历史对比）")
-    expect(config).to_contain_text("待审核（完整报告参与历史对比）")
+    expect(meta).to_contain_text("待审核（确认后参与历史对比）")
+    expect(config).to_contain_text("待审核（确认后参与历史对比）")
     page.get_by_role("button", name="确认有效历史", exact=True).click()
     page.wait_for_function("() => true")
     expect(meta).to_contain_text("已审核有效历史")
@@ -443,7 +443,7 @@ def test_embedded_subtask_card_review_syncs_report_header(browser_page):
             "created_at": "2026-12-25T00:00:00Z",
         },
         "algorithm": {"name": "beta-binomial-t1"},
-        "history_policy": {"review_statuses": ["approved", "pending"]},
+        "history_policy": {"review_statuses": ["approved"]},
         "datasets": [dataset("GPQA-Diamond"), dataset("DeepSWE")],
     }
     writes = []

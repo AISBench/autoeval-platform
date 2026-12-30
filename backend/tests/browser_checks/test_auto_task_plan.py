@@ -153,7 +153,11 @@ def _setup(
                         "id": probe_id,
                         "kind": "probe",
                         "state": "pending",
-                        "result": None,
+                        "result": (
+                            {"progress": probe_gate["progress"]}
+                            if "progress" in probe_gate
+                            else None
+                        ),
                         "created_at": "2026-12-20T00:00:00Z",
                         "updated_at": "2026-12-20T00:00:00Z",
                         "cancel_requested": False,
@@ -289,6 +293,7 @@ def test_environment_check_starts_and_applies_optimal_repeat_plan(browser_page):
     plans = [body for path, body in writes if path == "/planning/plans"]
     assert len(plans) == 1
     assert plans[0]["recommend"] is True
+    assert plans[0]["total_concurrency"] == 8
     assert plans[0]["tasks"][0]["repeat_count"] == 3
     assert not [path for path, _ in writes if path == "/planning/probes"]
     assert not [path for path, _ in writes if path == "/evaluation-tasks"]
@@ -310,11 +315,13 @@ def test_environment_check_without_curve_auto_probes_and_applies_plan(browser_pa
     assert len(probes) == 1
     assert probes[0]["target_id"] == "target"
     assert probes[0]["resource_id"] == "node"
-    assert probes[0]["concurrency"] == [1, 2, 4, 8]
+    assert probes[0]["concurrency"] == [8]
+    assert probes[0]["adaptive"] is False
     assert probes[0]["prompt_tokens"] == 512
     assert probes[0]["max_tokens"] == 512
     assert len(plans) == 1
     assert plans[0]["recommend"] is True
+    assert plans[0]["total_concurrency"] == 8
     assert plans[0]["throughput_profile_id"] == "curve-auto"
     assert not [path for path, _ in writes if path == "/evaluation-tasks"]
     expect(page.get_by_text("自动吞吐探测完成", exact=False)).to_be_visible()
@@ -331,6 +338,23 @@ def test_auto_probe_failure_alerts_user_and_skips_plan(browser_page):
     assert not [path for path, _ in writes if path == "/planning/plans"]
     expect(page.get_by_role("button", name="提交测评", exact=True)).to_be_enabled()
     page.screenshot(path=artifacts / "auto-probe-failed.png", full_page=True)
+
+
+def test_editing_total_after_auto_probe_failure_does_not_restart_probe(browser_page):
+    page, url, artifacts = browser_page
+    writes = _setup(page, with_curve=False, probe_mode="failed")
+    _prepare_console(page, url, with_curve=False)
+    page.get_by_role("button", name="环境检查", exact=True).click()
+    expect(page.get_by_text("自动吞吐探测失败", exact=False)).to_be_visible(timeout=15000)
+    probes = [body for path, body in writes if path == "/planning/probes"]
+    assert len(probes) == 1
+    assert probes[0]["concurrency"] == [8]
+    page.get_by_label("总并发数", exact=True).fill("16")
+    page.wait_for_timeout(1200)
+    probes_after = [body for path, body in writes if path == "/planning/probes"]
+    assert len(probes_after) == 1
+    assert not [path for path, _ in writes if path == "/planning/plans"]
+    page.screenshot(path=artifacts / "auto-probe-total-edit-no-restart.png", full_page=True)
 
 
 def test_auto_probe_start_error_alerts_user(browser_page):
@@ -404,3 +428,46 @@ def test_late_auto_probe_result_preserves_user_curve_and_plan(browser_page):
     plans = [body for path, body in writes if path == "/planning/plans"]
     assert plans and plans[-1]["throughput_profile_id"] == "curve"
     page.screenshot(path=artifacts / "late-probe-preserves-curve.png", full_page=True)
+
+
+def test_total_concurrency_validation_probe_progress_and_auto_plan_payload(browser_page):
+    page, url, artifacts = browser_page
+    probe_gate = {
+        "ready": False,
+        "progress": {
+            "stage": "probing",
+            "current_concurrency": 64,
+            "completed_levels": 0,
+            "total_levels": 1,
+        },
+    }
+    writes = _setup(page, with_curve=False, probe_gate=probe_gate)
+    _prepare_console(page, url, with_curve=False)
+
+    total = page.get_by_label("总并发数", exact=True)
+    assert total.input_value() == "8"
+    total.fill("0")
+    expect(page.get_by_text("总并发数须为 1 至 1024 的整数。", exact=False).first).to_be_visible()
+    expect(page.get_by_role("button", name="环境检查", exact=True)).to_be_disabled()
+    total.fill("64")
+
+    page.get_by_role("button", name="环境检查", exact=True).click()
+    expect(page.get_by_text("正在自动探测吞吐曲线… 当前并发 64", exact=False).first).to_be_visible(
+        timeout=15000
+    )
+    expect(page.get_by_text("当前并发 64", exact=False).first).to_be_visible(timeout=15000)
+    summary = page.get_by_label("任务摘要", exact=True)
+    card = summary.get_by_label("吞吐探测进度", exact=True)
+    expect(card).to_be_visible()
+    expect(card).to_contain_text("当前并发档位：64")
+    expect(card).to_contain_text("已完成 0/1 档")
+    page.screenshot(path=artifacts / "auto-probe-progress-total-concurrency.png", full_page=True)
+
+    probe_gate["ready"] = True
+    expect(page.get_by_text("最优 task plan 已自动应用", exact=False)).to_be_visible(timeout=15000)
+    probes = [body for path, body in writes if path == "/planning/probes"]
+    plans = [body for path, body in writes if path == "/planning/plans"]
+    assert probes[0]["concurrency"] == [64]
+    assert probes[0]["adaptive"] is False
+    assert plans[0]["total_concurrency"] == 64
+    page.screenshot(path=artifacts / "auto-plan-total-concurrency-64.png", full_page=True)
