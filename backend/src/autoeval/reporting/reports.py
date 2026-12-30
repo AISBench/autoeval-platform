@@ -264,7 +264,16 @@ async def catalog(
             options = (await session.execute(
                 catalog_query.with_only_columns(model_name, status).distinct()
             )).all()
-            # 筛选项覆盖当前其他条件，但不包含创建人与数据集本身，便于切换选项。
+            if model:
+                catalog_query = catalog_query.where(model_name == model)
+            if analysis_status:
+                catalog_query = catalog_query.where(status == analysis_status)
+            if query:
+                searchable = func.concat_ws(
+                    " ", cast(EvaluationReport.id, String), cast(EvaluationRun.id, String), model_name
+                )
+                catalog_query = catalog_query.where(searchable.icontains(query, autoescape=True))
+            # 创建人与数据集选项跟随已应用的模型、分析状态与搜索条件，但不包含自身筛选。
             creator_rows = (await session.execute(
                 catalog_query.with_only_columns(EvaluationRun.created_by).distinct()
             )).scalars()
@@ -290,21 +299,12 @@ async def catalog(
                 "creators": sorted({owner_login(value) for value in creator_rows if value}),
                 "datasets": dataset_option_names(dataset_rows),
             }
-            if model:
-                catalog_query = catalog_query.where(model_name == model)
-            if analysis_status:
-                catalog_query = catalog_query.where(status == analysis_status)
             if creator:
                 catalog_query = catalog_query.where(
                     creator_condition(EvaluationRun.created_by, creator)
                 )
             if dataset:
                 catalog_query = catalog_query.where(report_dataset_condition(dataset))
-            if query:
-                searchable = func.concat_ws(
-                    " ", cast(EvaluationReport.id, String), cast(EvaluationRun.id, String), model_name
-                )
-                catalog_query = catalog_query.where(searchable.icontains(query, autoescape=True))
             total = await session.scalar(catalog_query.with_only_columns(func.count()))
             selected = (await session.execute(
                 catalog_query.order_by(EvaluationReport.created_at.desc(), EvaluationReport.id.desc())

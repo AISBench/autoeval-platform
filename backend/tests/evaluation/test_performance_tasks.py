@@ -238,9 +238,9 @@ async def test_performance_submission_and_report_catalog_postgres(tmp_path, monk
     from autoeval.entrypoints.api import create_app
     from autoeval.evaluation import orchestration
     from autoeval.evaluation.inputs import resolve_inputs
-    from autoeval.evaluation.models import DatasetExecution
+    from autoeval.evaluation.models import DatasetExecution, EvaluationReport
     from autoeval.infrastructure.config import get_settings
-    from autoeval.infrastructure.models import RunSnapshot
+    from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
     from autoeval.planning.models import PlanningArtifact
     from autoeval.resources.models import TargetBinding
 
@@ -419,6 +419,68 @@ async def test_performance_submission_and_report_catalog_postgres(tmp_path, monk
                     await client.get(url, params=filters | {"analysis_status": state, "offset": 1})
                 ).json()
                 assert empty["data"] == [] and empty["total"] == 1
+
+                async with sessions() as session, session.begin():
+                    current = await session.scalar(
+                        select(EvaluationReport).where(
+                            EvaluationReport.run_id == run, EvaluationReport.is_current
+                        )
+                    )
+                    source = await session.scalar(
+                        select(RunSnapshot).where(RunSnapshot.run_id == run)
+                    )
+                    trigger_scope = await session.scalar(
+                        select(EvaluationRun.trigger_scope).where(EvaluationRun.id == run)
+                    )
+                    other = EvaluationRun(
+                        trigger_scope=trigger_scope,
+                        idempotency_key="cross-scope-report",
+                        request_hash="0" * 64,
+                        state="completed",
+                        run_mode="exploration",
+                        created_by="local:alice:alice",
+                    )
+                    session.add(other)
+                    await session.flush()
+                    other_body = json.loads(
+                        json.dumps(source.canonical_body).replace("Synthetic", "MMMU-Pro")
+                    )
+                    other_body["remote_model"] = "fixture-b"
+                    other_snapshot = RunSnapshot(
+                        run_id=other.id,
+                        schema_version=source.schema_version,
+                        canonical_body=other_body,
+                        sha256=uuid.uuid4().hex * 2,
+                    )
+                    session.add(other_snapshot)
+                    session.add(
+                        EvaluationReport(
+                            run_id=other.id,
+                            validity=current.validity,
+                            snapshot_sha256=other_snapshot.sha256,
+                            summary=json.loads(
+                                json.dumps(current.summary).replace("Synthetic", "MMMU-Pro")
+                            ),
+                            object_key=current.object_key,
+                            sha256=current.sha256,
+                            execution_origin=current.execution_origin,
+                        )
+                    )
+                # 选项只来自当前已应用模型、分析状态与搜索条件的范围。
+                scoped = (await client.get(url, params={"model": "fixture"})).json()
+                assert scoped["total"] == 1
+                assert "alice" not in scoped["filters"]["creators"]
+                assert "MMMU-Pro" not in scoped["filters"]["datasets"]
+                crossed = (await client.get(url, params={"model": "fixture-b"})).json()
+                assert crossed["total"] == 1
+                assert crossed["filters"]["creators"] == ["alice"]
+                assert crossed["filters"]["datasets"] == ["MMMU-Pro"]
+                assert (
+                    await client.get(url, params={"model": "fixture", "creator": "alice"})
+                ).json()["total"] == 0
+                narrowed = (await client.get(url, params=filters)).json()
+                assert narrowed["filters"]["creators"] == [creator_name]
+                assert narrowed["filters"]["datasets"] == ["Synthetic"]
 
                 from types import SimpleNamespace
                 from unittest.mock import AsyncMock
