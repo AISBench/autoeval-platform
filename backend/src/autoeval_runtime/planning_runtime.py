@@ -1299,6 +1299,7 @@ def validate_spec(spec):
             "case_contract",
             "harbor_dispatch_contract",
             "skip_aisbench_warmup",
+            "route_target",
             "http_endpoint",
         } or not {
             "kind",
@@ -1827,6 +1828,42 @@ class OnlineBadcaseObserver:
         return detail
 
 
+class SafeToolLog:
+    """Strip request diagnostics across pipe chunks before writing a readable log."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.pending = b""
+        self.discard = False
+
+    def write(self, data):
+        if __package__:
+            from .debug_files import clean_log, text_preview
+        else:
+            from debug_files import clean_log, text_preview
+        *lines, self.pending = (self.pending + data).split(b"\n")
+        for line in lines:
+            if self.discard:
+                self.discard = False
+                continue
+            safe = clean_log(line.decode("utf-8", "replace"))
+            text = text_preview(safe, 0, len(line), len(line)).get("content", "[REDACTED]")
+            self.stream.write(text.encode() + b"\n")
+        if len(self.pending) > 65536:
+            self.pending = b""
+            if not self.discard:
+                self.stream.write(b"[REDACTED long diagnostic]\n")
+            self.discard = True
+
+    def flush(self):
+        self.stream.flush()
+
+    def finish(self):
+        if self.pending:
+            self.write(b"\n")
+        self.flush()
+
+
 def capture_tool_log(proc, log, credential, publish):
     """Drain combined tool output while publishing progress on a two-second cadence."""
     import selectors
@@ -2063,6 +2100,9 @@ def execute(folder, spec):
             environment["TMPDIR"] = str(pier_tmp)
         contract = spec.get("case_contract")
         tool_root = config["params"].get("ais_bench_root")
+        route_folder = folder / "route-observation"
+        observe_route = bool(contract and spec.get("route_target"))
+        route_seen = set()
         if config.get("subcommand") == "llm_accuracy" and contract:
             with (compatibility / "sitecustomize.py").open("a", encoding="utf-8") as stream:
                 stream.write(
@@ -2072,6 +2112,27 @@ def execute(folder, spec):
                     "import GenInferencer\n"
                     f"    install(GenInferencer, {str(folder / 'sample-dispatch')!r}, {contract!r})\n"
                 )
+                if observe_route and "tool_version_differs" in warnings:
+                    try:
+                        route_folder.mkdir(exist_ok=True, mode=0o700)
+                        (route_folder / "failed").touch(mode=0o600)
+                    except OSError:
+                        pass
+                elif observe_route:
+                    stream.write(
+                        "    try:\n"
+                        "        import route_observer\n"
+                        f"        route_observer.install(GenInferencer, {str(route_folder)!r}, "
+                        f"{contract!r}, {spec['route_target']!r})\n"
+                        "    except Exception:\n"
+                        "        import pathlib\n"
+                        "        try:\n"
+                        f"            _route = pathlib.Path({str(route_folder)!r})\n"
+                        "            _route.mkdir(exist_ok=True, mode=0o700)\n"
+                        "            (_route / 'failed').touch(mode=0o600)\n"
+                        "        except OSError:\n"
+                        "            pass\n"
+                    )
         if config.get("subcommand") == "harbor_agent":
             params = config["params"]
             prepare_automation_sampling(params)
@@ -2174,8 +2235,8 @@ def execute(folder, spec):
         from native_predictions import collect, selected
 
         start = datetime.now(UTC).timestamp()
-        with (folder / "tool.log").open("wb") as log:
-            retained = private != folder
+        with (folder / "tool.log").open("ab") as log:
+            retained = private != folder or observe_route
             proc = subprocess.Popen(
                 command, stdout=subprocess.PIPE if retained else log,
                 stderr=subprocess.STDOUT, env=environment,
@@ -2228,12 +2289,28 @@ def execute(folder, spec):
                         )
                     except (OSError, ValueError):
                         value["collection_error"] = "trajectory_observation_failed"
+                if observe_route:
+                    try:
+                        if __package__:
+                            from .route_observer import publish as route_progress
+                        else:
+                            from route_observer import publish as route_progress
+                        value["route_observation"] = route_progress(
+                            route_folder, len(contract["case_ids"]), final, log, route_seen
+                        )
+                    except Exception:  # noqa: BLE001 - optional telemetry
+                        value["route_observation"] = {"failed": True, "final": final, "groups": []}
                 temporary = folder / "progress.tmp"
                 temporary.write_text(json.dumps(value))
                 temporary.replace(folder / "progress.json")
 
             if retained:
-                capture_tool_log(proc, log, key, publish)
+                if observe_route:
+                    safe_log = SafeToolLog(log)
+                    capture_tool_log(proc, safe_log, key, publish)
+                    safe_log.finish()
+                else:
+                    capture_tool_log(proc, log, key, publish)
             else:
                 while proc.poll() is None:
                     publish()
@@ -2247,6 +2324,7 @@ def execute(folder, spec):
             diagnostic = diagnostic.replace(key, "[REDACTED]")
         result, size = read_unified_result(output, key)
         restore_accuracy_indices(result, contract)
+        native_files = _collect_native_files(collect, output, contract)
         if spec.get("harbor_dispatch_contract"):
             # A diagnostic read cannot invalidate a completed tool result.
             try:
@@ -2259,7 +2337,7 @@ def execute(folder, spec):
                 if trial in trials:
                     case["observed_replies"] = trials[trial]
         elif contract:
-            native = selected(collect(output, contract), contract)
+            native = selected(native_files, contract)
             for case in result.get("cases", []):
                 match = native.get(str(case.get("case_id")))
                 if match:
@@ -2267,7 +2345,6 @@ def execute(folder, spec):
                     case["observed_replies"] = [reply({**case, **row}, row.get("success") is True)]
         if config.get("subcommand") in {"harbor_agent", "pier_agent"}:
             attach_harbor_evidence(output, result, max(0, 12 * 1024 * 1024 - size), key)
-        native_files = _collect_native_files(collect, output, contract)
         if completed.returncode:
             result_diagnostic = diagnostic
         elif contract and contract["case_ids"] and not result.get("cases") and not native_files:

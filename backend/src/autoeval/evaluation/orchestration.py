@@ -20,6 +20,7 @@ from temporalio import activity
 from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
 from autoeval.catalog.standard_inputs import digest
+from autoeval.evaluation import route_checks
 from autoeval.evaluation.execution_outcomes import (
     archive_receipt,
     archived_records,
@@ -135,6 +136,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
         frozen = snapshot.canonical_body
         execution_snapshot = frozen
         current = await session.get_one(ExecutionRound, round_id) if round_id else None
+        route_round = current.number if current else 1
         if current is not None:
             execution_snapshot = round_budget_snapshot(frozen, current.operation, current.created_at)
         if current is not None and existing_run.cancel_requested_at is None:
@@ -317,6 +319,12 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                 )
                 child.state = "unresolved"
                 continue
+            if child.state in {"submitting", "unresolved"}:
+                await route_checks.record(
+                    sessions, run_id, child, "dispatched", result="reconciled",
+                    round=route_round, repeat_index=child.payload.get("repeat_index", 1),
+                    repeat_count=child.payload.get("repeat_count", 1),
+                )
             if observation.state not in TERMINAL:
                 from autoeval.planning.planning_observations import publish_lifecycle
 
@@ -329,6 +337,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                             if progress:
                                 from autoeval.planning.planning_observations import publish
 
+                                await route_checks.observe(sessions, settings, run_id, child, progress)
                                 progress = await publish(
                                     sessions, settings, run_id, child, progress
                                 )
@@ -351,7 +360,11 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                 try:
                     from autoeval.planning.planning_observations import publish
 
-                    await publish(sessions, settings, run_id, child, await final_reader(job))
+                    final_progress = await final_reader(job)
+                    await route_checks.observe(
+                        sessions, settings, run_id, child, final_progress, terminal=True
+                    )
+                    await publish(sessions, settings, run_id, child, final_progress)
                 except (OSError, ValueError, RuntimeError) as exc:
                     logging.getLogger(__name__).warning(
                         "Final progress observation failed run=%s child=%s error_type=%s",
@@ -475,12 +488,18 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                         stored = await session.get_one(type(child), child.id, with_for_update=True)
                         stored.state = "failed"
                         stored.finished_at = datetime.now(UTC)
+                        if route_checks.supported(child.payload):
+                            await route_checks.append(session, run_id, child.id, "error",
+                                                      {"stage": "validation", "result": "resource_changed"})
                         stored.summary = {"reason": "resource_changed", "dispatch_reconciled": True}
                         continue
                 if child.launch_sha256 and child.launch_sha256 != digest(child.payload):
                     stored = await session.get_one(type(child), child.id, with_for_update=True)
                     stored.state = "failed"
                     stored.finished_at = datetime.now(UTC)
+                    if route_checks.supported(child.payload):
+                        await route_checks.append(session, run_id, child.id, "error",
+                                                  {"stage": "validation", "result": "frozen_inputs_missing"})
                     stored.summary = {"reason": "frozen_inputs_missing", "dispatch_reconciled": True}
                     continue
                 from autoeval.evaluation.freeze import frozen_drift
@@ -493,6 +512,9 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                     stored = await session.get_one(type(child), child.id, with_for_update=True)
                     stored.state = "failed"
                     stored.finished_at = datetime.now(UTC)
+                    if route_checks.supported(child.payload):
+                        await route_checks.append(session, run_id, child.id, "error",
+                                                  {"stage": "validation", "result": "frozen_identity_drift"})
                     stored.summary = {
                         "reason": "frozen_identity_drift",
                         "drift": drift[:10],
@@ -508,6 +530,9 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                         stored = await session.get_one(type(child), child.id, with_for_update=True)
                         stored.state = "failed"
                         stored.finished_at = datetime.now(UTC)
+                        if route_checks.supported(child.payload):
+                            await route_checks.append(session, run_id, child.id, "error",
+                                                      {"stage": "validation", "result": "target_or_budget_changed"})
                         stored.summary = {"reason": blocker, "dispatch_reconciled": True}
                         continue
                 if not await acquire(
@@ -538,6 +563,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                 stored.started_at = datetime.now(UTC)
             # The durable submitting intent precedes network I/O. A lost reply is reconciled
             # by lookup, never by issuing a new model-generating submission.
+            stage = "route"
             try:
                 from autoeval.planning.planning_observations import (
                     case_contract,
@@ -564,10 +590,22 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
 
                 compilation = execution_compilation(compilation)
                 execution_secret = route["api_key"] if route else secret
+                observation_spec = route_checks.observation_options(settings, contract, frozen, route)
+                if contract:
+                    await route_checks.record(
+                        sessions, run_id, child, "routed",
+                        **route_checks.expected(child.payload, frozen, compilation),
+                        dataset_abbr=contract["dataset_abbr"],
+                        mode="gateway" if route else "direct",
+                        resource=route_checks.label(child.payload.get("assigned_resource_id")),
+                        observed=bool(observation_spec),
+                    )
+                stage = "environment"
                 if isolated:
                     if not await current_template_matches(
                         session, settings, child.payload
                     ):
+                        await route_checks.record(sessions, run_id, child, "error", stage=stage, result="blocked")
                         await update_child(
                             sessions,
                             child,
@@ -581,12 +619,14 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                         # Loading offline Harbor images can outlast the activity heartbeat timeout.
                         container_id = await keep_heartbeat(heartbeat, adapter.ensure())
                     except NodeEnvironmentUnavailable as exc:
+                        await route_checks.record(sessions, run_id, child, "error", stage=stage, result="blocked")
                         await update_child(
                             sessions, child, state="failed", finished_at=datetime.now(UTC),
                             summary={"reason": str(exc), "dispatch_reconciled": True, "failure_stage": "环境准备"},
                         )
                         continue
                     except HarborDaemonUnavailable as exc:
+                        await route_checks.record(sessions, run_id, child, "error", stage=stage, result="blocked")
                         async with sessions() as session, session.begin():
                             environment = await session.get(env_model, child.id)
                             environment.container_id = exc.container_id
@@ -616,6 +656,8 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                     if cancelled:
                         await reclaim_child(sessions, settings, child.id, model=env_model)
                         break
+                stage = "dispatch"
+                await route_checks.record(sessions, run_id, child, "dispatching", round=route_round)
                 await adapter.submit(
                     {
                         "kind": "adaptor",
@@ -633,11 +675,21 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                             {"harbor_dispatch_contract": harbor_contract} if harbor_contract else {}
                         ),
                         **({"case_contract": contract} if contract else {}),
+                        **observation_spec,
                     },
                     str(child.id),
                 )
+                await route_checks.record(
+                    sessions, run_id, child, "dispatched", result="accepted",
+                    round=route_round,
+                    repeat_index=child.payload.get("repeat_index", 1),
+                    repeat_count=child.payload.get("repeat_count", 1),
+                )
                 await update_child(sessions, child, state="running")
             except Exception:  # noqa: BLE001 -- isolate third-party errors without leaking credentials
+                await route_checks.record(
+                    sessions, run_id, child, "error", stage=stage, result="unresolved"
+                )
                 await update_child(sessions, child, state="unresolved")
             active_tasks.add(child.task_id)
             active += 1
@@ -694,6 +746,10 @@ async def archive_terminal_child(
                 for value in (secret, child_secret):
                     if value:
                         content = content.replace(value, "[REDACTED]")
+                if route_checks.supported(child.payload):
+                    from autoeval_runtime.debug_files import clean_log, text_preview
+
+                    content = text_preview(clean_log(content), 0, 0, 0).get("content", "[REDACTED]")
                 file = {
                     "path": "job.log",
                     "content": content,

@@ -2,6 +2,7 @@ import { measurementLabel, type Measurement } from "../../shared/measurements";
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, FileCode2, Folder, RefreshCw, X } from "lucide-react";
 import { useJobRead } from "./useJobRead";
+import { RouteLogs } from "./RouteLogs";
 import { RunLog } from "./RunMonitor";
 
 import type { components } from "../../shared/types/api";
@@ -243,7 +244,9 @@ export function ExecutorFiles({ runId, currentRound, active, logs, debug, onRetr
       <button className="executor-icon-button" aria-label="刷新作业列表" title="刷新作业列表" onClick={() => refresh(v => v + 1)}><RefreshCw size={16} /></button>
     </div>
     <ReadStatus read={read} />
-    {selected ? logs ? <LiveLog key={selected.id} base={base + "/jobs/" + selected.id} active={active} />
+    {selected ? logs ? <RouteLogs base={base} job={selected} active={active} revision={revision}>
+      <LiveLog key={selected.id} base={base + "/jobs/" + selected.id} active={active} />
+    </RouteLogs>
       : <Browser key={selected.id} base={base + "/jobs/" + selected.id} debugBase={debug ? base + "/executor-files/" + selected.id : undefined} interval={active ? 5000 : 0} />
       : attempts && logs && legacy ? <RunLog runId={runId} datasets={datasets} />
       : !read?.error && <p role="status">{!attempts ? "正在读取执行作业…" : active ? "等待执行作业…" : "暂无可查看的执行作业"}</p>}

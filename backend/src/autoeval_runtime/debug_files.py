@@ -19,7 +19,7 @@ MARKER = ".autoeval-storage-id"
 OUTPUT_ROOTS = ("output", "outputs")
 LIMIT = 64 * 1024
 PROTECTED = re.compile(
-    r"credential|private[-_]?(?:config|key)|secret|password|\.(?:pem|key|p12|pfx|jks)$"
+    r"^route-observation$|^config-compatibility$|credential|private[-_]?(?:config|key)|secret|password|\.(?:pem|key|p12|pfx|jks)$"
     r"|^\.(?:env(?:\.|$)|git$|ssh$|aws$|docker$|kube$|npmrc$|netrc$|pypirc$|redaction\.json$)"
     r"|^id_(?:rsa|dsa|ecdsa|ed25519)$",
     re.IGNORECASE,
@@ -63,7 +63,14 @@ ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-
 
 
 def clean_log(content):
-    return ANSI.sub("", content)
+    content = ANSI.sub("", content)
+    # AISBench may enable verbose HTTP diagnostics independently of the platform.
+    content = re.sub(
+        r"""(?im)^.*(?:request body|['"](?:messages|prompt|image_url)['"]\s*:|data:image/).*$""",
+        "[REDACTED request]",
+        content,
+    )
+    return re.sub(r"""(?i)https?://[^\s<>"']+""", "[REDACTED endpoint]", content)
 
 
 def text_preview(content, start, end, size):

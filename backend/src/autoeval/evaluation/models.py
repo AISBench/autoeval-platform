@@ -3,7 +3,17 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, UniqueConstraint, text
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Identity,
+    Index,
+    String,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -169,3 +179,17 @@ class ExecutionShardEnvironment(Base):
     container_id: Mapped[str | None] = mapped_column(String(64))
     state: Mapped[str] = mapped_column(String(24), index=True)
     cleanup_attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class JobRouteEvent(Record, Base):
+    """Job identifiers span both DatasetExecution and ExecutionShard."""
+    __tablename__ = "job_route_event"
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("evaluation_run.id", ondelete="RESTRICT"))
+    job_id: Mapped[uuid.UUID]
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(), unique=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    details: Mapped[dict] = mapped_column(JSONB)
+    __table_args__ = (
+        UniqueConstraint("run_id", "job_id", "kind", name="uq_route_event_identity"),
+        Index("ix_route_run_seq", "run_id", "seq"),
+    )

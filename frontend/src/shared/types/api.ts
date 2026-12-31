@@ -1290,6 +1290,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/route-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Route Events */
+        get: operations["route_events_api_autoeval_v1_evaluation_tasks__run_id__route_events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/route-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Route Check */
+        get: operations["route_check_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__route_check_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/autoeval/v1/evaluation-tasks/{run_id}/executor-files": {
         parameters: {
             query?: never;
@@ -3428,6 +3462,12 @@ export interface components {
             /** Request Id */
             request_id: string;
         };
+        /** Envelope[RouteCheck] */
+        Envelope_RouteCheck_: {
+            data: components["schemas"]["RouteCheck"];
+            /** Request Id */
+            request_id: string;
+        };
         /** Envelope[SubmittedRun] */
         Envelope_SubmittedRun_: {
             data: components["schemas"]["SubmittedRun"];
@@ -3528,6 +3568,13 @@ export interface components {
         Envelope_list_RoundDatasetConfig__: {
             /** Data */
             data: components["schemas"]["RoundDatasetConfig"][];
+            /** Request Id */
+            request_id: string;
+        };
+        /** Envelope[list[RouteEvent]] */
+        Envelope_list_RouteEvent__: {
+            /** Data */
+            data: components["schemas"]["RouteEvent"][];
             /** Request Id */
             request_id: string;
         };
@@ -4836,6 +4883,96 @@ export interface components {
             dispatched: string[] | null;
             /** Status */
             status: string;
+        };
+        /** RouteCheck */
+        RouteCheck: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "matched" | "mismatch" | "pending" | "not_applicable";
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "archive" | "live" | "missing" | "unverified";
+            /** Fields */
+            fields: components["schemas"]["RouteField"][];
+            /** Expected Samples */
+            expected_samples: number;
+            /**
+             * Observed Samples
+             * @default 0
+             */
+            observed_samples: number;
+            /**
+             * Affected Samples
+             * @default 0
+             */
+            affected_samples: number;
+            /**
+             * Requests
+             * @default 0
+             */
+            requests: number;
+            /**
+             * Send Errors
+             * @default 0
+             */
+            send_errors: number;
+            /**
+             * Sending
+             * @default 0
+             */
+            sending: number;
+            /** Workers */
+            workers?: number[];
+            /** First Difference */
+            first_difference?: string | null;
+            /** First Sample */
+            first_sample?: number | null;
+            /**
+             * Observation Failed
+             * @default false
+             */
+            observation_failed: boolean;
+            /** Sha256 */
+            sha256?: string | null;
+        };
+        /** RouteEvent */
+        RouteEvent: {
+            /** Seq */
+            seq: number;
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Kind */
+            kind: string;
+            /** Details */
+            details: {
+                [key: string]: string | number | boolean | null;
+            };
+        };
+        /** RouteField */
+        RouteField: {
+            /** Field */
+            field: string;
+            /** Expected */
+            expected: string | number | boolean | null;
+            /** Actual */
+            actual: string | number | boolean | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "matched" | "mismatch" | "pending" | "not_applicable";
         };
         /** RunListItem */
         RunListItem: {
@@ -7947,6 +8084,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_list_RoundDatasetConfig__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    route_events_api_autoeval_v1_evaluation_tasks__run_id__route_events_get: {
+        parameters: {
+            query?: {
+                job_id?: string | null;
+                after?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_list_RouteEvent__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    route_check_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__route_check_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_RouteCheck_"];
                 };
             };
             /** @description Validation Error */
