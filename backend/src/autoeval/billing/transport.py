@@ -82,6 +82,11 @@ def execution_route(settings, run_id, target_id, dataset, section="evaluation", 
     return {"base_url": base + "/runs/" + str(run_id) + "/v1", "api_key": grant["execution_token"]}
 
 
+def requires_direct_https(dataset, compilation):
+    # The controlled AutomationBench Pier client rejects the private HTTP metering route.
+    return dataset == "AutomationBench" and compilation["config"]["subcommand"] == "pier_agent"
+
+
 def route_compilation(compilation, route):
     result = copy.deepcopy(compilation)
     params = result["config"]["params"]

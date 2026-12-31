@@ -68,6 +68,8 @@
 .input-advanced summary { cursor: pointer; font-weight: 600; padding: 14px 16px; border-radius: inherit; }
 .input-advanced summary:hover { background: var(--accent-hover); }
 .input-advanced-fields { display: grid; gap: 12px; border-top: 1px solid var(--border); padding: 16px; }
+.input-advanced-fields label:has(input[type="checkbox"]) { display: flex; align-items: center; gap: 8px; }
+.input-advanced-fields input[type="checkbox"] { width: auto; accent-color: var(--primary); }
 .input-advanced textarea {
   width: 100%;
   box-sizing: border-box;

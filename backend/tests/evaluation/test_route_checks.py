@@ -401,6 +401,14 @@ def test_job_events_and_archive(core_postgres_url, monkeypatch):
         assert result["source"] == "unverified" and result["status"] == "pending"
 
 
+def test_executor_browsing_excludes_private_route_and_tokenizer_files():
+    from autoeval_runtime.debug_files import permitted
+
+    assert permitted("tool.log")
+    for name in ("route-observation", "config-compatibility", ".process-tokenizer.json"):
+        assert not permitted(name)
+
+
 def test_native_diagnostics_are_redacted_across_chunks():
     from autoeval_runtime.planning_runtime import SafeToolLog
 

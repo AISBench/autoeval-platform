@@ -7,6 +7,7 @@ from sqlalchemy import select, text
 
 from autoeval.catalog.standard_compilation import compilation_fields
 from autoeval.catalog.standard_inputs import digest
+from autoeval.catalog.tokenizers import freeze_tokenizer
 from autoeval.evaluation.configuration_review import capture_display_labels
 from autoeval.evaluation.inputs import resolve_inputs
 from autoeval.evaluation.models import DatasetExecution
@@ -20,6 +21,7 @@ from autoeval.evaluation.workflows import ISOLATED_DATASET_QUEUE
 from autoeval.infrastructure.models import EvaluationRun, Outbox, RunSnapshot
 from autoeval.planning.artifacts import current_preflight
 from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import snapshot_pin
 from autoeval.resources.targets import execution_url
 
 
@@ -118,7 +120,7 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
             raise HTTPException(409, "Selected sample range conflicts with standard locks")
     if any(t.get("repeat_count", 1) > 1 for t in inputs["tasks"]):
         inputs["tasks"] = list(expand_tasks(inputs["tasks"]))
-    target = await session.get(TargetBinding, body.target_id)
+    target = await session.get(TargetBinding, inputs.get("target_version_id", body.target_id))
     try:
         model_url = execution_url(target, settings.allowed_model_hosts)
     except ValueError as exc:
@@ -139,7 +141,8 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
         "execution_mode": "optimized" if execution_plan_id else "direct",
         "resource": fresh.payload,
         "resource_sha256": fresh.sha256,
-        "target_id": str(target.id),
+        "target_id": str(body.target_id),
+        **snapshot_pin(inputs),
         "resource_id": inputs["resource_id"],
         "resource_kind": inputs["resource_kind"],
         "remote_model": target.remote_model,
@@ -152,6 +155,8 @@ async def create_run(session, settings, body, execution_plan_id, key, actor="loc
     if model_url.startswith("http://"):
         frozen["http_endpoint"] = model_url
     frozen["task_type"] = "performance" if inputs.get("performance") else "accuracy"
+    if frozen["task_type"] == "accuracy":
+        await freeze_tokenizer(session, target, frozen)
     # A single GPQA result can use the existing report/leaderboard contract without
     # changing its frozen planning inputs or inventing aggregate multi-dataset scores.
     if len(inputs["tasks"]) == 1 and inputs["tasks"][0]["dataset"] == "GPQA":

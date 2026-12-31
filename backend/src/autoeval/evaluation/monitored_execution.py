@@ -34,6 +34,7 @@ from autoeval.reporting.unified_outputs import archive_output, parse_output
 from autoeval.resources.models import TargetBinding
 from autoeval.resources.monitor_transport import SSHMonitorClient
 from autoeval.resources.ssh_executor import SSHConnection, SSHExecutor
+from autoeval.resources.target_versions import frozen_version_id
 
 MONITOR_LOCK = Path(__file__).resolve().parents[3] / "tool-locks" / "aisbench-monitor.json"
 
@@ -226,6 +227,7 @@ class Gateway:
         # Fixed filenames only, never an arbitrary path from HTTP parameters.
         if relative not in {
             "monitor-final.json",
+            "monitor-final.json.evaluation",
             "raw-artifacts.json",
             "unified_result.json",
             "output/adaptor_result.json",
@@ -300,6 +302,26 @@ async def submit_once(sessions, run_id, gateway, payload):
     return result
 
 
+def terminal_stage(document, identity):
+    """One entry from a phase-specific AISBench monitor file."""
+    tasks = document.get("tasks") if isinstance(document, dict) else None
+    if not isinstance(tasks, list):
+        return None
+    matching = [
+        item for item in tasks
+        if isinstance(item, dict) and item.get("task_name") == identity["task_name"]
+    ]
+    if len(matching) != 1:
+        return None
+    value = matching[0].get("status")
+    states = {
+        "finish": "succeeded", "finished": "succeeded", "completed": "succeeded",
+        "succeeded": "succeeded", "failed": "failed", "error": "failed",
+        "cancelled": "cancelled", "timeout": "timeout",
+    }
+    return states.get(value) if isinstance(value, str) else None
+
+
 async def archive_terminal_monitor(
     sessions, settings, binding, gateway, identity, *, final_allowed=True
 ):
@@ -311,11 +333,20 @@ async def archive_terminal_monitor(
         matching = [t for t in final["tasks"] if t["task_name"] == identity["task_name"]]
         if len(matching) != 1:
             raise ValueError("Final monitor task identity mismatch")
+        stages = {}
+        if status := terminal_stage(final, identity):
+            stages["inference"] = {"status": status}
+        try:
+            scoring = json.loads(await asyncio.to_thread(gateway.read, "monitor-final.json.evaluation"))
+            if status := terminal_stage(scoring, identity):
+                stages["judging"] = {"status": status}
+        except Exception:  # noqa: BLE001 -- the evaluator may never have started
+            logging.getLogger(__name__).info("No evaluation monitor run=%s", binding.run_id)
         await save_observation(
             sessions,
             settings,
             binding.id,
-            matching[0],
+            {**matching[0], "stages": stages},
             "local_monitor",
             datetime.now(UTC).isoformat(),
             "final",
@@ -469,7 +500,7 @@ async def execute_monitored_gpqa(run_id: str):
                 if artifact:
                     await asyncio.to_thread(read_manifest, settings, artifact)
                 return {"state": "cancelled"}
-            target = await session.get(TargetBinding, uuid.UUID(frozen["target_id"]))
+            target = await session.get(TargetBinding, uuid.UUID(frozen_version_id(frozen)))
         gateway = Gateway(settings, frozen, run_id)
         identity = frozen["monitor_identity"]
         budget = {

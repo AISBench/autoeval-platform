@@ -310,6 +310,8 @@ def native_score_mmmu(request):
 
 def score_archived_predictions(files, contract, rows):
     """Score only terminal predictions with native references for this frozen slice."""
+    import time
+
     dataset = contract["dataset"]
     if dataset not in {"GPQA", "MMMU-Pro"}:
         return []
@@ -324,12 +326,14 @@ def score_archived_predictions(files, contract, rows):
         ):
             continue
         try:
+            start = time.perf_counter()
             scored = scorer(
                 {
                     "predictions": [record["prediction"]],
                     "references": [record["gold"]],
                 }
             )
+            duration = time.perf_counter() - start
             (detail,) = scored["native_result"]["details"]
             if type(detail["correct"]) is not bool:
                 continue
@@ -342,6 +346,7 @@ def score_archived_predictions(files, contract, rows):
                 "status": "success",
                 "score": int(detail["correct"]),
                 "native_prediction_sha256": file["sha256"],
+                "process": {"judging_seconds": duration},
             }
         )
     return cases

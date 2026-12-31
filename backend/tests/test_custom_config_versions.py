@@ -343,7 +343,7 @@ def test_selected_version_freezes_manifest_parameters_service_and_rule(
             },
         )
 
-        async def frozen(service, manifest):
+        async def frozen(service, manifest, compilation_id=old["compilation_id"]):
             async with app.state.sessions() as db:
                 return await resolve_inputs(
                     db,
@@ -357,7 +357,7 @@ def test_selected_version_freezes_manifest_parameters_service_and_rule(
                                 "dataset": "GPQA",
                                 "task_id": "gpqa",
                                 "manifest_id": manifest,
-                                "compilation_id": old["compilation_id"],
+                                "compilation_id": compilation_id,
                                 "concurrency": 3,
                             }
                         ],
@@ -512,9 +512,20 @@ def test_selected_version_freezes_manifest_parameters_service_and_rule(
         with pytest.raises(HTTPException, match="模型服务配置已更新") as stale:
             client.portal.call(frozen, services[0], rules[0][1])
         assert stale.value.status_code == 409
-        refreshed = resolve(ids[0], str(successor_id))
+        # The console keeps the service ID stable, but resolves new work against its new version.
+        listed = client.get(
+            prefix + "/target-bindings", params={"target_id": services[0], "include_test": True}
+        )
+        assert listed.status_code == 200, listed.text
+        (service,) = listed.json()["data"]
+        assert service["id"] == services[0]
+        assert service["service_version_id"] == str(successor_id)
+        refreshed = resolve(ids[0], service["id"])
         assert refreshed["compilation_id"] != old["compilation_id"]
         assert refreshed["manifest_id"] == old["manifest_id"]
+        inputs = client.portal.call(frozen, service["id"], rules[0][1], refreshed["compilation_id"])
+        assert inputs["target_version_id"] == str(successor_id)
+        assert len(inputs["tasks"][0]["samples"]) == 5
 
 
 def test_custom_and_batch_lock_shared_inputs_in_same_order(monkeypatch, core_postgres_url):

@@ -1,0 +1,13 @@
+.tokenizer-manager { gap: 20px; overflow-wrap: anywhere; }
+.tokenizer-manager :is(h3, p) { margin: 0; }
+.tokenizer-manager .spread { gap: 12px; flex-wrap: wrap; }
+.tokenizer-manager :is(button, strong) { display: inline-flex; align-items: center; gap: 6px; }
+.tokenizer-manager :is(label, small, code) { display: block; }
+.tokenizer-manager :is(input, select) { margin-top: 6px; width: 100%; }
+.tokenizer-manager :is(code, small, .tok-current p) { font-size: 13px; color: var(--muted); }
+.tokenizer-manager .tok-current { padding: 16px; background: var(--accent-soft); border: 1px solid var(--accent-border); border-radius: 10px; }
+.tokenizer-manager .tok-current label { min-width: 150px; }
+.tokenizer-manager .tok-current strong { color: var(--primary); }
+.tokenizer-manager .tok-upload, .tokenizer-manager .tok-version { border-radius: 10px; border: 1px solid var(--border); padding: 16px; }
+.tokenizer-manager .tok-version small { margin: 6px 0; }
+.tokenizer-manager .tok-version code { white-space: normal; }

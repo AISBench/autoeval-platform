@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from autoeval.catalog import datasets
-from autoeval.reporting import unified_outputs
+from autoeval.reporting import task_reports, unified_outputs
+from autoeval.reporting.process_backfill import Supplements
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
 ABOVE_PREVIOUS_LIMIT = 17 * 1024 * 1024
@@ -119,3 +120,29 @@ def test_read_manifest_still_checks_integrity():
     )
     with pytest.raises(ValueError, match="Manifest integrity mismatch"):
         datasets.read_manifest(SimpleNamespace(s3_bucket="bucket"), row, client=_Storage(raw))
+
+
+def test_large_process_case_keeps_attempts_through_supplement_readback():
+    case = {
+        "sample_id": "single",
+        "selected": {"attempts": [{"evidence": "x" * ABOVE_PREVIOUS_LIMIT}]},
+        "cumulative": {"attempts": []},
+    }
+    (raw,) = task_reports.process_chunks([case])
+    settings = SimpleNamespace(s3_bucket="bucket")
+    client = _Storage(raw)
+    ref = Supplements(settings, client, False).save(raw)
+    assert datasets.read_manifest(settings, SimpleNamespace(**ref), client=client) == {
+        "cases": [case]
+    }
+
+
+def test_process_supplement_enforces_manifest_limit_before_upload(monkeypatch):
+    store = Supplements(SimpleNamespace(s3_bucket="bucket"), None, True)
+    monkeypatch.setattr(datasets, "MAX_MANIFEST_BYTES", 512)
+    with pytest.raises(ValueError, match="Supplement too large"):
+        store.save(b"x" * 513)
+    case = {"selected": {"attempts": ["x" * 512]}, "cumulative": {"attempts": []}}
+    (raw,) = task_reports.process_chunks([case])
+    assert len(raw) <= 512
+    assert json.loads(raw)["cases"][0]["selected"]["detail_unavailable"]

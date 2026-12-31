@@ -7,6 +7,8 @@ import errno
 import hashlib
 import ipaddress
 import json
+import logging
+import os
 import re
 import shlex
 import stat
@@ -14,6 +16,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 import autoeval_planner
+from autoeval.evaluation.tool_dispatch import AGENT_FAMILIES
 from autoeval.planning import container_accounts, output_mount
 from autoeval.planning.debug_storage import ROOT as ARTIFACT_ROOT
 from autoeval.planning.debug_storage import storage_preflight, verify_store
@@ -23,6 +26,7 @@ from autoeval.resources.models import SSHResourceBinding
 from autoeval.resources.node_inventory import planning_config, shared_node
 from autoeval.resources.ssh_executor import DockerBindSourceMissing, SSHExecutor
 from autoeval.resources.ssh_resources import connection_for
+from autoeval_runtime.job_tokenizer import WHEEL, verified_wheel
 from autoeval_runtime.planning_runtime import blocking_detail, validate_spec
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
@@ -76,16 +80,26 @@ with tempfile.NamedTemporaryFile(dir='tmp', suffix='_params.py') as f:
 """
 
 # Harbor/Pier 作业的运行中观测脚本：按 result.json 统计完成数，并给出逐 case 状态
-HARBOR_PROGRESS_SCRIPT = """import json, math, os, sys
+HARBOR_PROGRESS_SCRIPT = RUNTIME.with_name("agent_stages.py").read_text(encoding="utf-8") + """
+import json, math, os, sys
 from pathlib import Path
 from datetime import datetime, timezone
 
 root = Path(sys.argv[1])
+progress = root / "progress.json"
+if progress.is_symlink():
+    raise ValueError("Invalid progress path")
+live = json.loads(progress.read_bytes()) if progress.is_file() else {}
+if live and live.get("job_id", root.name) != root.name:
+    raise ValueError("Progress belongs to another job")
+if sys.argv[2:] == ["--poll"] and (live.get("stage") != "tool_running" or live.get("source")):
+    print(json.dumps(live))
+    raise SystemExit(0)
 spec = json.loads((root / 'spec.json').read_text())
 config = spec.get('compilation', {}).get('config', {})
 subcommand = config.get('subcommand')
 if subcommand not in ('harbor_agent', 'pier_agent'):
-    print((root / 'progress.json').read_text())
+    print(json.dumps(live))
     raise SystemExit(0)
 
 contract = spec.get('harbor_dispatch_contract') or {}
@@ -100,6 +114,7 @@ if subcommand == 'pier_agent':
                 aliases.setdefault(short, case_id)
                 aliases.setdefault('datacurve/' + short, case_id)
 states = {}
+phase_records = []
 trial_scores = {}
 output = Path(os.environ.get('AE_JOB_OUTPUT_DIR', root / 'output'))
 for path in sorted(output.rglob('result.json')):
@@ -127,6 +142,7 @@ for path in sorted(output.rglob('result.json')):
         case_id = aliases.get(name, aliases.get(bare, bare))
     if expected and case_id not in expected:
         continue
+    phase_records.append(trial_phases(case_id, path.parent.name, result))
     failed = bool(result.get('exception_info'))
     verifier = result.get('verifier_result')
     rewards = verifier.get('rewards') if isinstance(verifier, dict) else None
@@ -161,9 +177,11 @@ observed_scores = [
     for case_id in sorted(trial_scores)
     for score in sorted(trial_scores[case_id])
 ]
+phases = agent_stages(phase_records, expected, config.get('params', {}).get('n_attempts', 1))
 payload = {
     'job_id': root.name,
     'source': 'harbor_result_files' if subcommand == 'harbor_agent' else 'pier_result_files',
+    **({'stages': phases} if phases else {}),
     'finished_case_ids': sorted(states),
     'finish_count': len(states), 'total_count': len(expected) or None,
     'observed_at': datetime.now(timezone.utc).isoformat(), 'snapshot_kind': 'live',
@@ -175,6 +193,14 @@ if observed_scores:
         score_sum=round(sum(observed_scores), 6),
         average_score=round(sum(observed_scores) / len(observed_scores), 6),
     )
+if live.get("job_id") == root.name:
+    for phase, stage in (live.get("stages") or {}).items():
+        native = phases.get(phase, {})
+        if not native.get("status") or stage.get("status") in ("succeeded", "failed", "timeout", "cancelled"):
+            payload.setdefault("stages", {})[phase] = stage
+    for field in ("observed_at", "snapshot_kind", "tool_exit_code", "answer_observations", "route_observation"):
+        if field in live:
+            payload[field] = live[field]
 print(json.dumps(payload))
 """
 
@@ -192,6 +218,14 @@ def planner_package_files():
 
 def runtime_files():
     """Ship exact calculation and validation source without importing the API in containers."""
+    dependencies = {}
+    if wheel := os.getenv("AE_EXECUTOR_TOKENIZERS_WHEEL"):
+        try:
+            dependencies[WHEEL] = verified_wheel(wheel)
+        except (OSError, ValueError):
+            logging.getLogger(__name__).warning(
+                "Executor tokenizer wheel unavailable or unverified, skipping optional dependency"
+            )
     source = (PACKAGE_ROOT / "catalog" / "standard_compilation.py").read_text(encoding="utf-8")
     from autoeval.catalog.adaptor_versions import RUNTIME_FIELDS
 
@@ -218,6 +252,7 @@ def runtime_files():
         .replace("from autoeval.evaluation.repetitions import", "from repetitions import")
     )
     return {
+        **dependencies,
         "planning_runtime.py": RUNTIME.read_bytes(),
         "debug_files.py": RUNTIME.with_name("debug_files.py").read_bytes(),
         "performance_model.py": RUNTIME.with_name("performance_model.py").read_bytes(),
@@ -225,10 +260,17 @@ def runtime_files():
         "planning_calculation.py": engine.encode(),
         "repetitions.py": (PACKAGE_ROOT / "evaluation" / "repetitions.py").read_bytes(),
         "planning_contract.py": contract.encode(),
+        "beam_cpu.py": RUNTIME.with_name("beam_cpu.py").read_bytes(),
         "trial_replies.py": RUNTIME.with_name("trial_replies.py").read_bytes(),
         "answer_quality.py": RUNTIME.with_name("answer_quality.py").read_bytes(),
         "native_predictions.py": RUNTIME.with_name("native_predictions.py").read_bytes(),
         "aisbench_native.py": RUNTIME.with_name("aisbench_native.py").read_bytes(),
+        "job_tokenizer.py": RUNTIME.with_name("job_tokenizer.py").read_bytes(),
+        "mini_events.py": RUNTIME.with_name("mini_events.py").read_bytes(),
+        "automation_events.py": RUNTIME.with_name("automation_events.py").read_bytes(),
+        "process_counts.py": RUNTIME.with_name("process_counts.py").read_bytes(),
+        "automation_pier.py": RUNTIME.with_name("automation_pier.py").read_bytes(),
+        "process_observer.py": RUNTIME.with_name("process_observer.py").read_bytes(),
         "route_observer.py": RUNTIME.with_name("route_observer.py").read_bytes(),
         "sample_dispatch.py": RUNTIME.with_name("sample_dispatch.py").read_bytes(),
         **planner_package_files(),
@@ -241,7 +283,8 @@ async def read_container_progress(adapter, job):
         root = await adapter.job_root(key)
     else:
         root = ARTIFACT_ROOT if getattr(adapter, "debug_storage", None) else "/work/autoeval-jobs"
-    script = "import pathlib,sys,json;p=pathlib.Path(sys.argv[1]);assert not p.is_symlink();print(p.read_text() if p.is_file() else '{}')"
+    # A separate SSH round trip for result files can span a short verifier
+    # phase. Read the live snapshot and its native counters together.
     raw = await asyncio.to_thread(
         adapter.command,
         [
@@ -249,19 +292,12 @@ async def read_container_progress(adapter, job):
             adapter.container_id,
             "python3",
             "-c",
-            script,
-            root + "/" + key + "/progress.json",
+            HARBOR_PROGRESS_SCRIPT,
+            root + "/" + key,
+            "--poll",
         ],
     )
     value = json.loads(raw)
-    if value.get("stage") == "tool_running" and not value.get("source"):
-        script = HARBOR_PROGRESS_SCRIPT
-        extra = await asyncio.to_thread(
-            adapter.command,
-            ["exec", adapter.container_id, "python3", "-c", script, root + "/" + key],
-        )
-        value = {**json.loads(extra), "answer_observations": value.get("answer_observations", []),
-                 **({"route_observation": value["route_observation"]} if "route_observation" in value else {})}
     if value and value.get("job_id") != key:
         raise ValueError("Progress belongs to another job")
     return value
@@ -269,6 +305,44 @@ async def read_container_progress(adapter, job):
 
 class ArtifactExecutor(DockerExecutor):
     debug_storage = None
+    runtime_python = "python3"
+
+    async def install_runtime(self):
+        # docker cp cannot see a container's tmpfs. Install inside its mount namespace.
+        script = """
+import base64, hashlib, json, pathlib, sys, tempfile
+
+root = pathlib.Path(sys.argv[1])
+files = json.load(sys.stdin)
+root.mkdir(parents=True, exist_ok=True)
+for name, encoded in files.items():
+    path = root / name
+    if not path.resolve().is_relative_to(root.resolve()) or path.is_symlink():
+        raise ValueError("Invalid runtime path")
+    data = base64.b64decode(encoded, validate=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        if path.read_bytes() != data:
+            raise ValueError("Runtime file conflict")
+        continue
+    # Another job sharing the runtime may be installing the same file concurrently.
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        stream.write(data)
+    pathlib.Path(stream.name).replace(path)
+print(json.dumps({n: hashlib.sha256((root/n).read_bytes()).hexdigest() for n in files}))
+"""
+        payload = json.dumps(
+            {k: base64.b64encode(v).decode() for k, v in self.files.items()}
+        ).encode()
+        actual = json.loads(
+            await asyncio.to_thread(
+                self.command,
+                ["exec", "-i", self.container_id, self.runtime_python, "-c", script, self.remote_dir],
+                payload,
+            )
+        )
+        if actual != {k: hashlib.sha256(v).hexdigest() for k, v in self.files.items()}:
+            raise ValueError("Runtime readback mismatch")
 
     async def submit(self, spec, submission_key):
         if self.debug_storage:
@@ -333,21 +407,6 @@ class PlanningRemoteContainer(ArtifactExecutor):
             or not row["State"]["Running"]
         ):
             raise ValueError("Pinned planning container changed or stopped")
-
-    async def install_runtime(self):
-        script = "import pathlib,sys,json,base64,hashlib; root=pathlib.Path(sys.argv[1]); files=json.load(sys.stdin); root.mkdir(parents=True,exist_ok=True);\nfor name,encoded in files.items():\n p=root/name; assert p.resolve().is_relative_to(root.resolve()) and not p.is_symlink(); data=base64.b64decode(encoded); p.parent.mkdir(parents=True,exist_ok=True); assert not p.exists() or p.read_bytes()==data; p.write_bytes(data); p.chmod(0o600)\nprint(json.dumps({name:hashlib.sha256((root/name).read_bytes()).hexdigest() for name in files}))"
-        payload = json.dumps(
-            {k: base64.b64encode(v).decode() for k, v in self.files.items()}
-        ).encode()
-        actual = json.loads(
-            await asyncio.to_thread(
-                self.command,
-                ["exec", "-i", self.container_id, "python3", "-c", script, self.remote_dir],
-                payload,
-            )
-        )
-        if actual != {k: hashlib.sha256(v).hexdigest() for k, v in self.files.items()}:
-            raise ValueError("Runtime readback mismatch")
 
     async def job_root(self, submission_key):
         if root := getattr(self, "retained_root", None):
@@ -527,16 +586,20 @@ print(json.dumps({'content': raw.decode('utf-8', errors='replace'), 'truncated':
 
 
 class PlanningDocker(ArtifactExecutor):
+    runtime_python = "python"
+
     async def job_root(self, submission_key):
         return ARTIFACT_ROOT if self.debug_storage else "/work/autoeval-jobs"
 
     def __init__(self, executable, container_id, image_id):
         super().__init__(executable, container_id, image_id)
-        files = runtime_files()
-        digest = hashlib.sha256(
-            self.runtime.read_bytes() + b"".join(files[name] for name in sorted(files))
-        ).hexdigest()
-        self.remote_dir = "/work/autoeval-runtime/" + digest
+        # A reused container must not see the previous wheel after an operator disables it.
+        self.files = {"job_runtime.py": self.runtime.read_bytes(), **runtime_files()}
+        digest = hashlib.sha256()
+        for name, data in sorted(self.files.items()):
+            digest.update(name.encode())
+            digest.update(hashlib.sha256(data).digest())
+        self.remote_dir = "/work/autoeval-runtime/" + digest.hexdigest()
 
     def command(self, arguments, payload=None):
         import subprocess
@@ -577,23 +640,6 @@ class PlanningDocker(ArtifactExecutor):
             validate_spec(spec)
         await super().validate({"kind": "framework_smoke", "duration_seconds": 0})
 
-    async def install_runtime(self):
-        await super().install_runtime()
-        for name, data in runtime_files().items():
-            await asyncio.to_thread(
-                self.command,
-                [
-                    "exec",
-                    "-i",
-                    self.container_id,
-                    "python",
-                    "-c",
-                    "import pathlib,sys;p=pathlib.Path(sys.argv[1]);p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(sys.stdin.buffer.read());p.chmod(0o600)",
-                    self.remote_dir + "/" + name,
-                ],
-                data,
-            )
-
     async def progress(self, job):
         return await read_container_progress(self, job)
 
@@ -621,8 +667,8 @@ class PlanningDocker(ArtifactExecutor):
 class PlanningSSH(SSHExecutor):
     def __init__(self, connection):
         super().__init__(connection)
-        self.sources = (self.runtime, RUNTIME, RUNTIME.with_name("performance_adapter.py"), RUNTIME.with_name("performance_model.py"))
-        combined = hashlib.sha256(b"".join(p.read_bytes() for p in self.sources)).hexdigest()
+        self.sources = {self.runtime.name: self.runtime.read_bytes(), **runtime_files()}
+        combined = hashlib.sha256(b"".join(self.sources.values())).hexdigest()
         self.remote_runtime = f"{self.root}/runtime/{combined}/job_runtime.py"
 
     def prepare(self, client):
@@ -644,19 +690,19 @@ class PlanningSSH(SSHExecutor):
             ],
         )
         with client.open_sftp() as sftp:
-            for source in self.sources:
-                remote = folder + "/" + source.name
+            for name, data in self.sources.items():
+                remote = folder + "/" + name
                 try:
                     entry = sftp.lstat(remote)
                 except FileNotFoundError:
                     with sftp.open(remote, "wx") as stream:
-                        stream.write(source.read_bytes())
+                        stream.write(data)
                     sftp.chmod(remote, 0o600)
                 else:
                     if not stat.S_ISREG(entry.st_mode):
                         raise ValueError("Runtime must be a regular file")
                     with sftp.open(remote, "rb") as stream:
-                        if stream.read(len(source.read_bytes()) + 1) != source.read_bytes():
+                        if stream.read(len(data) + 1) != data:
                             raise ValueError("Controlled runtime checksum mismatch")
 
     async def validate(self, spec):
@@ -783,6 +829,8 @@ def _validated_add_hosts(values) -> list[str]:
 def container_network_args(template: dict) -> list[str]:
     """仅当模板或显式配置声明时注入 DNS 与 hosts；默认沿用节点 Docker DNS。"""
     args: list[str] = []
+    if template.get("offline_beam"):
+        return ["--network=none"]
     for server in _validated_dns_servers(template.get("dns_servers")):
         args += ["--dns", server]
     for mapping in _validated_add_hosts(template.get("add_hosts")):
@@ -999,8 +1047,13 @@ else:
                             "--entrypoint", "/bin/sh", self.image_id, "-c", "exec sleep infinity",
                         ]
                     elif helper := self.template.get("rootless_docker_helper"):
+                        if self.template["family"] == "pier":
+                            argv += ["--env", "AE_PIER_ROOTLESS=1"]
+                            if image := self.template.get("case_image"):
+                                argv += ["--env", f"AE_PIER_TASK_IMAGE={image['tag']}"]
+                        # A cold daemon also imports and verifies the probe and sidecar images.
                         socket = self.control.command(
-                            client, [helper, "ensure", self.owner]
+                            client, [helper, "ensure", self.owner], timeout=120
                         ).decode().strip()
                         socket_path = PurePosixPath(socket)
                         if (
@@ -1174,7 +1227,9 @@ raise SystemExit(1)
             if extra:
                 tasks = [{**task, **extra} for task in tasks]
         result = await super().preflight(tasks, retained_storage=False)
-        if self.template["family"] != "harbor" or not result["execution_ready"]:
+        if not result["execution_ready"] or (
+            self.template["family"] != "harbor" and not self.template.get("rootless_docker_helper")
+        ):
             return result
 
         if self.template.get("host_docker_helper"):
@@ -1262,10 +1317,15 @@ finally:
             validate_spec(spec)
 
     async def lookup(self, submission_key):
-        # Submission installs the runtime. Inspecting an existing job is read-only.
+        # Ordinary inspection stays read-only. After an interrupted archive the new
+        # Worker may need its own reader next to the original content-addressed files.
         from autoeval.infrastructure.contracts import JobObservation, JobRef
 
         job = JobRef(external_job_id=submission_key, submission_key=submission_key)
+        if getattr(self, "restore_archive_reader", False):
+            await self.validate({"kind": "framework_smoke"})
+            await self.install_runtime()
+            self.restore_archive_reader = False
         result = await self._invoke("status", submission_key)
         return JobObservation(job=job, state=result["state"], reason=result.get("reason"))
 
@@ -1292,7 +1352,7 @@ finally:
                 return False
             helper = self.template.get("host_docker_helper") or self.template.get("rootless_docker_helper")
             if helper:
-                self.control.command(client, [helper, "remove", self.owner])
+                self.control.command(client, [helper, "remove", self.owner], timeout=120)
                 if self.template.get("shared_trial_workdir"):
                     self._shared_workdir_command(client, "remove")
             # A recovered worker can observe a removed container before the host
@@ -1446,6 +1506,9 @@ def execution_template(settings, resource_id, task):
             if key in {"AE_VALIDATED_DATASETS", "AE_HARBOR_NETWORK_CAPACITY"}
         },
     }
+    params = task.get("compilation", {}).get("config", {}).get("params", {})
+    if family == "aisbench" and params.get("model_type") == "transformers_beam_cpu":
+        template["offline_beam"] = True
     for key in ("dns_servers", "add_hosts"):
         values = entry.get(key)
         if values is None:
@@ -1461,7 +1524,8 @@ def execution_template(settings, resource_id, task):
     helper = entry.get("rootless_docker_helper")
     if helper is not None:
         if (
-            family != "harbor"
+            family not in AGENT_FAMILIES
+            or entry.get("private_docker") is not True
             or not isinstance(helper, str)
             or not re.fullmatch(r"/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+", helper)
             or any(part in {".", ".."} for part in helper.split("/"))
@@ -1524,7 +1588,7 @@ def _dataset_mount_priority(task, template):
     family = template["family"]
     if family == "aisbench":
         directory = compilation.get("runtime_config", {}).get("datasets_dir")
-    elif family == "harbor":
+    elif family in AGENT_FAMILIES:
         directory = compilation["config"].get("params", {}).get("path")
     else:
         return 0

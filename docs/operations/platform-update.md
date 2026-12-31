@@ -2,6 +2,18 @@
 
 适用于已有数据的 Linux AMD64 / ARM64 内网单机 Compose 部署。[升级脚本](../../deploy/intranet/update-platform.sh)要求显式指定完整 Git 提交。前端、后端镜像和数据库迁移均从该提交构建。
 
+### 已部署模型服务版本的数据库
+
+从 `0055_target_versions` 升级时，保留原迁移记录。新版本通过 `0061_merge_site_targets` 汇合模型服务版本与运行时、数据集重复测评两条迁移线。再由 `0062_merge_reviews_targets` 汇合子任务审核分支。已应用任一 0061 迁移的环境仍需执行升级。请先在隔离副本运行 `alembic current`、`alembic heads`、`alembic upgrade head`，确认升级后只有一个目标版本。不要通过手动 stamp 跳过迁移。核对旧模型服务 ID、历史任务中的绑定和报告摘要，确认旧样本的 `repeat_index` 为 1。旧快照没有 `target_version_id` 时按原 `target_id` 解析，编辑服务后的新任务会固定新版本。
+
+### v1.5.4 升级兼容性
+
+- **迁移**　唯一终点为 `0067_merge_metrics_routes`，汇合过程指标与自定义配置的 `0066_merge_metrics_custom` 和路由事件的 `0064_job_route_events`。合并迁移不执行 DDL。已有 `0065_merge_metrics_planner` 的环境会补建路由事件表，已有路由事件表的环境会补齐过程指标等未应用的迁移。从 0063 升级时会先补齐资产范围和容器挂载目标两列，从主分支升级时会补齐模型版本、自定义配置等未应用的迁移。与 [PR #9](https://github.com/AISBench/autoeval-platform/pull/9) 共用同一份 `0055_target_versions` 及后续自定义配置迁移。保留已部署的 revision，不再新增同义迁移。未应用 `0056_custom_config_versions` 的环境会增加两个可空外键列和一个索引，已有行无须填值。合并其他分支后再次检查单终点。
+- **服务 ID**　从「管理模型服务 → 编辑服务」复制固定 ID，或使用 `GET /api/autoeval/v1/target-bindings` 返回的 `id`。脚本、收藏链接、新任务和 `AE_ANALYSIS_TARGET_ID` 都使用这个根 ID。后继版本的 `target_version_id` 只供已冻结任务回读。旧脚本误存版本 ID 时，改用对应的固定 ID。
+- **重新编译**　只改服务名称可继续使用原执行配置和曲线。修改地址、来源、远程模型或密钥会创建后继版本。新任务不再展示旧吞吐曲线，旧编译标记为不可用，直接提交返回 409。请按新版本重新编译各数据集并重新探测吞吐。已冻结的任务、历史报告及探测记录仍指向原版本，避免旧输入使用新凭据。
+- **AutomationBench**　标准编译从模型服务填写 `params.api_base`，官方 Agent 默认复用该地址。手写配置须提供顶层地址，删除冲突的 `agent_kwargs.base_url` 或改成相同地址。即使未启用请求预算，缺失或冲突也会阻止预检，避免将凭据发往默认站点。
+- **历史补充**　`AE_PROCESS_BACKFILL_SHA256` 仅在 development 和 test 生效。预发及生产只读取报告自身的正式数据和内嵌指标。详见[历史补充指南](../reporting/process-backfill.md)。
+
 ## 一、构建平台包
 
 在与目标架构一致的 Linux 构建机上，从 AutoEval 仓库根目录执行。需要 Git、Node.js 22+、Docker、uv 和 Python 3.12/pip；构建环境应与后端基础镜像的 Linux ABI 兼容，能够访问锁定的依赖与镜像。REL 为尚不存在的绝对目录。
@@ -30,6 +42,8 @@ bash "$SCRIPT" check
 ```
 
 check 校验包、架构和提交，导入本地镜像，在新目录解包网页并验证网关配置；临时 API 容器读取当前迁移版本和目标 head。此阶段不切换服务。检查输出中的服务清单；运行中与 API 使用同一镜像的可选 Worker 会被纳入。其他需要同步升级的同项目角色在 check 前设置，例如 `export EXTRA_SERVICES=langfuse`。独立 Compose 项目中的进程需单独协调。
+
+启用[执行器离线分词依赖](../catalog/tokenizers.md#执行器离线依赖)时，在运行 `check` 和 `apply` 的同一主机上导出 `AE_EXECUTOR_TOKENIZERS_WHEEL`，指向持久保存、容器运行用户可读的 Linux wheel 绝对路径。该文件不包含模型词表。脚本为本次更新中启用的 API、planning、planning-execution、monitored、probe、result 和 reconciler 配置只读挂载，并在停服前通过 API 容器校验运行时打包和文件摘要。未指定时沿用已有配置。取消挂载时须同步移除原 Compose 覆盖文件中的挂载和环境变量。自定义 Compose 拓扑请按同样原则单独适配，尤其要核对实际承担任务的 Worker。
 
 在执行 check 前完成以下准备。离线升级包必须携带本次源码的升级脚本。
 

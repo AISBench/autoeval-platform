@@ -20,6 +20,7 @@ from autoeval.catalog.datasets import canonical_manifest, read_manifest, storage
 from autoeval.evaluation.tool_dispatch import TOOLS
 from autoeval.infrastructure.models import EvaluationRun
 from autoeval.reporting.models import CaseExecutionRecord, UnifiedCollection
+from autoeval.reporting.process_metrics import native_choice, trial
 from autoeval.reporting.result_identity import DEEPSWE_APPLY_FAILED, deepswe_apply_failed
 
 # Follow-up reports combine all selected attempts; DeepSWE evidence can
@@ -159,6 +160,7 @@ def parse_output(
                 issues.append("reversed_tool_time")
             elif duration is not None and abs((end - start).total_seconds() - duration) > 0.01:
                 issues.append("duration_mismatch")
+        choice = None if agent_case else native_choice(body.get("best_of_n"), sample)
         normalized.append(
             {
                 "dataset_key": dataset,
@@ -175,6 +177,7 @@ def parse_output(
                 "statistics_source": "autoeval-adaptor.unified.v1",
                 "diagnostics": issues,
                 **({"error_code": DEEPSWE_APPLY_FAILED} if DEEPSWE_APPLY_FAILED in issues else {}),
+                **({"native_choice": choice} if choice else {}),
                 "raw": case,
             }
         )
@@ -253,10 +256,15 @@ async def archive_output(
     repeat_index=1,
     adaptor_revision=CURRENT_ADAPTOR,
     existing_session=None,
+    gate_task=None,
 ):
     try:
         cases, summary = parse_output(raw, expected, default_dataset)
         summary["adaptor_revision"] = adaptor_revision
+        if gate_task:
+            from autoeval.reporting.gates import scoring_gate
+
+            summary["gate_status"] = scoring_gate(gate_task, cases)
     except ValueError as exc:
         raise InvalidUnifiedOutput(str(exc)) from exc
     sha = hashlib.sha256(raw).hexdigest()
@@ -344,6 +352,22 @@ async def archive_output(
                     else case.get("error_code", "UPSTREAM_EXECUTION_FAILURE"),
                     tool_metadata={
                         **{k: v for k, v in case.items() if k != "raw"},
+                        **(
+                            {"native_summary_sha256": sha}
+                            if summary.get("score_source") == "ais_bench_results_json"
+                            and summary.get("upstream_total_score") is not None
+                            else {}
+                        ),
+                        **(
+                            {
+                                "process_trial": trial(
+                                    {**case["raw"], "attempt": case["attempt_no"]},
+                                    case["dataset_key"],
+                                )
+                            }
+                            if case["raw"].get("process")
+                            else {}
+                        ),
                         "quality_replies": archived_replies(case["raw"], agent),
                         "quality_snapshot": agent and bool(case["raw"].get("observed_replies")),
                         "quality_trial": (case["raw"].get("trial_name") or case["raw"].get("trial_dir")) if agent else None,

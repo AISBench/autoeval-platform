@@ -92,6 +92,16 @@ def normalize_result_identities(result, dataset, config, samples):
     sample_ids = {s["sample_id"] for s in samples}
     if not isinstance(value.get("cases"), list):
         raise ValueError("Invalid result cases")  # noqa: TRY004 - result validation contract
+    selection = value.get("best_of_n")
+    if isinstance(selection, dict) and isinstance(selection.get("samples"), dict):
+        groups = selection["samples"]
+        mapped = {aliases.get(key, key): group for key, group in groups.items()}
+        # Missing groups reduce coverage. Unknown or colliding IDs invalidate the evidence.
+        if mapped and len(groups) == len(mapped) and mapped.keys() <= sample_ids:
+            selection["samples"] = mapped
+        else:
+            value.pop("best_of_n", None)
+    pier = config.get("subcommand") == "pier_agent"
     recovered_score = False
     for index, case in enumerate(value["cases"]):
         if not isinstance(case, dict):
@@ -110,18 +120,20 @@ def normalize_result_identities(result, dataset, config, samples):
         case["dataset"] = dataset
         if dataset == "AutomationBench" and case.get("status") == "success":
             missing_score = case.get("score") is None
-            apply_automationbench_accuracy(case)
+            apply_automationbench_accuracy(case, pier=pier)
             recovered_score |= missing_score and case.get("score") is not None
     if recovered_score:
         # The adapter aggregate was computed without these named metrics. Preserve
         # it as provenance, rather than publishing its placeholder as a grade.
         value["upstream_adapter_total_score"] = value.get("total_score")
         value["total_score"] = None
-        value["score_source"] = "harbor_native_verifier_accuracy"
+        value["score_source"] = (
+            "pier_native_verifier_accuracy" if pier else "harbor_native_verifier_accuracy"
+        )
     return value
 
 
-def apply_automationbench_accuracy(case):
+def apply_automationbench_accuracy(case, *, pier=False):
     """Recover the official named metric only when both native files agree.
 
     The original adapter output is archived separately by the caller. Do not
@@ -152,7 +164,7 @@ def apply_automationbench_accuracy(case):
         raise ValueError("Native AutomationBench score evidence conflicts")
     case["score"] = accuracy
     case["score_name"] = "accuracy"
-    case["score_source"] = "harbor_native_verifier"
+    case["score_source"] = "pier_native_verifier" if pier else "harbor_native_verifier"
 
 
 def recover_cancelled_harbor_cases(task, trials, dispatch=None):
@@ -165,6 +177,7 @@ def recover_cancelled_harbor_cases(task, trials, dispatch=None):
         sample_id = aliases.get(entry["tool_case_id"])
         if sample_id is not None:
             dispatched.setdefault(sample_id, set()).add(entry["trial_name"])
+    pier = task.get("compilation", {}).get("config", {}).get("subcommand") == "pier_agent"
     groups = {}
     for artifact in trials:
         try:
@@ -203,12 +216,16 @@ def recover_cancelled_harbor_cases(task, trials, dispatch=None):
         scored = []
         for attempt, case in enumerate(sorted(group, key=lambda value: value["trial_name"]), 1):
             native = case.pop("native")
+            artifact = case["harbor_artifact"]
+            for field in ("input_tokens", "output_tokens", "process"):
+                if field in artifact:
+                    case[field] = artifact[field]
             case["attempt"] = attempt
             if native.get("exception_info"):
                 case["status"] = "failed"
             elif task["dataset"] == "AutomationBench":
                 try:
-                    apply_automationbench_accuracy(case)
+                    apply_automationbench_accuracy(case, pier=pier)
                 except ValueError:
                     break
                 if case["score"] is None:
@@ -225,15 +242,13 @@ def recover_cancelled_harbor_cases(task, trials, dispatch=None):
             cases.extend(scored)
     if not cases:
         return None
+    runner = "pier" if pier else "harbor"
+    metric = "accuracy" if task["dataset"] == "AutomationBench" else "reward"
     return {
         "schema_version": 1,
-        "tool": "ais_bench",
-        "subcommand": "harbor_agent",
+        "tool": "pier" if pier else "ais_bench",
+        "subcommand": "pier_agent" if pier else "harbor_agent",
         "case_count": len(cases),
         "cases": cases,
-        "score_source": (
-            "harbor_native_verifier_accuracy"
-            if task["dataset"] == "AutomationBench"
-            else "harbor_native_verifier_reward"
-        ),
+        "score_source": f"{runner}_native_verifier_{metric}",
     }

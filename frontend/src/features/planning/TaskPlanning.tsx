@@ -37,6 +37,7 @@ type BlockingDetail = { code?: string; title?: string; detail?: string; action?:
 type DatasetEnvironmentPreview = components["schemas"]["DatasetEnvironmentPreview"];
 type DatasetCheck = { execution_mode?: string; image_id?: string; readonly_mounts?: (string | { source: string; target: string })[]; preflight_evidence?: PreflightEvidence; task_id: string; assigned_resource_id?: string; dataset: string; data_path: string | null; tool_revision: string | null; expected_tool_revision: string; blocking_reasons: string[]; warnings?: string[]; blocking_details?: BlockingDetail[] };
 const preflightReasons: Record<string, string> = {
+  offline_beam_capacity: "离线 Beam 可用容量不足，每个并发至少需要 6 核和 4 GiB 内存",
   dataset_mount_content_mismatch: "AISBench 配置所需的数据文件缺失、为空或位于登记挂载以外",
   dataset_resource_mismatch: "执行配置未绑定所选节点",
   dataset_mount_missing: "所选节点尚未登记此数据集的挂载",
@@ -328,6 +329,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialVersion, initi
     setSelection(current => { const next = {...current}; delete next[dataset]; return next; });
   }
   const [curve, setCurve] = useState("");
+  const [requiredGates, setRequiredGates] = useState<Record<string, boolean>>({});
   const [onlineBadcase, setOnlineBadcase] = useState(false);
   const [requestedParallel, setParallel] = useState(2);
   const [job, setJob] = useState<Job | null>(null);
@@ -429,15 +431,18 @@ export function TaskPlanning({ poolRevision, onManagePool, initialVersion, initi
   const maxParallel = invalidRepeat ? 1 : Math.max(1, Math.min(jobCount, 4));
   const parallel = Math.min(requestedParallel, maxParallel);
   const allParallel = parallel > 1 && parallel === jobCount;
+  const offlineBeam = enabled.some(d => options.compilations.some(c =>
+    c.id === selection[d]?.compilation && c.config.params.model_type === "transformers_beam_cpu"));
   const payload = { target_id: target, resource_id: resource, resource_kind: resourceKind,
     resource_ids: resourceIds,
     throughput_profile_id: curve || null, dataset_concurrency: parallel,
     total_concurrency: validTotalConcurrency ? totalConcurrencyValue : null, recommend: false,
     tasks: enabled.filter(d => datasets.includes(d) && selection[d]?.compilation && selection[d]?.manifest).map(d => ({
+      ...(requiredGates[d] && { required_for_gate: true }),
       ...(repeatCount(d) > 1 && { repeat_count: repeatCount(d) }),
       task_id: d.replaceAll("-", "_"), dataset: d, concurrency: concurrency[d] ?? null, compilation_id: selection[d].compilation, manifest_id: selection[d].manifest,
       // The switch is per task: only precision datasets may carry it.
-      online_badcase: onlineBadcase && (d === "GPQA" || d === "MMMU-Pro"),
+      online_badcase: !offlineBeam && onlineBadcase && (d === "GPQA" || d === "MMMU-Pro"),
     })) };
   const fingerprint = JSON.stringify(payload);
   const autoPlanInputFingerprint = JSON.stringify({
@@ -452,6 +457,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialVersion, initi
   useEffect(() => { if (!enabled.some(d => d === "GPQA" || d === "MMMU-Pro")) setOnlineBadcase(false); }, [enabled]);
   const requestedCheck = useRef("");
   const preflightFingerprint = JSON.stringify({
+    ignore_budget: true,
     target_id: target, resource_id: resource, resource_kind: resourceKind, resource_ids: resourceIds,
     tasks: payload.tasks.map(({ task_id, dataset, compilation_id, manifest_id }) => ({
       task_id, dataset, compilation_id, manifest_id,
@@ -1149,6 +1155,10 @@ export function TaskPlanning({ poolRevision, onManagePool, initialVersion, initi
           <input type="number" aria-label={d + " 测评次数"} disabled={!active} min={1} max={10} step={1}
             value={repeats[d] ?? "1"} required
             onChange={event => { markAutoPlanAdjusted(); setRepeats({ ...repeats, [d]: event.target.value }); }} />
+          <label className="inline" title="判分故障或判分证据不足时，该项门禁保持待定">
+            <input type="checkbox" aria-label={d + " 必测项"} disabled={!active || busy}
+              checked={!!requiredGates[d]} onChange={event => { markAutoPlanAdjusted(); setRequiredGates({ ...requiredGates, [d]: event.target.checked }); }} />必测项
+          </label>
         </td>
         <td><span className="planning-row-state" title={complete ? `执行快照 · ${row.compilation.slice(0, 8)}` : undefined} data-tone={complete ? "ready" : generating ? "busy" : active ? "pending" : "off"}>{state}</span></td>
       </tr>;
@@ -1161,9 +1171,9 @@ export function TaskPlanning({ poolRevision, onManagePool, initialVersion, initi
     <h2>3. 环境检查</h2>
 
     <div className="planning-actions">
-      <button disabled={busy || !ready || checking} onClick={() => { const nextCheck = checkRequest + 1; requestedCheck.current = preflightFingerprint; autoProbeGrantRef.current = curve ? null : { checkRequest: nextCheck, curveVersion: curveVersionRef.current, totalConcurrency: validTotalConcurrency ? totalConcurrencyValue : NaN }; setCheckRequest(nextCheck); }}>{checking ? "正在检查…" : preflight || checkExpired || checkError ? "重新检查" : "环境检查"}</button>
+      <button disabled={busy || !ready || checking} onClick={() => { const nextCheck = checkRequest + 1; requestedCheck.current = preflightFingerprint; autoProbeGrantRef.current = curve || offlineBeam ? null : { checkRequest: nextCheck, curveVersion: curveVersionRef.current, totalConcurrency: validTotalConcurrency ? totalConcurrencyValue : NaN }; setCheckRequest(nextCheck); }}>{checking ? "正在检查…" : preflight || checkExpired || checkError ? "重新检查" : "环境检查"}</button>
       <label className="inline planning-total-concurrency"><span>总并发数</span><input aria-label="总并发数" type="number" min={1} max={1024} step={1} value={totalConcurrency} onChange={event => setTotalConcurrency(event.target.value)} /></label>
-      <p className="muted">{!ready ? (blocker || "请先完成数据集配置和服务器选择。") : "环境检查通过后，按上方总并发数探测吞吐曲线并自动规划；探测只覆盖该预设并发，不再二分寻找最优并发。"}</p>
+      <p className="muted">{!ready ? (blocker || "请先完成数据集配置和服务器选择。") : offlineBeam || curve ? "仅检查环境，不发起测评。" : "环境检查通过后，按上方总并发数探测吞吐曲线并自动规划；探测只覆盖该预设并发，不再二分寻找最优并发。"}</p>
     </div>
     {preflight && <PreflightNodes hosts={hosts} selectedIds={resourceIds} datasets={enabled} job={preflight} />}
     {terminal && <details key={preflight.id} ref={checkDetails} className="planning-management preflight-details" open={blocked}>
@@ -1228,13 +1238,16 @@ export function TaskPlanning({ poolRevision, onManagePool, initialVersion, initi
           <label>同时执行的样本数<input aria-label={`${dataset} case 并发`} type="number" min={1} max={256} disabled={currentConcurrency(dataset) <= 1} value={currentConcurrency(dataset)} onChange={e => { markAutoPlanAdjusted(); setConcurrency(v => ({ ...v, [dataset]: Number(e.target.value) })); }} /></label>
         </div><p className="strategy-help">{currentConcurrency(dataset) > 1 ? "并行处理多个样本；以此处设置覆盖配置默认并发，仍受资源能力限制。" : "每次处理一个样本，完成后再执行下一个。"}</p>
       </section>)}
-      <section className="strategy-card" aria-label="在线 badcase 检测">
+      {offlineBeam ? <section className="strategy-card" aria-label="原生选优">
+        <h3>Best-of-N · 离线束搜索</h3>
+        <p>CPU 生成 2 个候选，每个最多 128 Token。按序列分选优后判分，跳过在线吞吐探测。</p>
+      </section> : <section className="strategy-card" aria-label="在线 badcase 检测">
         <div className="strategy-card-heading"><h3>在线 badcase 检测</h3><span>可选 · 默认关闭</span></div>
         <label className="inline"><input type="checkbox" aria-label="启用在线 badcase 检测" checked={onlineBadcase} disabled={busy || !accuracyEnabled} onChange={e => setOnlineBadcase(e.target.checked)} />启用在线 badcase 检测</label>
         <p className="strategy-help">{accuracyEnabled ? "执行中检测模型输出循环/复读并打标，不中断生成、不改变评分口径；命中计数与明细将在任务详情的执行进度和监控中展示。" : "仅精度测评数据集（GPQA、MMMU-Pro）支持在线检测；Agent 数据集请在启用前移除。"}</p>
-      </section>
+      </section>}
     </div>
-    <details className="planning-throughput"><summary>吞吐曲线与主动探测<span>高级设置 · 可使用已有曲线或发起真实探测</span></summary><div className="probe-content"><h3>主动探测</h3><div className="probe-fields">
+    {!offlineBeam && <><details className="planning-throughput"><summary>吞吐曲线与主动探测<span>高级设置 · 可使用已有曲线或发起真实探测</span></summary><div className="probe-content"><h3>主动探测</h3><div className="probe-fields">
       <label>并发档位<input value={levels} onChange={e => { setLevels(e.target.value); setProbeReview(false); }} /></label>
       <label>输入 token<input type="number" min={1} max={4096} value={promptTokens} onChange={e => { setPromptTokens(Number(e.target.value)); setProbeReview(false); }} /></label>
       <label>最大输出 token<input type="number" min={1} max={4096} value={maxTokens} onChange={e => { setMaxTokens(Number(e.target.value)); setProbeReview(false); }} /></label>
@@ -1260,10 +1273,12 @@ export function TaskPlanning({ poolRevision, onManagePool, initialVersion, initi
       <button disabled={busy || !target || !resource || !curveText} onClick={() => void action(async () => { const saved = await apiPost<{ id: string }>("/planning/throughput-profiles", { target_id: target, resource_id: resource, resource_kind: resourceKind, curve: JSON.parse(curveText) }); await refresh(); changeCurveByUser(saved.id); })}>导入吞吐曲线</button></div></details>
     </div></details>
     <label>吞吐来源<select aria-label="吞吐来源" value={curve} onChange={e => changeCurveByUser(e.target.value)}><option value="">请选择或探测</option>{options.curves.filter(c => c.target_id === target && c.resource_id === resource && c.resource_kind === resourceKind).map(c => <option key={c.id} value={c.id}>{new Date(c.measured_at).toLocaleString()} / {c.id.slice(0, 8)}</option>)}</select></label>
+    </>}
     </section><aside className="card stack planning-summary" aria-label="任务摘要">
     <h2>任务摘要</h2>
     <TaskScopeSummary rows={scopeRows} jobCount={invalidRepeat ? undefined : jobCount} sampleCount={invalidRepeat ? undefined : sampleCount} service={currentService} serviceStatus={target ? (targets.loading ? "正在读取服务" : "所选服务不可用") : "待选择"} />
     <dl className="planning-checklist">
+      {currentService?.tokenizer_version && <div><dt>分词器</dt><dd>{currentService?.tokenizer_version}（提交时锁定）</dd></div>}
       <div><dt>候选主机</dt><dd>{selectedHostCount ? `已选 ${selectedHostCount} 台` : "待选择"}</dd></div>
       {result?.execution_ready && <div><dt>执行容器</dt><dd>计划启动 {invalidRepeat ? "—" : jobCount} 个独立容器</dd></div>}
       <div><dt>作业并行</dt><dd>{enabled.length ? `最多 ${parallel} 个` : "待选择"}</dd></div>
@@ -1302,7 +1317,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialVersion, initi
     </div>}
     <div className="planning-execution-note">
       {jobCount > enabled.length && <p className="notice">每次测评都会完整执行所选样本，增加模型调用费用。各次成绩独立记录。</p>}
-      <p>提交将调用模型，可能产生费用；平台不设预算上限。</p>
+      <p>{offlineBeam ? "提交后使用执行节点的本地模型，推理容器不联网。" : "提交将调用模型，可能产生费用；平台不设预算上限。"}</p>
       <details><summary>执行说明</summary>
         <p>测评按所选数据集和样本范围执行。本次测评及其智能分析不受平台预算金额和范围限制，标准参数校验、资源预检和任务超时仍然生效。</p>
       </details>

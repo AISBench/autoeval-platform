@@ -16,7 +16,7 @@ from starlette.background import BackgroundTask
 
 from autoeval.catalog.datasets import storage
 from autoeval.evaluation.download_redaction import write_redacted
-from autoeval_runtime.debug_files import ANSI
+from autoeval_runtime.debug_files import ANSI, redact_json
 
 BLOCK = 256 * 1024
 # A backslash can introduce an escaped JSON field name.
@@ -109,7 +109,28 @@ def sanitized_file(source, binary_allowed, secrets=()):
         raise
 
 
-async def collect_file(read, binary_allowed, secrets=()):
+def structured_file(source, name, secrets):
+    with source:
+        source.seek(0)
+        raw = source.read(64 * 1024 * 1024 + 1)
+        try:
+            safe = redact_json(raw, name, secrets)
+        except (ValueError, RecursionError, OverflowError):
+            return {"state": "protected", "preview_error": "invalid_or_oversize_json"}
+        stream = TemporaryFile()  # noqa: SIM115 - ownership transfers to archive writer
+        stream.write(safe)
+        stream.seek(0)
+        return {
+            "state": "file",
+            "stream": stream,
+            "size": len(safe),
+            "binary": False,
+            "original_sha256": hashlib.sha256(raw).hexdigest(),
+            "redaction_rule": "json-v1",
+        }
+
+
+async def collect_file(read, binary_allowed, secrets=(), *, name=""):
     target = TemporaryFile()  # noqa: SIM115 - returned to the response or archive writer
     version = {}
     offset = 0
@@ -129,6 +150,8 @@ async def collect_file(read, binary_allowed, secrets=()):
                 break
             offset = end
             version = {"version": part["version"]}
+        if name.lower().endswith((".json", ".jsonl")):
+            return await asyncio.to_thread(structured_file, target, name, secrets)
         return await asyncio.to_thread(sanitized_file, target, binary_allowed, secrets)
     except BaseException:
         target.close()
@@ -142,7 +165,12 @@ def save_file(settings, run_id, job_id, file):
         key = f"job-outputs/{run_id}/{job_id}/files/{sha}"
         client.upload_fileobj(stream, settings.s3_bucket, key)
     verified_file(settings, key, sha, file["size"]).close()
-    return {"file_sha256": sha, "file_size": file["size"], "file_binary": file["binary"]}
+    return {
+        **{k: file[k] for k in ("original_sha256", "redaction_rule") if k in file},
+        "file_sha256": sha,
+        "file_size": file["size"],
+        "file_binary": file["binary"],
+    }
 
 
 def verified_file(settings, key, sha, size):

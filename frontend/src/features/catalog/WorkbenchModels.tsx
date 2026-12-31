@@ -1,11 +1,13 @@
+import { TokenizerManager } from "./TokenizerManager";
+import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { standardCatalog } from "./standardCatalog";
 import { modelIdentities, isTestModel, isModelScopeId } from "./modelIdentities";
 import { useEffect, useState } from "react";
 import { apiGetPage, apiPost } from "../../shared/api";
 import { ListPagination } from "../../shared/ui/ListPagination";
 
-type ModelRow = { key: string; names: Set<string>; sources: Set<string>; parameters: Set<string>; dates: Set<string>; datasets: Set<string>; mapped: boolean };
-type Registered = { model_id: string; name: string };
+type ModelRow = { id?: string; key: string; names: Set<string>; sources: Set<string>; parameters: Set<string>; dates: Set<string>; datasets: Set<string>; mapped: boolean };
+type Registered = { id: string; model_id: string; name: string };
 type RecordRow = { state: string; entry: { model_name: string; dataset: string; source_type: string; conditions: Record<string, unknown> } };
 
 export function WorkbenchModels({ revision }: { revision: number }) {
@@ -45,7 +47,7 @@ export function WorkbenchModels({ revision }: { revision: number }) {
         if (!value) { value = { key, names: new Set(), sources: new Set(), parameters: new Set(), dates: new Set(), datasets: new Set(), mapped: false }; models.set(key, value); }
         return value;
       };
-      for (const model of registered) { if (isTestModel(model.model_id)) continue; const row = get(model.model_id); row.mapped ||= isModelScopeId(model.model_id); row.names.add(model.name); row.sources.add("平台登记"); }
+      for (const model of registered) { if (isTestModel(model.model_id)) continue; const row = get(model.model_id); row.id = model.id; row.mapped ||= isModelScopeId(model.model_id); row.names.add(model.name); row.sources.add("平台登记"); }
       for (const record of records) {
         const e = record.entry;
         if (isTestModel(e.model_name)) continue;
@@ -75,7 +77,7 @@ export function WorkbenchModels({ revision }: { revision: number }) {
     <div className="model-list-toolbar"><h2>模型列表 <span className="badge">{filtered.length}</span></h2><input aria-label="搜索工作台模型" placeholder="搜索模型名称或 ID" value={query} onChange={(e) => { setQuery(e.target.value); setOffset(0); }} /></div>
     <p className="muted">汇总平台登记、标准仓输入及榜单维护记录，按完整标识去重。官方名称未映射时独立保留；出现在此列表不代表可执行或已批准入榜。</p>
     {(loading || message) && <p role="status">{message || "正在加载模型…"}</p>}
-    <div className="table-wrap"><table className="model-catalog-table"><thead><tr><th>模型</th><th>模型厂商</th><th>ModelScope 标识</th><th>登记状态</th><th>来源</th><th>发布时间</th><th>参数量</th><th>关联数据集</th></tr></thead><tbody>{filtered.slice(offset, offset + pageSize).map((row) => <tr key={row.key}><td><b>{[...row.names].find((name) => name !== row.key) || row.key.split("/").pop()}</b><small title={row.key}>{row.key}</small></td><td>{modelIdentities[row.key]?.vendor || "未确认"}</td><td>{row.mapped || modelIdentities[row.key] ? <a href={`https://modelscope.cn/models/${row.key}/summary`} target="_blank" rel="noreferrer">{row.key}</a> : "未映射"}</td><td>{row.sources.has("平台登记") ? "已登记（服务绑定另需版本）" : row.mapped || modelIdentities[row.key] ? "需先登记" : "需先确认 ModelScope 标识"}{!row.sources.has("平台登记") && row.sources.has("官方成绩") && isModelScopeId(row.key) && <button disabled={Boolean(registering)} onClick={() => void register(row.key)}>{registering === row.key ? "登记中…" : "登记模型身份"}</button>}</td><td>{[...row.sources].join("、")}</td><td>{[...row.dates].join("；") || "-"}</td><td>{[...row.parameters].join("；") || "-"}</td><td>{row.datasets.size ? <div className="model-dataset-summary"><span>{[...row.datasets].slice(0, 3).join("、")}</span>{row.datasets.size > 3 && <details><summary>查看全部 {row.datasets.size} 个数据集</summary><p>{[...row.datasets].join("、")}</p></details>}</div> : "暂无成绩记录"}</td></tr>)}</tbody></table></div>
+    <div className="table-wrap"><table className="model-catalog-table"><thead><tr><th>模型</th><th>模型厂商</th><th>ModelScope 标识</th><th>登记状态</th><th>来源</th><th>发布时间</th><th>参数量</th><th>关联数据集</th></tr></thead><tbody>{filtered.slice(offset, offset + pageSize).map((row) => <tr key={row.key}><td><b>{[...row.names].find((name) => name !== row.key) || row.key.split("/").pop()}</b><small title={row.key}>{row.key}</small></td><td>{modelIdentities[row.key]?.vendor || "未确认"}</td><td>{row.mapped || modelIdentities[row.key] ? <a href={`https://modelscope.cn/models/${row.key}/summary`} target="_blank" rel="noreferrer">{row.key}</a> : "未映射"}</td><td>{row.sources.has("平台登记") ? "已登记（服务绑定另需版本）" : row.mapped || modelIdentities[row.key] ? "需先登记" : "需先确认 ModelScope 标识"}{!row.sources.has("平台登记") && row.sources.has("官方成绩") && isModelScopeId(row.key) && <button disabled={Boolean(registering)} onClick={() => void register(row.key)}>{registering === row.key ? "登记中…" : "登记模型身份"}</button>}{row.id && <ManagementDrawer title="管理分词器"><TokenizerManager modelId={row.id} name={row.key} /></ManagementDrawer>}</td><td>{[...row.sources].join("、")}</td><td>{[...row.dates].join("；") || "-"}</td><td>{[...row.parameters].join("；") || "-"}</td><td>{row.datasets.size ? <div className="model-dataset-summary"><span>{[...row.datasets].slice(0, 3).join("、")}</span>{row.datasets.size > 3 && <details><summary>查看全部 {row.datasets.size} 个数据集</summary><p>{[...row.datasets].join("、")}</p></details>}</div> : "暂无成绩记录"}</td></tr>)}</tbody></table></div>
     {!loading && !message && !filtered.length && <p className="empty">暂无符合条件的模型</p>}
     <ListPagination total={loading || message ? undefined : filtered.length} label="模型" offset={offset} nextOffset={offset + pageSize < filtered.length ? offset + pageSize : null} pageSize={pageSize} onOffsetChange={setOffset} onPageSizeChange={setPageSize} disabled={loading} />
   </section>;

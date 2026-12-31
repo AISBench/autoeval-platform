@@ -8,7 +8,11 @@ import re
 import uuid
 from pathlib import PurePosixPath
 
-from autoeval.catalog.adaptor_versions import DEEPSWE_ADAPTOR, EXECUTION_ADAPTORS, RUNTIME_FIELDS
+from autoeval.catalog.adaptor_versions import (
+    EXECUTION_ADAPTORS,
+    LOCAL_CLI_ADAPTORS,
+    RUNTIME_FIELDS,
+)
 
 
 def invocation(compilation, submission_key, owned_root, aisbench_revision, result_dir=None):
@@ -38,7 +42,7 @@ def invocation(compilation, submission_key, owned_root, aisbench_revision, resul
     config["params"]["work_dir"] = workdir
     config_path = str(job_root / "input.json")
     command = ["autoeval-adaptor", "--config", config_path]
-    if compilation["adaptor_revision"] == DEEPSWE_ADAPTOR:
+    if compilation["adaptor_revision"] in LOCAL_CLI_ADAPTORS:
         command.append("--local")
     if result_dir is not None:
         path = PurePosixPath(result_dir)

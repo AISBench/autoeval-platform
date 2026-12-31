@@ -40,7 +40,7 @@ from autoeval.catalog.standard_inputs import (
     version_name,
 )
 from autoeval.infrastructure.responses import Envelope, envelope
-from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import current_target, service_id
 
 router = APIRouter()
 
@@ -100,7 +100,7 @@ async def standard_configs(
 ):
     tags = await cached_repository_tags(request.app.state)
     async with request.app.state.sessions() as session:
-        target = await session.get(TargetBinding, target_id)
+        target = await current_target(session, target_id)
         model = (
             await session.scalar(
                 select(Asset)
@@ -159,7 +159,7 @@ async def standard_configs(
 async def configure_selection(body: ConfigureSelection, request: Request):
     tags = await cached_repository_tags(request.app.state)
     async with request.app.state.sessions() as session, session.begin():
-        target = await session.get(TargetBinding, body.target_id)
+        target = await current_target(session, body.target_id)
         model = (
             await session.scalar(
                 select(Asset)
@@ -239,7 +239,7 @@ async def configure_selection(body: ConfigureSelection, request: Request):
                     row.payload,
                     CompileInput(
                         model_id=model.id,
-                        target_id=target.id,
+                        target_id=service_id(target),
                         resource_ids=body.resource_ids,
                     ),
                 )
@@ -312,7 +312,7 @@ async def resolve_custom_config(body: ResolveVersion, request: Request):
             raise HTTPException(404, "自定义配置版本不存在")
         if not version.model_asset_id:
             raise HTTPException(422, "历史版本缺少执行绑定，请补全并另存新版本")
-        target = await session.get(TargetBinding, body.target_id)
+        target = await current_target(session, body.target_id)
         model_version = await session.get(AssetVersion, target.model_version_id) if target else None
         if (
             not model_version

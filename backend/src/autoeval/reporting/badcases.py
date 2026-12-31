@@ -44,6 +44,7 @@ from autoeval.reporting.subtask_reviews import (
     subtask_review_status,
 )
 from autoeval.reporting.unified_outputs import parse_output
+from autoeval.resources.target_versions import snapshot_pin
 
 ALPHA = 1.0
 BETA = 1.0
@@ -102,6 +103,7 @@ def config_view(context):
     return {
         "remote_model": context.get("remote_model"),
         "target_id": context.get("target_id"),
+        **snapshot_pin(context),
         "manifest_sha256": manifest_sha256,
         "tool_revision": tool_revision,
         "output": output,

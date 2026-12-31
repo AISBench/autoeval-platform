@@ -90,7 +90,38 @@ DeepSWE 自定义版本按标准输入的 `subcommand` 区分 Harbor 和 Pier。
 
 标准仓有 `benchmark_config.json` 时优先使用。仅有 `standard_config.json` 时，精度与 Agent 基准分别使用匹配的内置启动模板。模板采用单工作进程和单批次或单试验并发，最终参数以标准锁定值为准。服务来自所选绑定，目录来自标准文件、统一镜像与数据挂载，或同数据集、相同运行方式的已绑定旧资源记录。目录有歧义时，选择资源或在详情中指定。输入详情的预览和保存共用同一套规则。
 
-DeepSWE 额外支持 `pier/pier_agent`：Pier 0.3.1 叠加 DeepSeek `dsh-minimal.patch`，镜像内内置 mini-swe-agent，仅支持 DeepSWE 与 x86_64。标准输入在 `standard_config.json` 中声明 `tool=pier`、`subcommand=pier_agent` 即走该路径；`BENCHMARKS` 的缺省子命令仍是 `harbor_agent`，历史配置不受影响。该子命令的并发字段为 `n_concurrent`，任务目录使用 `path`，编译不要求 `ais_bench_root`（也不注入 `deps_path`），其余锁定与合并规则与 Agent 基准一致。
+### 在标准任务中选择 Pier
+
+DeepSWE 和 AutomationBench 默认沿用 Harbor。标准输入明确声明 `tool=pier`、`subcommand=pier_agent` 后，平台使用 Pier 适配器和同工具的清单绑定。任务目录填 `path`，并发字段为 `n_concurrent`，无需 AISBench 源码目录或 `deps_path`。DeepSWE 继续使用镜像内的 Mini-SWE-Agent。AutomationBench 由 [Pier 控制器](../../backend/src/autoeval_runtime/automation_pier.py) 启动官方 Agent，读取官方判分器的 `accuracy`。
+
+以下示例适用于 `<模型目录>/AutomationBench/standard_config.json`，路径按节点实际只读挂载填写。
+
+```json
+{
+  "tool": "pier",
+  "subcommand": "pier_agent",
+  "params": {
+    "path": "/data/automationbench/tasks",
+    "n_concurrent": 1,
+    "n_attempts": 1,
+    "max_retries": 0,
+    "timeout": 3600,
+    "agent_env": {
+      "AE_AUTOMATION_MAX_REQUESTS": "28",
+      "AE_AUTOMATION_MAX_OUTPUT_TOKENS": "65536"
+    }
+  }
+}
+```
+
+1. 登记 Pier 0.3.1 对应的工具版本、执行镜像和 AutomationBench 的全量与 Lite 清单。API、规划和执行 Worker 使用同一套节点配置。在私有 Docker 模板中登记 `case_image_archives.AutomationBench` 的只读归档、镜像标签和摘要。任务基础镜像需包含官方 Agent、判分器和[请求保护](../../deploy/langfuse/acceptance/automationbench_budget_guard.py)。仅安装 DeepSWE 控制器无法运行此任务。
+2. 导入标准输入，选择已登记的 HTTPS 模型服务及匹配节点，校验并保存快照。在控制台选择同一服务、主机、AutomationBench 的 **Pier 快照** 和 Lite 清单。环境检查通过后直接提交。Pier 暂不提供耗时估算和并发建议。
+3. 执行器校验任务名和只读任务包。当前只支持以已加载镜像为基础、复制 `runtime_input.json` 与 `official_record.json` 到 `/opt/task` 的标准任务。控制器在作业私有副本中指定镜像，在试次容器中准备这两个输入。原始任务目录保持只读。模型凭据从运行时私有文件交付，禁止写入标准参数。
+4. `AE_AUTOMATION_MAX_REQUESTS` 控制**每个试次**的生成请求数，默认 32，可设为 1～32。示例设为 28，另给预检预留 4 次。多样本或重复测评需另算总额度。当前桥接要求单次尝试、关闭重试和支持高强度思考的模型。
+5. `AE_AUTOMATION_MAX_OUTPUT_TOKENS` 控制单次生成的输出上限，默认 8,192，可显式设为 1～65,536。示例使用 65,536，先确认服务支持该值且预算足够。修改后重新编译、保存并选用新快照，已有快照不变。高强度思考也消耗输出额度。提高上限可能增加费用和耗时，不能保证得分。
+6. 在任务详情查看进度。在报告的「过程指标 → Case 明细 → 查看详情」筛选截断轮次。若原生输出全部用于推理且缺少可核验的正文边界，保留原生计数和已核验轮次，整例分项不进入分布。得分以官方判分结果为准。
+
+### 编译与锁定
 
 选定服务器后，编译以该服务器登记的镜像源码目录和数据集挂载路径为准；这些环境字段与标准锁定值不同时记录为覆盖项并保留在快照中，不再作为锁定冲突。未选服务器时，沿用从已登记资源推导源码目录和挂载路径的行为。
 

@@ -7,10 +7,14 @@ from urllib.parse import urlsplit
 
 from autoeval.catalog.adaptor_versions import (
     DEEPSWE_ADAPTOR,
+    LOCAL_CLI_ADAPTORS,
     PIER_ADAPTOR,
+    PROCESS_ADAPTOR,
+    PROCESS_ADAPTORS,
     RUNTIME_FIELDS,
     separate_runtime,
 )
+from autoeval.resources.target_versions import service_id, version_pin
 
 ADAPTOR_REVISION = "1fb877ace4a087cb805e9a3d5878dcce6349bc35"
 BENCHMARKS = {
@@ -24,7 +28,7 @@ BENCHMARK_SUBCOMMANDS = {
     "GPQA_Diamond": ("llm_accuracy",),
     "MMMU-Pro": ("llm_accuracy",),
     "DeepSWE": ("harbor_agent", "pier_agent"),
-    "AutomationBench": ("harbor_agent",),
+    "AutomationBench": ("harbor_agent", "pier_agent"),
 }
 TOOL_BY_SUBCOMMAND = {
     "llm_accuracy": "ais_bench",
@@ -59,6 +63,7 @@ COMMON = {
     "keep_container",
 }
 ACCURACY = {
+    "best_of_n",
     "model_type",
     "datasets",
     "dataset_test_range",
@@ -261,6 +266,7 @@ def validate_config(value):
         raise ValueError("extra_cli_args can bypass standard constraints")
     params = value["params"]
     dictionaries = {
+        "best_of_n",
         "generation_kwargs",
         "llm_kwargs",
         "model_info",
@@ -379,6 +385,16 @@ def validate_config(value):
             raise ValueError("Positive value required: " + key)
     if "datasets" in params and not params["datasets"]:
         raise ValueError("datasets cannot be empty")
+    if "best_of_n" in params:
+        policy = params["best_of_n"]
+        if (
+            set(policy) != {"n", "selector_version"}
+            or type(policy.get("n")) is not int
+            or policy["n"] < 1
+            or not isinstance(policy.get("selector_version"), str)
+            or not policy["selector_version"].strip()
+        ):
+            raise ValueError("Invalid native best_of_n policy")
     reject_secrets(value)
     return value
 
@@ -508,6 +524,8 @@ def autocomplete_template(entry):
 def with_dataset_adaptor(entry, body):
     if "adaptor_revision" in body.model_fields_set:
         return body
+    if "best_of_n" in body.adjustments.get("params", {}):
+        return body.model_copy(update={"adaptor_revision": PROCESS_ADAPTOR})
     if entry.get("subcommand") == "pier_agent":
         return body.model_copy(update={"adaptor_revision": PIER_ADAPTOR})
     if entry["benchmark"] == "DeepSWE":
@@ -572,6 +590,8 @@ def compile_config(entry, body, target=None):
     validate_config(base)
     apply(standard, "standard-lock")
     validate_config(base)
+    if "best_of_n" in base["params"] and body.adaptor_revision not in PROCESS_ADAPTORS:
+        raise ValueError("Native best_of_n requires the process metrics adaptor")
     blockers = []
     if body.input_policy == "legacy" and "benchmark_config.json" not in entry["files"] and not body.template.get("params"):
         blockers.append("startup_template_required")
@@ -599,7 +619,7 @@ def compile_config(entry, body, target=None):
             if hostname and hostname.casefold() not in {host.casefold() for host in hosts}:
                 environment["extra_allowed_hosts"] = [*hosts, hostname]
     if (
-        body.adaptor_revision == DEEPSWE_ADAPTOR
+        body.adaptor_revision in LOCAL_CLI_ADAPTORS
         and entry["benchmark"] == "DeepSWE"
         and base["params"].get("agent_name") == "mini-swe-agent"
     ):
@@ -675,7 +695,7 @@ def compile_config(entry, body, target=None):
         "approval_status": "not_required",
         "adaptor_revision": body.adaptor_revision,
         "cli_flags": cli_flags,
-        "credential_binding": {"target_id": str(target.id), "injection": "runtime-only"}
+        "credential_binding": {"target_id": str(service_id(target)), **version_pin(target), "injection": "runtime-only"}
         if target
         else None,
     }

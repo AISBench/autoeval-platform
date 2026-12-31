@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from autoeval.billing.models import BudgetAccount, BudgetRequest
 from autoeval.billing.transport import budget_ignored
 from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import frozen_version_id
 from autoeval.resources.targets import execution_url
 
 
@@ -20,7 +21,7 @@ async def follow_up_target_blocker(session, settings, frozen):
     identity = inputs.get("target") or {}
     if not target_id or not identity:
         return "target_unavailable"
-    target = await session.get(TargetBinding, target_id)
+    target = await session.get(TargetBinding, frozen_version_id(inputs))
     if (
         target is None
         or target.remote_model != identity.get("model")
@@ -57,7 +58,12 @@ async def follow_up_budget_blocker(session, settings, run_id, frozen):
     config_path = getattr(settings, "billing_execution_config", None)
     if not budget_id:
         return "budget_unavailable" if config_path else None
-    if not config_path:
+    from autoeval.billing.transport import requires_direct_https
+
+    if not config_path or any(
+        requires_direct_https(task["dataset"], task["compilation"])
+        for task in frozen.get("inputs", {}).get("tasks", [])
+    ):
         return "budget_unavailable"
     try:
         configured_id = json.loads(Path(config_path).read_text())["budget_id"]

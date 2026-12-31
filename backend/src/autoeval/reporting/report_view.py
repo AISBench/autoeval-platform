@@ -5,6 +5,7 @@ from autoeval.catalog.custom_parameters import custom_conditions, generation_par
 from autoeval.catalog.dataset_identity import report_dataset
 from autoeval.evaluation.repetitions import repetition_fields
 from autoeval.identity.guards import owner_login
+from autoeval.reporting.gates import report_gate
 from autoeval.reporting.subtask_reviews import (
     effective_review_targets,
     subtask_review_entries,
@@ -107,6 +108,7 @@ def report_data(
 
     return {
         "task_type": report_task_type(snapshot.canonical_body),
+        "process_tokenizer": snapshot.canonical_body.get("process_tokenizer"),
         "id": str(row.id),
         "run_id": str(row.run_id),
         "dataset_concurrency": (snapshot.canonical_body.get("inputs") or {}).get(
@@ -164,7 +166,7 @@ def report_data(
             **tool_identity_conditions(snapshot.canonical_body, row.summary),
         },
         "execution_origin": row.execution_origin,
-        "gate_status": "not_applicable",
+        "gate_status": report_gate(row.summary, snapshot.canonical_body),
         "analysis_status": analysis_status,
         "analysis_id": str(analysis_id) if analysis_id else None,
         "baseline_comparison": comparison,

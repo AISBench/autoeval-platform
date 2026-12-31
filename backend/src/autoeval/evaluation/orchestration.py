@@ -20,6 +20,7 @@ from temporalio import activity
 from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
 from autoeval.catalog.standard_inputs import digest
+from autoeval.catalog.tokenizers import execution_tokenizer
 from autoeval.evaluation import route_checks
 from autoeval.evaluation.execution_outcomes import (
     archive_receipt,
@@ -65,6 +66,7 @@ from autoeval.planning.planning_transport import (
 )
 from autoeval.reporting.unified_outputs import InvalidUnifiedOutput, archive_output
 from autoeval.resources.models import TargetBinding
+from autoeval.resources.target_versions import frozen_version_id
 
 
 async def keep_heartbeat(callback, awaitable, *, interval_seconds=30):
@@ -178,6 +180,10 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                 )
                 if environment:
                     adapters[child.id].host_output_path = environment.host_output_path
+                    if environment.container_id and (child.summary or {}).get("archive_pending"):
+                        # A replacement Worker may have a different runtime digest.
+                        # Restore only the reader in the recorded container, never submit again.
+                        adapters[child.id].restore_archive_reader = True
                 continue
             if not item.get("assigned_resource_id") and adapter is None:
                 adapter = await transport(session, settings, inputs)
@@ -202,7 +208,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
         for child in initial_children:
             if child.launch_sha256 and isinstance(adapters[child.id], (PlanningRemoteContainer, PlanningDocker)):
                 await keep_heartbeat(heartbeat, asyncio.to_thread(save_launch, settings, run_id, child))
-        target = await session.get(TargetBinding, inputs["target_id"])
+        target = await session.get(TargetBinding, frozen_version_id(inputs))
         secret = FileSecretStore(settings.secret_store_path).model_key(target.credential_ref)
     # A replacement activity rechecks the same recorded job after operator repair.
     archive_attempts = {}
@@ -432,11 +438,12 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                 reason = (
                     remote_reason
                     if remote_reason
-                    in {"controlled_job_failed", "native_unified_result_missing_or_ambiguous"}
+                    in {"controlled_job_failed", "native_unified_result_missing_or_ambiguous", "adaptor_timeout"}
                     else "native_execution_failed"
                 )
                 summary = {
                     "validity": "failed", "reason": reason,
+                    **({"diagnostic": "测评工具超时，缺少逐例结果"} if reason == "adaptor_timeout" else {}),
                     "failure_stage": "结果归档" if reason == "native_unified_result_missing_or_ambiguous" else "测评执行",
                 }
             if frozen.get("task_type") != "performance":
@@ -664,6 +671,9 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                         "compilation": compilation,
                         "tool": child.payload["tool"],
                         "credential": execution_secret,
+                        **await asyncio.to_thread(
+                            execution_tokenizer, settings, frozen, compilation["config"]["subcommand"]
+                        ),
                         **({"skip_aisbench_warmup": True}
                            if child.payload.get("repeat_count", 1) > 1
                            and compilation["config"]["subcommand"] == "llm_accuracy" else {}),
@@ -851,6 +861,7 @@ async def archive_terminal_child(
                     {child.payload["dataset"]: [s["sample_id"] for s in child.payload["samples"]]},
                     child.payload["dataset"],
                     adaptor_revision=child.payload["compilation"].get("adaptor_revision", CURRENT_ADAPTOR),
+                    **({"gate_task": child.payload} if child.payload.get("required_for_gate") else {}),
                     append_attempts=round_id is not None,
                     repeat_index=child.payload.get("repeat_index", 1),
                 ),
@@ -1049,7 +1060,10 @@ async def finish(sessions, settings, run_id, frozen, children, cancelled, *, rou
             ).total_seconds()
             if any(c.started_at for c in children)
             else None,
-            "gate_status": "not_applicable",
+            "gate_status": "PENDING" if any(
+                child.payload.get("required_for_gate") and (child.summary or {}).get("gate_status") != "not_applicable"
+                for child in children
+            ) else "not_applicable",
             "execution_origin": frozen["execution_origin"],
         }
         single_gpqa = (
@@ -1058,15 +1072,24 @@ async def finish(sessions, settings, run_id, frozen, children, cancelled, *, rou
             and "parameters" in frozen
         )
         if single_gpqa:
+            from botocore.exceptions import BotoCoreError, ClientError
+
+            from autoeval.reporting.task_reports import attach_single_gpqa_process
+
             result.update(
                 snapshot_sha256=digest(frozen),
-                summary=datasets[0]["summary"] or {},
+                summary={**(datasets[0]["summary"] or {}), "gate_status": result["gate_status"]}
+                if children[0].payload.get("required_for_gate") else datasets[0]["summary"] or {},
                 validity="complete"
                 if children[0].state == "succeeded"
                 and (children[0].summary or {}).get("validity") == "complete"
                 and (children[0].summary or {}).get("scoring_status") == "succeeded"
                 else "partial",
             )
+            try:
+                await attach_single_gpqa_process(session, settings, run_id, frozen, result)
+            except (BotoCoreError, ClientError, OSError, ValueError, KeyError, TypeError):
+                logging.getLogger(__name__).warning("GPQA process evidence unavailable for %s", run_id)
         performance = frozen.get("task_type") == "performance"
         if performance:
             child = children[0]

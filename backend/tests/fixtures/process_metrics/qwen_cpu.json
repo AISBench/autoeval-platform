@@ -1,0 +1,412 @@
+{
+  "policy": {
+    "n": 2,
+    "selector_version": "transformers-4.57.6-beam-search-lp1"
+  },
+  "plan": {
+    "arithmetic": [
+      "0",
+      "1"
+    ],
+    "readonly": [
+      "read"
+    ]
+  },
+  "budget": {
+    "reserved": 6
+  },
+  "events": [
+    {
+      "event": "generated",
+      "output": 120,
+      "thinking": true,
+      "stop": true,
+      "reasoning_tokens": 115,
+      "content_tokens": 2,
+      "other_tokens": 3
+    },
+    {
+      "event": "generated",
+      "output": 120,
+      "thinking": true,
+      "stop": true,
+      "reasoning_tokens": 115,
+      "content_tokens": 2,
+      "other_tokens": 3
+    },
+    {
+      "event": "generated",
+      "output": 128,
+      "thinking": true,
+      "stop": false
+    },
+    {
+      "event": "generated",
+      "output": 128,
+      "thinking": true,
+      "stop": false
+    },
+    {
+      "event": "judged",
+      "dataset": "arithmetic",
+      "sample_id": "0",
+      "elapsed_ns": 9700,
+      "correct": [
+        true,
+        true
+      ]
+    },
+    {
+      "event": "judged",
+      "dataset": "arithmetic",
+      "sample_id": "1",
+      "elapsed_ns": 5300,
+      "correct": [
+        false,
+        false
+      ]
+    },
+    {
+      "event": "generated",
+      "output": 3,
+      "thinking": false,
+      "stop": true,
+      "reasoning_tokens": 0,
+      "content_tokens": 2,
+      "other_tokens": 1
+    },
+    {
+      "event": "generated",
+      "output": 99,
+      "thinking": true,
+      "stop": true,
+      "reasoning_tokens": 93,
+      "content_tokens": 3,
+      "other_tokens": 3
+    },
+    {
+      "event": "judged",
+      "dataset": "readonly",
+      "sample_id": "read",
+      "elapsed_ns": 7400,
+      "correct": [
+        true
+      ]
+    }
+  ],
+  "llm": {
+    "output": {
+      "schema_version": 1,
+      "tool": "ais_bench",
+      "subcommand": "llm_accuracy",
+      "total_score": 0.5,
+      "score_source": "ais_bench_results_json",
+      "case_count": 2,
+      "summary": {
+        "datasets": [
+          {
+            "dataset": "arithmetic",
+            "score": 0.5,
+            "raw_accuracy": null,
+            "total_count": 2,
+            "case_count": 2,
+            "failed_count": 0
+          }
+        ]
+      },
+      "cases": [
+        {
+          "case_id": "0",
+          "dataset": "arithmetic",
+          "attempt": 1,
+          "status": "success",
+          "score": 1.0,
+          "started_at": null,
+          "finished_at": null,
+          "duration_sec": null,
+          "input_tokens": 22,
+          "output_tokens": 240,
+          "exception_type": null,
+          "exception_message": null,
+          "process": {
+            "reasoning_tokens": 230,
+            "content_tokens": 4,
+            "other_tokens": 6,
+            "reasoning_is_thinking": true,
+            "rule_version": "qwen3-token-ids-v1",
+            "tokenizer_version": "c1899de289a04d12100db370d81485cdf75e47ca",
+            "inference_seconds": 26.934683799976483,
+            "generations": [
+              {
+                "id": 0,
+                "finish_reason": "stop"
+              },
+              {
+                "id": 1,
+                "finish_reason": "stop"
+              }
+            ],
+            "generations_complete": true,
+            "judging_seconds": 9.7e-06
+          }
+        },
+        {
+          "case_id": "1",
+          "dataset": "arithmetic",
+          "attempt": 1,
+          "status": "success",
+          "score": 0.0,
+          "started_at": null,
+          "finished_at": null,
+          "duration_sec": null,
+          "input_tokens": 22,
+          "output_tokens": 256,
+          "exception_type": null,
+          "exception_message": null,
+          "process": {
+            "inference_seconds": 30.160256100003608,
+            "generations": [
+              {
+                "id": 0,
+                "finish_reason": "length"
+              },
+              {
+                "id": 1,
+                "finish_reason": "length"
+              }
+            ],
+            "generations_complete": true,
+            "judging_seconds": 5.3e-06
+          }
+        }
+      ],
+      "best_of_n": {
+        "n": 2,
+        "selector_version": "transformers-4.57.6-beam-search-lp1",
+        "samples": {
+          "0": {
+            "candidates": {
+              "0": true,
+              "1": true
+            },
+            "selected": "0",
+            "sequence_scores": [
+              -0.30659663677215576,
+              -0.3104779124259949
+            ]
+          },
+          "1": {
+            "candidates": {
+              "0": false,
+              "1": false
+            },
+            "selected": "0",
+            "sequence_scores": [
+              -0.3016170561313629,
+              -0.30218595266342163
+            ]
+          }
+        }
+      }
+    },
+    "judging": [
+      {
+        "status": "waiting",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": []
+      },
+      {
+        "status": "waiting",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": []
+      },
+      {
+        "status": "waiting",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": []
+      },
+      {
+        "status": "waiting",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": []
+      },
+      {
+        "status": "waiting",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": []
+      },
+      {
+        "status": "running",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": []
+      },
+      {
+        "status": "running",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": [
+          {
+            "sample_id": "0",
+            "status": "succeeded"
+          }
+        ]
+      },
+      {
+        "status": "running",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": [
+          {
+            "sample_id": "0",
+            "status": "succeeded"
+          }
+        ]
+      },
+      {
+        "status": "succeeded",
+        "planned_ids": [
+          "0",
+          "1"
+        ],
+        "events": [
+          {
+            "sample_id": "0",
+            "status": "succeeded"
+          },
+          {
+            "sample_id": "1",
+            "status": "succeeded"
+          }
+        ]
+      }
+    ]
+  },
+  "agent": {
+    "output": {
+      "schema_version": 1,
+      "tool": "ais_bench",
+      "subcommand": "harbor_agent",
+      "total_score": 1.0,
+      "score_source": "trials",
+      "case_count": 1,
+      "summary": {},
+      "cases": [
+        {
+          "case_id": "read",
+          "trial_name": "trial_read",
+          "trial_dir": "trial_read",
+          "attempt": 1,
+          "status": "success",
+          "score": 1.0,
+          "started_at": null,
+          "finished_at": null,
+          "duration_sec": null,
+          "input_tokens": 66,
+          "process": {
+            "reasoning_tokens": 93,
+            "content_tokens": 5,
+            "other_tokens": 4,
+            "reasoning_is_thinking": true,
+            "judging_seconds": 7.4e-06,
+            "inference_seconds": 15.017833800055087,
+            "iterations": [
+              {
+                "id": 0,
+                "input_tokens": 23,
+                "output_tokens": 3,
+                "reasoning_tokens": 0,
+                "content_tokens": 2
+              },
+              {
+                "id": 1,
+                "input_tokens": 43,
+                "output_tokens": 99,
+                "reasoning_tokens": 93,
+                "content_tokens": 3
+              }
+            ],
+            "iterations_complete": true,
+            "generations": [
+              {
+                "id": 0,
+                "finish_reason": "stop"
+              },
+              {
+                "id": 1,
+                "finish_reason": "stop"
+              }
+            ],
+            "generations_complete": true
+          },
+          "output_tokens": 102,
+          "exception_type": null,
+          "exception_message": null
+        }
+      ]
+    },
+    "judging": [
+      {
+        "status": "waiting",
+        "planned_ids": [
+          "read"
+        ],
+        "events": []
+      },
+      {
+        "status": "waiting",
+        "planned_ids": [
+          "read"
+        ],
+        "events": []
+      },
+      {
+        "status": "waiting",
+        "planned_ids": [
+          "read"
+        ],
+        "events": []
+      },
+      {
+        "status": "running",
+        "planned_ids": [
+          "read"
+        ],
+        "events": []
+      },
+      {
+        "status": "succeeded",
+        "planned_ids": [
+          "read"
+        ],
+        "events": [
+          {
+            "sample_id": "read",
+            "status": "succeeded"
+          }
+        ]
+      }
+    ]
+  }
+}

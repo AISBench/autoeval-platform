@@ -16,6 +16,7 @@ def preflight_matches(payload, inputs):
         all(payload.get(k) == inputs.get(k) for k in ("resource_id", "resource_kind"))
         and payload.get("resource_ids", []) == inputs.get("resource_ids", [])
         and payload.get("target_id") == inputs.get("target_id")
+        and payload.get("target_version_id") == inputs.get("target_version_id")
         and selection_identity(payload) == selection_identity(inputs)
     )
 

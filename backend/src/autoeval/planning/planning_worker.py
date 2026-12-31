@@ -43,6 +43,7 @@ from autoeval.resources.planning_containers import (
     PlanningContainerError,
     check_planning_container_binding,
 )
+from autoeval.resources.target_versions import frozen_version_id, snapshot_pin
 from autoeval.resources.targets import execution_url
 from autoeval_runtime.planning_runtime import blocking_detail
 
@@ -235,6 +236,22 @@ async def preflight_isolated_task(
                 raise PreflightDeferred("cleanup_pending", resource_id)
 
 
+def check_beam_capacity(snapshot, tasks):
+    from autoeval.evaluation.resource_allocation import demand_for, fits, resource_for_task
+
+    for item in tasks:
+        params = item.get("compilation", {}).get("config", {}).get("params", {})
+        if params.get("model_type") != "transformers_beam_cpu":
+            continue
+        resource = resource_for_task(snapshot, item["task_id"])
+        if resource.get("execution_ready") and not fits(demand_for(item), {}, resource):
+            for result in (resource, snapshot):
+                result.update(execution_ready=False, planner_ready=False)
+                reasons = result.setdefault("blocking_reasons", [])
+                if "offline_beam_capacity" not in reasons:
+                    reasons.append("offline_beam_capacity")
+
+
 async def execute_job(sessions, settings, identifier, *, lock_connection=None):
     async with sessions() as session:
         row = await session.get(PlanningJob, identifier)
@@ -284,6 +301,12 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
             }
             for item in inputs["tasks"]
         ]
+        for check, task in zip(checks, inputs["tasks"], strict=True):
+            params = check.get("compilation", {}).get("config", {}).get("params", {})
+            if params.get("model_type") == "transformers_beam_cpu":
+                from autoeval.planning.planning_observations import case_contract
+
+                check["case_contract"] = case_contract(task)
         if isolated_preflight:
             progress = {
                 "assignments": {t["dataset"]: t["assigned_resource_id"] for t in inputs["tasks"]},
@@ -390,6 +413,7 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
             }
         else:
             snapshot = await adapter.preflight(checks)
+        check_beam_capacity(snapshot, inputs["tasks"])
         payload = {**inputs, **snapshot}
         async with sessions() as session, session.begin():
             saved = await artifact(
@@ -662,7 +686,7 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
             maximum = resource.get("max_probe_concurrency")
             if not isinstance(maximum, int) or max(inputs["concurrency"]) > maximum:
                 raise ProbePreflightBlocked("探测并发超过资源允许范围，未提交模型请求")
-        target = await session.get(TargetBinding, inputs["target_id"])
+        target = await session.get(TargetBinding, frozen_version_id(inputs))
         execution_url(target, settings.allowed_model_hosts)
         spec = {
             "kind": "planner_probe",
@@ -723,6 +747,7 @@ async def execute_job(sessions, settings, identifier, *, lock_connection=None):
                 "throughput",
                 {
                     **{k: inputs[k] for k in ("target_id", "resource_id", "resource_kind")},
+                    **snapshot_pin(inputs),
                     "curve": result["result"]["curve"],
                     "source": "probe",
                     "measured_at": datetime.now(UTC).isoformat(),

@@ -1,0 +1,260 @@
+{
+  "gpqa_beam": {
+    "report_sha256": "c0cc3c20340c2517c21e0d082965900687e8dc9890ddc6af8a42e50645190ce8",
+    "replay_sha256": "a3209eec134bcfa0fec931f2b5bf49b369af7c5aabfa3d3934bfb26fb25f79de",
+    "selected_accuracy": 100.0,
+    "ranking": {
+      "correct": true,
+      "n": 2,
+      "selected": "0",
+      "selector_version": "transformers-4.57.6-beam-search-lp1",
+      "sequence_scores": [
+        -0.24006766080856323,
+        -0.24282793700695038
+      ]
+    },
+    "original_validity": "partial",
+    "original_accuracy": null,
+    "replay_validity": "complete",
+    "replay_conversion": "verified_native_accuracy"
+  },
+  "automationbench_pier": {
+    "report_sha256": "09e43c4ae49f82a643ba2b0ce5588af6f17517ff7e733c12e18fb64aca466082",
+    "input": 76269,
+    "output": 1321,
+    "rounds": [
+      {
+        "input": 1142,
+        "output": 274,
+        "reasoning": 98,
+        "think_verified": 98,
+        "content_estimated": 16,
+        "other_estimated": 160,
+        "finish_reason": "tool_calls"
+      },
+      {
+        "input": 5089,
+        "output": 233,
+        "reasoning": 49,
+        "think_verified": 49,
+        "content_estimated": 22,
+        "other_estimated": 162,
+        "finish_reason": "tool_calls"
+      },
+      {
+        "input": 14732,
+        "output": 261,
+        "reasoning": 88,
+        "think_verified": 88,
+        "content_estimated": 13,
+        "other_estimated": 160,
+        "finish_reason": "tool_calls"
+      },
+      {
+        "input": 21683,
+        "output": 224,
+        "reasoning": 47,
+        "think_verified": 47,
+        "content_estimated": 16,
+        "other_estimated": 161,
+        "finish_reason": "tool_calls"
+      },
+      {
+        "input": 33623,
+        "output": 329,
+        "reasoning": 68,
+        "think_verified": 68,
+        "content_estimated": 11,
+        "other_estimated": 250,
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "audit": [
+      {
+        "event": "request",
+        "number": 1
+      },
+      {
+        "event": "response",
+        "number": 1,
+        "status": 200
+      },
+      {
+        "event": "request",
+        "number": 2
+      },
+      {
+        "event": "response",
+        "number": 2,
+        "status": 200
+      },
+      {
+        "event": "request",
+        "number": 3
+      },
+      {
+        "event": "response",
+        "number": 3,
+        "status": 200
+      },
+      {
+        "event": "request",
+        "number": 4
+      },
+      {
+        "event": "response",
+        "number": 4,
+        "status": 200
+      },
+      {
+        "event": "request",
+        "number": 5
+      },
+      {
+        "event": "response",
+        "number": 5,
+        "status": 200
+      },
+      {
+        "event": "blocked",
+        "reason": "request_budget"
+      }
+    ]
+  },
+  "gpqa_beam_web": {
+    "tested_commit": "e2796c4e1d2dc4aaf44f48e8b4e6118cd632a384",
+    "run_id": "68a7b0df-d757-4f83-905e-ace351ca3462",
+    "report_id": "8d2859f3-ddcc-4d7b-b2b7-d8b487cdbb6a",
+    "report_sha256": "ab79cfd35591bd21412c29e81cc27ea89af61e1a8b6ce5da008be088cd78dacf",
+    "unified_sha256": "4bf06bd67bd66993681d979c38c579e4f6807f24d7922bc132b681b21baa2e5d",
+    "validity": "complete",
+    "evidence_status": "verified",
+    "activity_attempts": [
+      1
+    ],
+    "sample": "gpqa_diamond:0",
+    "attempts": 1,
+    "generations": [
+      {
+        "id": "0",
+        "output_tokens": 128,
+        "finish_reason": "length"
+      },
+      {
+        "id": "1",
+        "output_tokens": 128,
+        "finish_reason": "length"
+      }
+    ],
+    "input_tokens": 120,
+    "output_tokens": 256,
+    "ranking": {
+      "correct": true,
+      "n": 2,
+      "selected": "0",
+      "selector_version": "transformers-4.57.6-beam-search-lp1",
+      "sequence_scores": [
+        -0.24006766080856323,
+        -0.24282793700695038
+      ]
+    },
+    "candidates": {
+      "0": true,
+      "1": true
+    },
+    "raw_accuracy": 100.0,
+    "metric_conversion": "verified_native_accuracy",
+    "accuracy": {
+      "value": 100.0,
+      "unit": "%",
+      "numerator": 1,
+      "denominator": 1,
+      "observed": 1,
+      "expected": 1,
+      "source": "report",
+      "missing_reason": null
+    },
+    "best_of_n_accuracy": {
+      "value": 100.0,
+      "unit": "%",
+      "numerator": 1,
+      "denominator": 1,
+      "observed": 1,
+      "expected": 1,
+      "source": "native",
+      "missing_reason": null
+    }
+  },
+  "report_filter_readback": {
+    "GPQA": {
+      "report_id": "8d2859f3-ddcc-4d7b-b2b7-d8b487cdbb6a",
+      "stages": {
+        "judging": {
+          "finish_count": 1,
+          "total_count": null,
+          "status": null
+        },
+        "inference": {
+          "finish_count": 1,
+          "total_count": 1,
+          "status": "succeeded"
+        }
+      },
+      "scopes": [
+        "selected",
+        "cumulative"
+      ],
+      "output_lower_inclusive": 250,
+      "filtered_cases": {
+        "selection_correct": 1,
+        "selection_wrong": 0
+      },
+      "total_tokens": 376,
+      "distribution_dimensions_observed": 7
+    },
+    "AutomationBench": {
+      "report_id": "d70d863e-415e-4d4c-b98d-e04e7a61e07a",
+      "stages": {
+        "judging": {
+          "finish_count": 0,
+          "total_count": 1,
+          "status": null
+        },
+        "inference": {
+          "finish_count": 1,
+          "total_count": 1,
+          "status": "failed"
+        }
+      },
+      "scopes": [
+        "selected",
+        "cumulative"
+      ],
+      "output_lower_inclusive": 1200,
+      "filtered_cases": {
+        "failed": 1
+      },
+      "total_tokens": 77590,
+      "distribution_dimensions_observed": 7
+    }
+  },
+  "gpqa_beam_monitor_readback": {
+    "run_id": "68a7b0df-d757-4f83-905e-ace351ca3462",
+    "report_id": "8d2859f3-ddcc-4d7b-b2b7-d8b487cdbb6a",
+    "tested_commit": "84b93e1fbc88785ca0293e356752388ef80c9e07",
+    "snapshot_kind": "final",
+    "stale": false,
+    "task_and_dataset_stages_equal": true,
+    "judging": {
+      "source": "workspace-native-v1",
+      "status": "succeeded",
+      "finish_count": 1,
+      "total_count": 1,
+      "failed_count": 0,
+      "timeout_count": 0,
+      "cancelled_count": 0
+    },
+    "original_report_sha256_verified": true,
+    "new_generation": false
+  }
+}

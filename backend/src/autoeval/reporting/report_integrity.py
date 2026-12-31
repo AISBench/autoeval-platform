@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from botocore.exceptions import BotoCoreError, ClientError
 
 from autoeval.catalog import datasets as catalog_datasets
+from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR, PIER_ADAPTOR
 from autoeval.catalog.datasets import read_manifest
 from autoeval.evaluation.repetitions import repetition_fields, section_key
 
@@ -114,14 +115,14 @@ def verify_follow_up_cases(read, dataset, task, combined, *, deep=True):
             or record.get("sample_id") != sample_id
         ):
             raise ValueError("Archived follow-up case identity differs")
-        return {
+        return record, {
             **record["raw"],
             "dataset": record["dataset_key"],
             "case_id": record["sample_id"],
             "attempt": record["attempt_no"],
         }
 
-    if not deep:
+    if not deep and combined.get("best_of_n") in (None, {}):
         # Fast path for read-only dashboards: the immutable dataset archive itself is
         # checksum-verified above. Verify its case index structure and counts without
         # re-downloading every case-evidence object on each page view.
@@ -148,7 +149,13 @@ def verify_follow_up_cases(read, dataset, task, combined, *, deep=True):
             cases = list(pool.map(load, references))
     else:
         cases = [load(item) for item in references]
-    return cases == combined["cases"]
+    from autoeval.reporting.process_metrics import selected_policy
+
+    return (
+        [case for _, case in cases] == combined["cases"]
+        and selected_policy([record for record, _ in cases]).get("best_of_n")
+        == combined.get("best_of_n")
+    )
 
 
 async def verified_report_body(
@@ -160,18 +167,63 @@ async def verified_report_body(
     verify_performance_bytes=False,
     verify_case_evidence=True,
     use_cache=True,
+    include_scores=False,
 ):
     return await asyncio.to_thread(
         verify_report_body_sync, settings, report, run, snapshot,
         verify_performance_bytes=verify_performance_bytes,
         verify_case_evidence=verify_case_evidence,
         use_cache=use_cache,
+        include_scores=include_scores,
+    )
+
+
+def _summary_matches(task, raw, rebuilt, archived):
+    if rebuilt == archived:
+        return True
+    # Early DeepSWE/Pier reports stored the unified parser's revision even
+    # though their task pinned Pier. Replay only that historical metadata
+    # difference. Never substitute a score, a tool identity or a new revision.
+    compilation = task.get("compilation", {})
+    config = compilation.get("config", {})
+    if not (
+        task.get("dataset") == "DeepSWE"
+        and compilation.get("adaptor_revision") == PIER_ADAPTOR
+        and rebuilt.get("adaptor_revision") == PIER_ADAPTOR
+        and config.get("tool") == raw.get("tool") == "pier"
+        and config.get("subcommand") == raw.get("subcommand") == "pier_agent"
+        and rebuilt.get("score_source") == raw.get("score_source")
+    ):
+        return False
+    if (
+        rebuilt.get("metric_conversion") == "verified_pier_trial_accuracy"
+        and "incomplete_attempt_groups" in rebuilt
+    ):
+        # Follow-ups omitted score_source. Only the two historical labels may differ.
+        return archived == {
+            **rebuilt,
+            "adaptor_revision": CURRENT_ADAPTOR,
+            "metric_conversion": "verified_harbor_trial_accuracy",
+        }
+    return (
+        (
+            (rebuilt.get("score_source"), rebuilt.get("metric_conversion"))
+            == ("pier_job_result", "verified_case_accuracy")
+            or (
+                rebuilt.get("score_source") == "trials"
+                and rebuilt.get("metric_conversion") == "failed_as_zero_case_accuracy"
+                and rebuilt.get("validity") == "failed"
+                and rebuilt.get("expected_cases") == rebuilt.get("failed_cases") == 1
+                and rebuilt.get("accuracy") == 0
+            )
+        )
+        and archived == {**rebuilt, "adaptor_revision": CURRENT_ADAPTOR}
     )
 
 
 def verify_report_body_sync(
     settings, report, run, snapshot, *, verify_performance_bytes=False, client=None,
-    verify_case_evidence=True, use_cache=True
+    verify_case_evidence=True, use_cache=True, include_scores=False
 ):
     cache_key = None
     if client is None and use_cache:
@@ -184,6 +236,8 @@ def verify_report_body_sync(
             verify_case_evidence=verify_case_evidence,
         )
         if cache_key is not None:
+            if include_scores:
+                cache_key = (*cache_key, "verified-case-scores")
             with _REPORT_BODY_CACHE_LOCK:
                 cached = _REPORT_BODY_CACHE.get(cache_key)
                 if cached is not None:
@@ -245,6 +299,10 @@ def verify_report_body_sync(
                 return "invalid", None
             tasks = snapshot.canonical_body["inputs"]["tasks"]
             datasets = body.get("datasets", [])
+            if include_scores:
+                # Keep verified scores isolated from ordinary report views.
+                datasets = [dict(section) for section in datasets]
+                body = dict(body, datasets=datasets)
             if len(tasks) != len(datasets) or len({section_key(d) for d in datasets}) != len(
                 tasks
             ):
@@ -261,27 +319,29 @@ def verify_report_body_sync(
                 archive = d.get("archive")
                 if archive:
                     raw = read(SimpleNamespace(**archive))
+                    scores = {} if include_scores else None
                     follow_up = archive.get("kind") == "follow_up"
-                    if (
-                        scored_summary(
-                            canonical_manifest(raw),
-                            task,
-                            require_attempt_group=follow_up,
-                            legacy_latest_attempt="incomplete_attempt_groups" not in d["summary"],
-                            allow_partial_native=d["summary"].get("metric_conversion")
-                            == "verified_native_summary",
-                            allow_failed_as_zero=d["summary"].get("metric_conversion")
-                            == "failed_as_zero_case_accuracy",
-                            # Replay the scoring semantics used when the immutable report was built.
-                            legacy_deepswe_scores="verifier_apply_failed_attempts" not in d["summary"],
-                        )
-                        != d["summary"]
-                    ):
+                    rebuilt = scored_summary(
+                        canonical_manifest(raw),
+                        task,
+                        require_attempt_group=follow_up,
+                        case_scores=scores,
+                        legacy_latest_attempt="incomplete_attempt_groups" not in d["summary"],
+                        allow_partial_native=d["summary"].get("metric_conversion")
+                        == "verified_native_summary",
+                        allow_failed_as_zero=d["summary"].get("metric_conversion")
+                        == "failed_as_zero_case_accuracy",
+                        # Replay the scoring semantics used when the immutable report was built.
+                        legacy_deepswe_scores="verifier_apply_failed_attempts" not in d["summary"],
+                    )
+                    if not _summary_matches(task, raw, rebuilt, d["summary"]):
                         return "invalid", None
                     if follow_up and not verify_follow_up_cases(
                         read, d, task, raw, deep=verify_case_evidence
                     ):
                         return "invalid", None
+                    if include_scores:
+                        d["_case_scores"] = scores
                 elif d["validity"] == "complete":
                     return "invalid", None
             summary = body["summary"]

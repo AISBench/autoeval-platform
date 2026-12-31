@@ -372,6 +372,43 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                         headers={"Idempotency-Key": key},
                     )
 
+                # The actual submission path pins the service's model version once per intent.
+                from autoeval.catalog import tokenizers
+
+                path = f"/api/autoeval/v1/models/{asset.id}"
+                mapping = path + f"/versions/{version.id}/tokenizer"
+                monkeypatch.setattr(tokenizers, "_store", lambda *_: None)
+                headers = {"Content-Type": "application/octet-stream"}
+                raw = b'{"model":{"type":"WordLevel","vocab":{"x":0},"unk_token":"x"}}'
+
+                async def upload(label):
+                    return await c.post(
+                        path + "/tokenizers?version=" + label, content=raw, headers=headers
+                    )
+
+                one = await upload("v1")
+                assert one.status_code == 201, one.text
+                assert (await upload("v1")).status_code == 409
+                first_id = one.json()["data"]["versions"][0]["id"]
+                change = {"tokenizer_id": first_id, "expected_revision": 0}
+                race = await asyncio.gather(
+                    c.put(mapping, json=change), c.put(mapping, json=change)
+                )
+                assert sorted(r.status_code for r in race) == [200, 409]
+                other = await c.post(
+                    "/api/autoeval/v1/models",
+                    json={"model_id": "another/model", "name": "Another", "version": "1"},
+                )
+                model = other.json()["data"]
+                foreign = f"/api/autoeval/v1/models/{model['id']}/versions/{model['version_id']}"
+                assert (await c.put(foreign + "/tokenizer", json=change)).status_code == 404
+                assert (
+                    await c.put(
+                        mapping,
+                        json=dict(change, expected_revision=1, tokenizer_id=str(uuid.uuid4())),
+                    )
+                ).status_code == 404
+
                 a, b = await asyncio.gather(send("same-intent", body), send("same-intent", body))
                 assert a.status_code == b.status_code == 202, (a.text, b.text)
                 rid = a.json()["data"]["run_id"]
@@ -379,6 +416,11 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                 changed = copy.deepcopy(body)
                 changed["tasks"][0]["concurrency"] = 3
                 assert (await send("same-intent", changed)).status_code == 409
+                versions = (await upload("v2")).json()["data"]["versions"]
+                assert [v["version"] for v in versions] == ["v2", "v1"]
+                switch = {"tokenizer_id": versions[0]["id"], "expected_revision": 1}
+                assert (await c.put(mapping, json=switch)).status_code == 200
+                assert (await send("same-intent", body)).json()["data"]["run_id"] == rid
                 new_request = await send("new-identical-task", body)
                 assert new_request.status_code == 202
                 second_run = new_request.json()["data"]["run_id"]
@@ -400,6 +442,17 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                     )
                     assert frozen.canonical_body["inputs"]["tasks"][0]["concurrency"] == 2
                     assert frozen.canonical_body["estimate"] is None
+                    assert frozen.canonical_body["process_tokenizer"]["id"] == first_id
+                    newer = await session.scalar(
+                        select(RunSnapshot).where(RunSnapshot.run_id == uuid.UUID(second_run))
+                    )
+                    assert newer.canonical_body["process_tokenizer"]["id"] == versions[0]["id"]
+                    assert newer.canonical_body["process_tokenizer"]["revision"] == 2
+                unbind = {"tokenizer_id": None, "expected_revision": 2}
+                assert (await c.put(mapping, json=unbind)).status_code == 200
+                listing = (await c.get(path + "/tokenizers")).json()["data"]
+                assert listing["bindings"][0]["tokenizer_id"] is None
+                assert len(listing["versions"]) == 2
                 detail = (await c.get(f"/api/autoeval/v1/evaluation-tasks/{rid}")).json()["data"]
                 assert len(detail["datasets"]) == 2
                 second_detail = (
@@ -414,6 +467,7 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                     assert env["host_output_path"] is None
                     assert env["host"] == "fixture.invalid" and child["selected_cases"] == 1
                 assert detail["snapshot"]["dataset_concurrency"] == 2
+                assert detail["snapshot"]["process_tokenizer"]["version"] == "v1"
                 first = (await c.get("/api/autoeval/v1/evaluation-tasks?limit=1")).json()
                 assert first["statistics"]["total"] == 2 and first["next_offset"] == 1
                 second = (await c.get("/api/autoeval/v1/evaluation-tasks?limit=1&offset=1")).json()

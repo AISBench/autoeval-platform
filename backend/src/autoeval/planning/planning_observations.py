@@ -2,7 +2,9 @@
 
 import asyncio
 import hashlib
+import json
 import re
+from functools import partial
 
 from sqlalchemy import select
 
@@ -11,17 +13,17 @@ from autoeval.catalog.standard_inputs import digest
 from autoeval.evaluation.output_downloads import collect_file, save_file
 from autoeval.evaluation.task_monitor import MonitorBinding, save_observation
 from autoeval.reporting.models import UnifiedArtifact
-from autoeval_runtime.debug_files import LIMIT, OUTPUT_ROOTS, binary_preview, permitted
-from autoeval_runtime.native_predictions import selected
+from autoeval_runtime.debug_files import LIMIT, OUTPUT_ROOTS, binary_preview, permitted, redact_json
+from autoeval_runtime.native_predictions import prediction_fields, prediction_process, selected
 
 
 def case_contract(task):
     aliases = {"GPQA": "GPQA_diamond", "MMMU-Pro": "mmmu_pro"}
-    if task["dataset"] not in aliases:
+    if task["dataset"] not in aliases and task.get("compilation",{}).get("config",{}).get("subcommand")!="llm_accuracy":
         return None
     params = task["compilation"]["config"]["params"]
     abbr = params["abbr"]
-    dataset = params.get("dataset_abbr") or aliases[task["dataset"]]
+    dataset = params.get("dataset_abbr") or aliases.get(task["dataset"],task["dataset"])
     if any(
         not isinstance(x, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", x)
         for x in (abbr, dataset)
@@ -32,6 +34,11 @@ def case_contract(task):
         raise ValueError("Duplicate frozen tool sample identity")
     return {
         "model_abbr": abbr,
+        **(
+            {"sample_sha256": task["samples"][0]["sha256"]}
+            if params.get("model_type") == "transformers_beam_cpu" and len(cases) == 1
+            else {}
+        ),
         "dataset_abbr": dataset,
         "case_ids": list(cases),
         "sample_ids": cases,
@@ -45,9 +52,9 @@ def case_contract(task):
 
 
 def harbor_dispatch_contract(task):
-    if task["dataset"] not in {"DeepSWE", "AutomationBench"}:
+    if task["dataset"] not in {"DeepSWE", "AutomationBench"} and task.get("compilation",{}).get("config",{}).get("subcommand") not in ("harbor_agent","pier_agent"):
         return None
-    namespace = {"DeepSWE": "datacurve/", "AutomationBench": "automationbench/"}[task["dataset"]]
+    namespace = {"DeepSWE": "datacurve/", "AutomationBench": "automationbench/"}.get(task["dataset"],"")
     cases = {sample["tool_case_id"]: sample["sample_id"] for sample in task["samples"]}
     names = {**{tool_id: tool_id for tool_id in cases}}
     for tool_id in cases:
@@ -101,7 +108,12 @@ async def publish(sessions, settings, run_id, child, progress):
         if progress.get("total_count") is None:
             progress = {**progress, "total_count": len(child.payload["samples"])}
         label = "Pier" if source == "pier_result_files" else "Harbor"
-        description = f"{label} 已写出终态 trial；评分结果独立归档"
+        if progress.get("finish_count"):
+            description = f"{label} 已写出 {progress['finish_count']} 个样本的终态记录，评分结果独立归档"
+        elif final:
+            description = f"{label} 已退出，未读取到样本终态记录"
+        else:
+            description = f"{label} 运行中，等待首个样本的终态记录"
     else:
         description = "已完成原生预测记录；评分结果独立归档"
     task = {
@@ -117,6 +129,7 @@ async def publish(sessions, settings, run_id, child, progress):
         else (binding.latest or {}).get("total_count"),
         "progress_description": description,
         "online_badcase": progress.get("online_badcase"),
+        **({"stages":progress["stages"]} if isinstance(progress.get("stages"),dict) else {}),
         "cases": progress.get("cases"),
         "score_count": progress.get("score_count"),
         "score_sum": progress.get("score_sum"),
@@ -168,6 +181,8 @@ def terminal_prediction_failures(task, result):
             "status": "failed",
             "score": None,
             "native_prediction_sha256": file["sha256"],
+            **prediction_fields(row),
+            **({"process": proc} if (proc := prediction_process(row, None, None)) else {}),
         }
         for tool_id, (row, file) in selected(result["native_files"], contract).items()
         if row["success"] is False and isinstance(row.get("uuid"), str) and row["uuid"]
@@ -199,7 +214,16 @@ async def archive_output_previews(settings, adapter, run_id, child_id, entries, 
         if any(secret and secret in item["path"] for secret in secrets):
             continue
         entry = dict(item)
-        if "content" in entry:
+        if ("content" in entry and entry["path"].lower().endswith((".json",".jsonl"))
+                and entry.get("end")==entry["size"]):
+            try:
+                content=entry.pop("content").encode()
+                masked=redact_json(content,entry["path"],secrets)
+                entry.update(content=masked.decode(),redaction_rule="json-v1",
+                             redacted_sha256=hashlib.sha256(masked).hexdigest())
+            except (ValueError,RecursionError,OverflowError):
+                entry.update(state="protected",preview_error="invalid_json")
+        elif "content" in entry:
             for secret in secrets:
                 if secret:
                     entry["content"] = entry["content"].replace(secret, "[REDACTED]")
@@ -227,9 +251,11 @@ async def archive_output_previews(settings, adapter, run_id, child_id, entries, 
             return await asyncio.to_thread(read_store, adapter, payload, owned_root=root)
 
         if full:
-            file = await collect_file(read, binary, secrets)
+            file = await collect_file(read, binary, secrets,name=entry["path"])
             entry.pop("content", None)
             entry.pop("end", None)
+            if file.get("preview_error"):
+                entry["preview_error"]=file["preview_error"]
             if file["state"] in {"binary", "protected", "forbidden"}:
                 entry["state"] = "protected" if file["state"] == "forbidden" else file["state"]
                 continue
@@ -279,29 +305,58 @@ async def archive_output_previews(settings, adapter, run_id, child_id, entries, 
     return saved
 
 
+def retain_protected_previews(entries, previous):
+    """Retrying an archive must never promote a protected preview after a chmod."""
+    protected = {
+        (item["path"], item["size"])
+        for item in previous
+        if item.get("state") == "protected" and set(item) == {"path", "size", "state"}
+    }
+    return [
+        dict(item, state="protected")
+        if set(item) == {"path", "size"} and (item["path"], item["size"]) in protected
+        else item
+        for item in entries
+    ]
+
+
 async def archive_native(
     sessions, settings, run_id, child, result, secret, *, adapter=None, model_secret=None
 ):
+    archive = partial(
+        archive_native_bundle,
+        sessions,
+        settings,
+        run_id,
+        child.id,
+        secret=secret,
+        model_secret=model_secret,
+    )
     if outputs := result.get("job_outputs"):
+        if (child.summary or {}).get("archive_pending"):
+            async with sessions() as session:
+                old = await session.scalar(
+                    select(UnifiedArtifact).where(
+                        UnifiedArtifact.run_id == run_id,
+                        UnifiedArtifact.collection_key == f"job-outputs:{child.id}",
+                    )
+                )
+                if old:
+                    previous = await asyncio.to_thread(read_manifest, settings, old)
+                    outputs = retain_protected_previews(outputs, previous["files"])
         outputs = await archive_output_previews(
             settings, adapter, run_id, child.id, outputs, (secret, model_secret)
         )
-        await archive_native_bundle(
-            sessions, settings, run_id, child.id, "job-outputs", {"files": outputs}, secret
-        )
+        await archive("job-outputs", {"files": outputs})
     if details := result.get("harbor_details"):
         if child.payload["compilation"]["config"]["subcommand"] != "harbor_agent":
             raise ValueError("Unexpected Harbor details")
-        await archive_native_bundle(
-            sessions, settings, run_id, child.id, "harbor-details", {"files": details}, secret
-        )
+        await archive("harbor-details", {"files": details})
     trials = result.get("harbor_native_trials")
     if trials:
-        if child.payload["compilation"]["config"]["subcommand"] != "harbor_agent":
+        if child.payload["compilation"]["config"]["subcommand"] not in {"harbor_agent", "pier_agent"}:
             raise ValueError("Harbor trial evidence belongs to a different tool")
-        await archive_native_bundle(
-            sessions, settings, run_id, child.id, "planning-harbor", {"trials": trials}, secret
-        )
+        await archive("planning-harbor", {"trials": trials})
     contract = case_contract(child.payload)
     files = result.get("native_files")
     if not files:
@@ -309,49 +364,104 @@ async def archive_native(
     if result.get("case_contract") != contract:
         raise ValueError("Native evidence contract differs from frozen selection")
     selected(files, contract)  # Verify hashes and reject conflicting records.
-    await archive_native_bundle(
-        sessions,
-        settings,
-        run_id,
-        child.id,
-        "planning-native",
-        {"contract": contract, "files": files},
-        secret,
-    )
+    await archive("planning-native", {"contract": contract, "files": files})
 
 
-_NON_CONTENT_KEYS = frozenset({"sha256", "preview_sha256", "digest", "file_sha256"})
+_HASH_FIELDS = {
+    "sha256",
+    "preview_sha256",
+    "file_sha256",
+    "original_sha256",
+    "redacted_sha256",
+    "sample_sha256",
+}
 
 
-def _evidence_contains_secret(value, secret):
-    """Check evidence content without treating generated hashes as leaked content.
+def _archive_metadata(key, value, secret):
+    if not isinstance(value, str):
+        return False
+    if key in _HASH_FIELDS:
+        return re.fullmatch(r"[0-9a-fA-F]{64}", value) is not None
+    if key == "digest":
+        return re.fullmatch(r"[0-9a-fA-F]{4,64}", value) is not None
+    # The preview collector checks the complete path before exporting the entry.
+    return key == "path" and len(secret) < 8 and value != secret
 
-    A very short model credential can occur by chance inside a 64-hex digest;
-    hashes are metadata, not credential material.
-    """
+
+def _json_records(text):
+    """Read embedded native JSON or JSONL one record at a time."""
+    decoder = json.JSONDecoder()
+    pos = 0
+    while pos < len(text):
+        if text[pos].isspace():
+            pos += 1
+            continue
+        try:
+            record, pos = decoder.raw_decode(text, pos)
+        except ValueError:
+            # An incomplete preview may still contain other complete records.
+            newline = text.find("\n", pos)
+            if newline < 0:
+                return
+            pos = newline + 1
+        else:
+            yield record
+
+
+def _evidence_contains_secret(value, secret, *, field=None, embedded=False):
+    """Check native content including encoded JSON/JSONL, without matching hash prefixes."""
     if isinstance(value, dict):
-        return any(
-            _evidence_contains_secret(child, secret)
-            for key, child in value.items()
-            if key not in _NON_CONTENT_KEYS
-        )
+        metadata = not embedded and field in ("files", "contract")
+        for key, child in value.items():
+            if metadata and _archive_metadata(key, child, secret):
+                continue
+            # Inspect dynamic keys too, but not the envelope's fixed field names.
+            fixed_name = (not embedded and field is None) or (
+                metadata and key in ("content", "path", "size", "state", "format")
+            )
+            if (
+                not fixed_name
+                and isinstance(key, str)
+                and (key == secret or (len(secret) >= 8 and secret in key))
+            ):
+                return True
+            child_field = key if field is None else "evidence"
+            if _evidence_contains_secret(child, secret, field=child_field, embedded=embedded):
+                return True
+        return False
     if isinstance(value, (list, tuple)):
-        return any(_evidence_contains_secret(child, secret) for child in value)
-    return isinstance(value, str) and secret in value
+        return any(
+            _evidence_contains_secret(child, secret, field=field, embedded=embedded)
+            for child in value
+        )
+    if not isinstance(value, str):
+        return False
+    if secret in value:
+        # Short local keys can coincide with fragments of IDs and ordinary words.
+        if len(secret) >= 8 or value == secret:
+            return True
+        if re.search(r"(?<!\w)" + re.escape(secret) + r"(?!\w)", value):
+            return True
+    if not embedded and "\\" in value and value.lstrip().startswith(("{", "[", '"')):
+        # Native files are strings inside the envelope. Inspect decoded values once.
+        return any(
+            _evidence_contains_secret(row, secret, embedded=True) for row in _json_records(value)
+        )
+    return False
 
 
-async def archive_native_bundle(sessions, settings, run_id, child_id, kind, payload, secret):
+async def archive_native_bundle(
+    sessions, settings, run_id, child_id, kind, payload, secret, *, model_secret=None
+):
+    for key in {secret, model_secret}:
+        if key and _evidence_contains_secret(payload, key):
+            raise ValueError("Credential found in native evidence")
     bundle = {
         "run_id": str(run_id),
         "child_id": str(child_id),
         **payload,
     }
     raw = canonical_manifest(bundle)
-    # A very short (for example 4-character) local test credential is too
-    # ambiguous to use as a substring guard across real evidence; generated
-    # paths and preview metadata routinely contain such short strings.
-    if secret and len(secret) >= 8 and _evidence_contains_secret(bundle, secret):
-        raise ValueError("Credential found in native evidence")
     sha = digest(bundle)
     prefix = {
         "job-outputs": "job-outputs",

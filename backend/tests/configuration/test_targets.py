@@ -114,7 +114,7 @@ async def test_register_without_credential(kind, tmp_path):
     if kind == "local":
         from unittest.mock import AsyncMock
 
-        session.get = AsyncMock()
+        session.scalar = AsyncMock()
         session.flush = AsyncMock()
         await create_target(body, request)
         assert session.add.call_args.args[0].credential_ref == ""
@@ -124,3 +124,137 @@ async def test_register_without_credential(kind, tmp_path):
             await create_target(body, request)
         assert raised.value.status_code == 422
         sessions.assert_not_called()
+
+
+async def test_edit_service_keeps_historical_binding_and_probes(core_postgres_url, tmp_path):
+    from datetime import UTC, datetime
+    from uuid import UUID, uuid4
+
+    from sqlalchemy import delete
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from autoeval.catalog.models import Asset, AssetVersion
+    from autoeval.catalog.standard_inputs import StandardInputCompilation, StandardInputVersion
+    from autoeval.entrypoints.api import create_app
+    from autoeval.infrastructure.config import Settings
+    from autoeval.infrastructure.db import create_database
+    from autoeval.planning.models import PlanningArtifact
+    from autoeval.resources.models import ConnectionProbe, TargetBinding
+
+    settings = Settings(_env_file=None, database_url=core_postgres_url, secret_store_path=tmp_path)
+    app = create_app(settings)
+    engine, app.state.sessions = create_database(settings)
+    app.state.settings = settings
+    asset = Asset(id=uuid4(), asset_key=f"service-edit-{uuid4().hex}", kind="model", name="test")
+    version = AssetVersion(id=uuid4(), asset_id=asset.id, version="1", metadata_json={})
+    async with app.state.sessions() as session, session.begin():
+        session.add(asset)
+        await session.flush()
+        session.add(version)
+    path = "/api/autoeval/v1/target-bindings"
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+            row = await c.post(path, json={"model_version_id": str(version.id), "service_kind": "local",
+                                          "base_url": "http://model.invalid/v1", "remote_model": "old"})
+            assert row.status_code == 201
+            original = row.json()["data"]["id"]
+            async with app.state.sessions() as session, session.begin():
+                session.add(ConnectionProbe(target_id=UUID(original), checked_at=datetime.now(UTC),
+                                            outcome="matched", details={}))
+
+            async def options():
+                # Seed the same legacy binding in a rollback-only transaction. The
+                # immutable compilation history disallows deleting even test rows.
+                from unittest.mock import patch
+
+                source = StandardInputVersion(
+                    id=uuid4(), repository="fixture", revision=uuid4().hex + "0" * 8,
+                    source_model="model", benchmark="GPQA_Diamond", content_sha256="a" * 64, payload={}
+                )
+                compilation_id, curve_id = uuid4(), uuid4()
+                async with engine.connect() as conn:
+                    await conn.begin()
+                    sessions = async_sessionmaker(conn, join_transaction_mode="create_savepoint")
+                    async with sessions.begin() as session:
+                        session.add(source)
+                        await session.flush()
+                        session.add(StandardInputCompilation(
+                            id=compilation_id, input_id=source.id, model_id=asset.id,
+                            sha256=uuid4().hex * 2, payload={"config": {}, "input_ready": True,
+                                "credential_binding": {"target_id": original}},
+                        ))
+                        session.add(PlanningArtifact(
+                            id=curve_id, kind="throughput", object_key="fixture", sha256="b" * 64,
+                            payload={"target_id": original},
+                        ))
+                    with patch.object(app.state, "sessions", sessions):
+                        data = (await c.get("/api/autoeval/v1/planning/options")).json()["data"]
+                compiled = next(x for x in data["compilations"] if x["id"] == str(compilation_id))
+                return compiled["input_ready"], any(x["id"] == str(curve_id) for x in data["curves"])
+
+            assert await options() == (True, True)
+            await c.patch(f"{path}/{original}", json={"service_name": "rename only"})
+            assert await options() == (True, True)
+            key = await c.post("/api/autoeval/v1/credentials", json={"value": "fixture-only"})
+            ref = key.json()["data"]["credential_ref"]
+            change = {"base_url": "http://model.invalid:8123/v2", "remote_model": "new",
+                      "credential_ref": ref, "service_name": "edited"}
+            saved = await c.patch(f"{path}/{original}", json=change)
+            assert saved.status_code == 200
+            current = saved.json()["data"]["id"]
+            assert current == original
+            assert await options() == (False, False)
+            assert (await c.patch(f"{path}/{original}", json=change)).json()["data"]["id"] == original
+            page = await c.get(path, params={"target_id": original, "include_archived": True})
+            service, = page.json()["data"]
+            assert (service["id"], service["remote_model"], service["base_url"]) == (
+                original, "new", change["base_url"]
+            )
+            assert service["credential_configured"] and not service["archived"]
+            assert "credential_ref" not in page.text and "fixture-only" not in page.text
+            async with app.state.sessions() as session:
+                from sqlalchemy import select
+
+                from autoeval.resources.target_versions import current_target
+
+                old = await session.get(TargetBinding, UUID(original))
+                latest = await current_target(session, UUID(original))
+                assert old.superseded and old.remote_model == "old" and not old.credential_ref
+                assert latest.id != old.id and latest.credential_ref == ref
+                assert latest.service_id == old.id
+                assert await current_target(session, latest.id) is None
+                probe, = (await session.scalars(select(ConnectionProbe).where(
+                    ConnectionProbe.target_id.in_([old.id, latest.id])
+                ))).all()
+                assert probe.target_id == old.id
+            rename = await c.patch(f"{path}/{current}", json={"service_name": "renamed"})
+            assert rename.json()["data"]["id"] == current
+            async with app.state.sessions() as session:
+                assert (await current_target(session, UUID(current))).id == latest.id
+            rejected = await c.patch(f"{path}/{current}", json={
+                "service_name": "renamed", "base_url": "http://different.invalid/v1"
+            })
+            assert rejected.status_code == 422
+
+            # Both partial edits address the same public ID. Each sees the last committed version.
+            import asyncio
+            other_ref = (await c.post("/api/autoeval/v1/credentials", json={
+                "value": "other-fixture"
+            })).json()["data"]["credential_ref"]
+            edits = await asyncio.gather(*(
+                c.patch(f"{path}/{original}", json={"service_name": "renamed", **fields})
+                for fields in ({"remote_model": "third"}, {"credential_ref": other_ref})
+            ))
+            assert all(edit.json()["data"]["id"] == original for edit in edits)
+            async with app.state.sessions() as session:
+                latest = await current_target(session, UUID(original))
+                assert (latest.remote_model, latest.credential_ref) == ("third", other_ref)
+    finally:
+        async with app.state.sessions() as session, session.begin():
+            from sqlalchemy import select
+            targets = select(TargetBinding.id).where(TargetBinding.model_version_id == version.id)
+            await session.execute(delete(ConnectionProbe).where(ConnectionProbe.target_id.in_(targets)))
+            await session.execute(delete(TargetBinding).where(TargetBinding.model_version_id == version.id))
+            await session.execute(delete(AssetVersion).where(AssetVersion.id == version.id))
+            await session.execute(delete(Asset).where(Asset.id == asset.id))
+        await engine.dispose()

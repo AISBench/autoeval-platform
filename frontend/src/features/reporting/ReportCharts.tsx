@@ -10,6 +10,8 @@ const percent = (value: unknown): value is number =>
 const formatDelta = (value: number, baseline: number) => (value > baseline ? '+' : '') + (value - baseline).toFixed(2);
 
 export type DatasetChartResult = {
+  context?: { tool?: { family?: string } };
+  process_metrics?: import("./ProcessMetrics").ProcessData;
   dataset_key: string;
   repeat_index?: number;
   repeat_count?: number;

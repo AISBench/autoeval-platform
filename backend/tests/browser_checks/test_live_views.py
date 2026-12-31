@@ -37,7 +37,24 @@ def test_task_and_report_details(live_page):
     dataset_key = first_dataset.locator("td").first.inner_text()
     first_dataset.get_by_role("button", name="查看详情").click()
     expect(page.get_by_role("heading", name=dataset_key, exact=True)).to_be_visible()
-    page.get_by_role("button", name="样本明细").click()
+    process = page.get_by_role("button", name="过程指标", exact=True)
+    detail = page.request.get(url + "/api/autoeval/v1/reports/" + report["id"])
+    assert detail.ok
+    results = detail.json()["data"]["dataset_results"]
+    if results[0].get("process_metrics"):
+        expect(process).to_be_visible()
+        with page.expect_response(lambda r: "/process-metrics/cases?" in r.url) as response:
+            process.click()
+        assert response.value.ok
+        expect(page.get_by_role("heading", name="逐例 Token 分布")).to_be_visible()
+        expect(page.locator(".process-table")).to_be_visible()
+        with page.expect_response(
+            lambda r: "/process-metrics/cases?" in r.url and "scope=cumulative" in r.url
+        ) as response:
+            page.get_by_label("Token 范围").select_option("cumulative")
+        assert response.value.ok
+        expect(page.locator(".process-table")).to_be_visible()
+    page.get_by_role("button", name="样本明细", exact=True).click()
     expect(page.get_by_label("Case执行状态筛选")).to_be_visible()
     page.get_by_role("button", name="返回数据集结果").click()
     expect(page.get_by_role("tab", name="数据集结果")).to_have_attribute("aria-selected", "true")
