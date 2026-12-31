@@ -1,0 +1,99 @@
+name: 🐛 Bug 报告
+description: 提交平台运行中的错误、报错或异常行为
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## 👉 提交前先看这里
+        - 按[快速启动](https://github.com/AISBench/autoeval-platform/blob/main/README.md)准备环境，并对照其中的「故障排查」与[文档索引](https://github.com/AISBench/autoeval-platform/blob/main/docs/README.md)检查常见原因。
+        - 在 [Issue 列表](https://github.com/AISBench/autoeval-platform/issues?q=is%3Aissue)中搜索是否已有同类问题，如已有请在原 Issue 中补充。
+        - 提交前请移除密钥、Token、密码、内网地址等敏感信息。
+  - type: dropdown
+    id: environment
+    attributes:
+      label: 部署方式
+      options:
+        - 本地开发（uvicorn + npm run dev）
+        - Docker Compose 部署
+        - 已部署的测试或演示环境
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 平台版本
+      description: 侧栏显示的版本号，或部署镜像 tag、提交 SHA
+      placeholder: 例：1.0.3 或 commit c44b116
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: 涉及组件
+      description: 可多选；不确定时可选择「其他 / 不确定」
+      multiple: true
+      options:
+        - 前端页面
+        - API 服务
+        - 规划 Worker（环境预检与任务规划）
+        - 分发器（任务投递）
+        - 执行 Worker（测评执行）
+        - 状态对账
+        - 部署与镜像
+        - 适配器 / 工具集成
+        - 其他 / 不确定
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: 运行环境
+      description: 操作系统、浏览器及版本、Python/Node 版本等，按问题相关项填写
+      placeholder: 例：Windows 11 + Chrome 131；或 Ubuntu 22.04 + Python 3.12
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 按顺序写明操作入口与步骤，便于稳定复现
+      placeholder: |
+        1. 打开「控制台 → 精度测评」
+        2. 选择服务、数据集与执行配置
+        3. 点击「环境检查」
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为
+    validations:
+      required: false
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+      description: 写明实际结果，附报错信息、错误日志或截图（截图请确认已上传）
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 日志与相关标识
+      description: 相关 API 响应、Worker 日志、run_id、report_id、页面截图等
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 前置检查
+      options:
+        - label: 我已按快速启动与故障排查检查，问题仍存在
+          required: true
+        - label: 我已搜索现有 Issue，无重复问题
+          required: true
+        - label: 我已确认内容中不含密钥、Token 等敏感信息
+          required: true

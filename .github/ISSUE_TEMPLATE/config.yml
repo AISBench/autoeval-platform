@@ -1,0 +1,9 @@
+blank_issues_enabled: false  # 禁止空白 Issue，强制使用模板
+
+contact_links:
+  - name: 📚 使用文档
+    url: https://github.com/AISBench/autoeval-platform/blob/main/README.md
+    about: 快速启动、首次测评与故障排查，请先查阅 README。
+  - name: 📑 文档索引
+    url: https://github.com/AISBench/autoeval-platform/blob/main/docs/README.md
+    about: 按操作目标查找测评、报告、部署与运维等专题文档。

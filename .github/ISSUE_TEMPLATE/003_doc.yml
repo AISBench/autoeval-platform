@@ -1,0 +1,46 @@
+name: 📃 文档问题
+description: 反馈文档中的错误、缺失或需要更新的内容
+title: "[文档] "
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **提交前请先搜索现有 Issue，如已有同类反馈请在同一 Issue 中补充。**
+  - type: input
+    id: location
+    attributes:
+      label: 文档位置
+      description: 文档链接或仓库内文件路径，可填写多个
+      placeholder: 例：README.md 或 docs/evaluation/tasks/unified-evaluation-tasks.md
+    validations:
+      required: true
+  - type: textarea
+    id: current_content
+    attributes:
+      label: 当前内容
+      description: 引用原文或描述有问题的段落
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 问题描述
+      description: 说明哪里不准确、已过时、缺失或难以理解，以及对应的实际行为
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: 修改建议
+      description: 提供更正内容或补充说明（支持 Markdown）
+      placeholder: "原文：`...` → 建议改为：`...`"
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: 附加信息
+      description: 相关代码、截图、复现记录等（可拖拽上传图片）
+    validations:
+      required: false
